@@ -269,7 +269,13 @@ class CanvasOutpaintRatioTests(unittest.TestCase):
         self.assertEqual(total_w * 2, total_h * 3)
 
     def test_editor_reapplies_ratio_after_reset_on_entry(self):
-        block = self.js_source.split("} else if(imageEditMode === 'outpaint'){", 1)[1].split("}", 1)[0]
+        # 进入扩图模式的分支已改成 requestAnimationFrame 回调，按分支起点到
+        # syncOutpaintEditorControls() 之前的片段定位，避免依赖具体缩进和括号形态。
+        marker = "if(imageEditMode === 'outpaint'){"
+        self.assertIn(marker, self.js_source)
+        tail = self.js_source.split(marker, 1)[1]
+        self.assertIn("syncOutpaintEditorControls();", tail)
+        block = tail.split("syncOutpaintEditorControls();", 1)[0]
         self.assertIn("resetOutpaintBox();", block)
         self.assertIn("applyOutpaintRatioPreset(outpaintRatioPreset);", block)
         self.assertLess(

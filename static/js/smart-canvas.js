@@ -21149,7 +21149,10 @@ function applyOutpaintPadInputs(anchor){
     };
     const ratio = OUTPAINT_RATIO_PRESETS[outpaintRatioPreset];
     if(ratio) pads = outpaintRatioPadInputPads(srcW, srcH, pads, anchor, ratio[0], ratio[1]);
+    // 只改框几何：cropState 同时承载 nodeId/imageIndex，整体重建会让编辑器丢掉编辑目标，
+    // 之后点「运行扩图」会在取 currentEditImage() 时静默失败。
     cropState = {
+        ...cropState,
         x: Math.max(0, pads.left / scale.x),
         y: Math.max(0, pads.top / scale.y),
         w: bounds.w + (pads.left + pads.right) / scale.x,
@@ -21184,6 +21187,7 @@ function applyOutpaintRatioPreset(ratio){
     const scale = outpaintDisplayScale();
     const bounds = cropBounds();
     cropState = {
+        ...cropState,
         x: next[0] / scale.x,
         y: next[2] / scale.y,
         w: bounds.w + (next[0] + next[1]) / scale.x,
@@ -21981,7 +21985,12 @@ async function runImageOutpaint(){
     const {node, image} = currentEditImage();
     const img = document.getElementById('cropImage');
     const runBtn = document.getElementById('outpaintRunBtn');
-    if(!node || !image || !img?.naturalWidth || !img?.naturalHeight) return;
+    if(!node || !image){
+        // 编辑目标丢失时按钮看起来毫无反应，留一条可排查的痕迹。
+        console.warn('[outpaint] 缺少编辑目标，已忽略本次运行', cropState);
+        return;
+    }
+    if(!img?.naturalWidth || !img?.naturalHeight) return;
     const selectedSettings = outpaintSettingsForEditor();
     const isComfy = selectedSettings.engine === 'comfy';
     const supplementPrompt = String(document.getElementById('outpaintSupplementInput')?.value || '').trim();
