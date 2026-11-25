@@ -6504,6 +6504,233 @@ def canvas_sharing_public(canvas, user):
     role = canvas_access_role(canvas, user)
     return {"role": role, "can_govern": str((user or {}).get("role") or "") == "admin", "owner_user_id": str(canvas.get("owner_user_id") or ""), "editor_user_ids": list(canvas.get("editor_user_ids") or []), "ownership_state": str(canvas.get("ownership_state") or "unclaimed")}
 
+# 画布导入的硬上限：导入是整快照写入，必须拒绝异常文件而不是让它占住
+# CANVAS_LOCK 或写出一个几百 MB 的节点数组。
+CANVAS_IMPORT_MAX_BYTES = 64 * 1024 * 1024
+CANVAS_IMPORT_MAX_NODES = 5000
+CANVAS_IMPORT_MAX_CONNECTIONS = 20000
+# 导入等同于“另存为一张新画布”：旧画布的来路 ID 若保留，撤销/恢复节点、任务
+# 回调和媒体索引都可能把源画布的状态写进副本。
+CANVAS_IMPORT_IDENTITY_FIELDS = (
+    "id", "owner", "owner_user_id", "editor_user_ids", "ownership_state", "sharing_version",
+    "operation_log", "deleted_node_ids", "sync_revision", "deleted_at",
+)
+# 会话记录不在画布 JSON 内，只能沿用 copy_canvas 的做法：副本不带对话。
+CANVAS_IMPORT_DROPPED_FIELDS = ("logs", "conversations")
+# 运行态字段跟着上一张画布的任务走；导入的画布必须从空闲状态开始。
+CANVAS_IMPORT_TRANSIENT_NODE_FIELDS = ("pending", "pendingTasks", "running", "queued", "submitting", "jimengPending")
+
+def canvas_import_normalize_project(project_id, projects=None):
+    """导入落点：不存在/为空的项目一律回落到默认项目。
+
+    与 ``DELETE /api/projects`` 的同一条约束：画布不能指向一个不存在的项目，
+    否则列表和看板都看不到它。
+    """
+    requested = str(project_id or "").strip()
+    if not requested:
+        return DEFAULT_PROJECT_ID
+    known = projects if projects is not None else load_projects()
+    return requested if any(p.get("id") == requested for p in known) else DEFAULT_PROJECT_ID
+
+def _canvas_media_urls(value, out, seen, depth=0):
+    if depth > 40:
+        return
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("/") and len(text) < 2048 and text not in seen:
+            seen.add(text)
+            out.append(text)
+        return
+    if isinstance(value, list):
+        for item in value:
+            _canvas_media_urls(item, out, seen, depth + 1)
+        return
+    if isinstance(value, dict):
+        for item in value.values():
+            _canvas_media_urls(item, out, seen, depth + 1)
+
+def canvas_local_media_urls(canvas):
+    """站内 ``/assets/``、``/output/`` 媒体地址（导入文件的资源体检用）。"""
+    found = []
+    _canvas_media_urls(canvas, found, set())
+    return [url for url in found if url.startswith(("/assets/", "/output/"))]
+
+def canvas_media_url_exists(url):
+    """只读校验站内媒体地址；越界路径视为不存在，绝不读取站外文件。"""
+    text = str(url or "").split("?")[0].split("#")[0]
+    for prefix, base in (("/assets/", ASSETS_DIR), ("/output/", OUTPUT_DIR)):
+        if not text.startswith(prefix):
+            continue
+        relative = urllib.parse.unquote(text[len(prefix):])
+        root = os.path.abspath(base)
+        candidate = os.path.abspath(os.path.join(root, relative.replace("\\", "/")))
+        try:
+            if os.path.commonpath([root, candidate]) != root:
+                return False
+        except ValueError:
+            return False
+        return os.path.isfile(candidate)
+    return False
+
+def _canvas_import_rebuild_node_ids(canvas):
+    """重建节点与连线 ID，并清除瞬时运行状态。
+
+    导入文件可能来自另一台部署或旧版本，节点 ID 与旧画布相同就会让任务回调、
+    媒体索引和撤销记录落到错的画布上；``copy_canvas`` 用同一套重映射规则。
+    节点类型/字段的旧版本迁移归前端 ``migrateLegacySmartCanvasNodes()``，
+    后端不重复实现，只做身份与运行态清理。
+    """
+    id_map = {}
+    nodes = [node for node in (canvas.get("nodes") or []) if isinstance(node, dict)]
+    for node in nodes:
+        old_id = str(node.get("id") or "")
+        if old_id:
+            node["id"] = uuid.uuid4().hex
+            id_map[old_id] = node["id"]
+        for field in CANVAS_IMPORT_TRANSIENT_NODE_FIELDS:
+            node.pop(field, None)
+    for connection in canvas.get("connections") or []:
+        if isinstance(connection, dict):
+            connection["from"] = id_map.get(str(connection.get("from") or ""), connection.get("from"))
+            connection["to"] = id_map.get(str(connection.get("to") or ""), connection.get("to"))
+    for node in nodes:
+        for field in ("inputNodeIds", "items"):
+            if isinstance(node.get(field), list):
+                node[field] = [id_map.get(str(value), value) for value in node[field]]
+        for field in ("workflowGroupId", "sourceNodeId", "historyFor"):
+            if node.get(field):
+                node[field] = id_map.get(str(node[field]), node[field])
+
+def import_canvas_snapshot(user, snapshot, title=None, project=None, board_x=None, board_y=None, fallback_title=""):
+    """把导出的画布 JSON 存成当前用户所有的一张独立画布。
+
+    导出（``GET /api/canvases/{id}``）给出的是整张画布快照；导入必须重建身份与
+    瞬时状态，而不是原样落盘，否则副本会带着源画布的共享权限、运行中任务和
+    操作日志，删改任何一个都会串到另一边。
+    """
+    user_id = str((user or {}).get("id") or "")
+    if not user_id:
+        raise HTTPException(status_code=401, detail="需要先登录")
+    if not isinstance(snapshot, dict):
+        raise HTTPException(status_code=400, detail="画布文件格式不正确")
+    if str(snapshot.get("kind") or "smart").strip().lower() != "smart":
+        raise HTTPException(status_code=400, detail="当前仅支持智能画布。")
+    nodes = snapshot.get("nodes")
+    connections = snapshot.get("connections")
+    if nodes is not None and not isinstance(nodes, list):
+        raise HTTPException(status_code=400, detail="画布文件的节点数据不正确")
+    if connections is not None and not isinstance(connections, list):
+        raise HTTPException(status_code=400, detail="画布文件的连线数据不正确")
+    nodes = nodes or []
+    connections = connections or []
+    if any(not isinstance(node, dict) for node in nodes):
+        raise HTTPException(status_code=400, detail="画布文件包含无法识别的节点")
+    if len(nodes) > CANVAS_IMPORT_MAX_NODES or len(connections) > CANVAS_IMPORT_MAX_CONNECTIONS:
+        raise HTTPException(status_code=400, detail="画布文件过大，无法导入")
+    target_project = canvas_import_normalize_project(project, ensure_default_project())
+    raw_title = str(title or "").strip()
+    if not raw_title:
+        raw_title = str(snapshot.get("title") or "").strip() or str(fallback_title or "").strip() or "智能画布"
+    # 复制 JSON 语义：导入后的画布不得与快照对象共享可变结构。
+    canvas = json.loads(json.dumps(snapshot, ensure_ascii=False))
+    for field in CANVAS_IMPORT_IDENTITY_FIELDS:
+        canvas.pop(field, None)
+    for field in CANVAS_IMPORT_DROPPED_FIELDS:
+        canvas.pop(field, None)
+    timestamp = now_ms()
+    canvas.update({
+        "id": uuid.uuid4().hex,
+        "kind": "smart",
+        "title": raw_title[:80],
+        "icon": str(snapshot.get("icon") or "sparkles")[:32],
+        "owner": "",
+        "owner_user_id": user_id,
+        "editor_user_ids": [user_id],
+        "ownership_state": "claimed",
+        "sharing_version": 1,
+        # 会话/操作日志在副本里必须从空开始，否则旧 revision 会与新写路径冲突。
+        "operation_log": [],
+        "deleted_node_ids": [],
+        "sync_revision": 0,
+        "project": target_project,
+        "created_at": timestamp,
+        "updated_at": timestamp,
+        "nodes": nodes,
+        "connections": connections,
+    })
+    _canvas_import_rebuild_node_ids(canvas)
+    # 置顶/颜色/看板坐标是上一张画布在工作台里的摆放状态，不是内容。
+    canvas["pinned"] = False
+    canvas["color"] = ""
+    canvas.pop("board_x", None)
+    canvas.pop("board_y", None)
+    if board_x is not None:
+        canvas["board_x"] = float(board_x)
+    if board_y is not None:
+        canvas["board_y"] = float(board_y)
+    # 封面上限单图，导出时可能带着源画布的手动封面；按新节点重算，缺省留空。
+    canvas["cover_url"] = ""
+    canvas["cover_mode"] = "auto"
+    canvas["cover_source_node_id"] = ""
+    canvas["cover_source_kind"] = ""
+    canvas["cover_set_at"] = 0
+    viewport = canvas.get("viewport")
+    canvas["viewport"] = viewport if isinstance(viewport, dict) else {"x": 0, "y": 0, "scale": 1}
+    try:
+        ensure_canvas_cover(canvas)
+    except Exception:
+        canvas["cover_url"] = ""
+    save_canvas(canvas)
+    return canvas
+
+def canvas_import_archive_members(data):
+    """``{成员名: bytes}``，拒绝重名、超限和目录项。"""
+    import io as _io
+    import zipfile as _zipfile
+    try:
+        archive = _zipfile.ZipFile(_io.BytesIO(data))
+    except Exception:
+        raise HTTPException(status_code=400, detail="压缩包已损坏，无法导入")
+    members = {}
+    total = 0
+    with archive:
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            name = str(info.filename or "").replace("\\", "/")
+            if not name or name.startswith("/") or ".." in name.split("/"):
+                raise HTTPException(status_code=400, detail="压缩包内包含非法文件路径")
+            total += int(info.file_size or 0)
+            if total > CANVAS_IMPORT_MAX_BYTES:
+                raise HTTPException(status_code=400, detail="压缩包解压后过大，无法导入")
+            if name in members:
+                raise HTTPException(status_code=400, detail="压缩包内文件名重复，无法导入")
+            members[name] = archive.read(info)
+    return members
+
+def import_canvas_bundle(user, data, title=None, project=None, board_x=None, board_y=None, fallback_title=""):
+    """导入 ``.zip`` 画布包（画布 JSON + 资源）。
+
+    只认包里的 ``canvas.json``；其余成员不落地、不执行，既不用来替换画布里的
+    媒体地址，也不做任何解压写盘（因此没有 Zip Slip 面）。资源仍按画布里的
+    ``/assets/`` ``/output/`` 地址引用——导出包是用来离线备份和外部存档的，
+    跨部署还原资源需要单独的上传流程。
+    """
+    import json as _json
+    members = canvas_import_archive_members(data)
+    raw = members.get("canvas.json")
+    if raw is None:
+        raise HTTPException(status_code=400, detail="压缩包中没有 canvas.json，请选择画布导出包")
+    try:
+        snapshot = _json.loads(raw.decode("utf-8-sig"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="压缩包中的 canvas.json 无法解析")
+    if not isinstance(snapshot, dict):
+        raise HTTPException(status_code=400, detail="压缩包中的 canvas.json 格式不正确")
+    if isinstance(snapshot.get("canvas"), dict):
+        snapshot = snapshot["canvas"]
+    return import_canvas_snapshot(user, snapshot, title=title, project=project, board_x=board_x, board_y=board_y, fallback_title=fallback_title)
+
 # Smart-canvas nodes are owned by the client, which adds typed run-state and
 # settings fields dynamically.  A strict allow-list is therefore passive and
 # brittle: any new field rejects the *whole* node_fields operation (text,
@@ -24879,6 +25106,61 @@ async def reset_canvas_cover(canvas_id: str, request: Request):
 
     canvas = await asyncio.to_thread(mutate_cover)
     return {"canvas": canvas_record(canvas)}
+
+@app.post("/api/canvases/import")
+async def import_canvas(request: Request, file: UploadFile = File(...), title: str = Form(""), project: str = Form("")):
+    """导入画布：接受 ``GET /api/canvases/{id}`` 导出的 JSON，或工作台的 ``.zip`` 导出包。
+
+    导入永远新建画布，绝不覆盖已有画布；同一套校验同时服务看板页和工作台内的
+    “导入画布”入口。文件名只用于识别 JSON/ZIP 与派生标题，不参与任何路径拼接。
+    """
+    user = await asyncio.to_thread(require_authenticated, request)
+    filename = os.path.basename(str(file.filename or ""))
+    if not filename.lower().endswith((".json", ".zip")):
+        raise HTTPException(status_code=400, detail="请选择画布 JSON 或画布导出包（.zip）")
+    data = await file.read(CANVAS_IMPORT_MAX_BYTES + 1)
+    await file.close()
+    if not data:
+        raise HTTPException(status_code=400, detail="导入文件为空")
+    if len(data) > CANVAS_IMPORT_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="导入文件过大")
+    default_title = os.path.splitext(filename)[0].strip()
+    def run_import():
+        with CANVAS_LOCK:
+            if data[:2] == b"PK":
+                canvas = import_canvas_bundle(user, data, title=title, project=project)
+            else:
+                try:
+                    snapshot = json.loads(data.decode("utf-8-sig"))
+                except Exception:
+                    raise HTTPException(status_code=400, detail="画布文件不是有效的 JSON")
+                if not isinstance(snapshot, dict):
+                    raise HTTPException(status_code=400, detail="画布文件格式不正确")
+                # 工作台把 ``GET /api/canvases/{id}`` 的响应整体另存为文件，画布本体在
+                # ``canvas`` 字段里；带这个包装的导入文件也必须能直接读。
+                if isinstance(snapshot.get("canvas"), dict):
+                    snapshot = snapshot["canvas"]
+                if not isinstance(snapshot.get("nodes"), list) and not isinstance(snapshot.get("connections"), list):
+                    raise HTTPException(status_code=400, detail="这不是画布文件")
+                canvas = import_canvas_snapshot(user, snapshot, title=title, project=project, fallback_title=default_title)
+            # 用得到时加载，避免每次导入都重建整张画布索引。
+            project_names = {p.get("id"): p.get("name") for p in load_projects()}
+            return canvas, project_names
+    canvas, project_names = await asyncio.to_thread(run_import)
+    resources = canvas_local_media_urls(canvas)
+    try:
+        missing = await asyncio.to_thread(
+            lambda: sum(1 for url in resources if not canvas_media_url_exists(url)))
+    except Exception:
+        missing = 0
+    return {
+        "canvas": canvas_record(canvas),
+        "sharing": canvas_sharing_public(canvas, user),
+        "project_name": project_names.get(canvas.get("project")) or "默认项目",
+        "resource_total": len(resources),
+        "resource_missing": int(missing),
+        "dropped_conversations": True,
+    }
 
 @app.get("/api/canvases/{canvas_id}")
 async def get_canvas(canvas_id: str, request: Request):

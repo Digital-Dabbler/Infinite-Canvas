@@ -91,6 +91,17 @@ const projectDeleteBody = document.getElementById('projectDeleteBody');
 const projectDeleteWithCanvasesBtn = document.getElementById('projectDeleteWithCanvases');
 const projectDeleteKeepBtn = document.getElementById('projectDeleteKeep');
 const projectDeleteCancelBtn = document.getElementById('projectDeleteCancel');
+const importCanvasBtn = document.getElementById('importCanvasBtn');
+const importCanvasInput = document.getElementById('importCanvasInput');
+const importCanvasModal = document.getElementById('importCanvasModal');
+const importCanvasTitle = document.getElementById('importCanvasTitle');
+const importCanvasSubtitle = document.getElementById('importCanvasSubtitle');
+const importCanvasBody = document.getElementById('importCanvasBody');
+const importCanvasTitleLabel = importCanvasModal?.querySelector('.ws-import-label');
+const importCanvasTitleInput = document.getElementById('importCanvasTitleInput');
+const importCanvasError = document.getElementById('importCanvasError');
+const importCanvasConfirmBtn = document.getElementById('importCanvasConfirm');
+const importCanvasCancelBtn = document.getElementById('importCanvasCancel');
 
 /* ===== State ===== */
 let projects = [];
@@ -1076,6 +1087,119 @@ async function exportCanvasWithResources(id){
     } catch(e){ console.error(e); setStatus(L('导出失败','Export failed')); }
 }
 
+/* ===== Import canvas (workspace level: creates a new canvas) ===== */
+// 导出有两档：JSON 是整张画布快照，ZIP 是“画布 + 资源”导出包。导入只新建画布，
+// 绝不覆盖已有画布——落点永远是当前项目。
+let pendingImportFile = null;
+let importBusy = false;
+
+function openImportCanvasDialog(file){
+    if(!importCanvasModal || !file) return;
+    if(!/\.(json|zip)$/i.test(file.name || '')){
+        setStatus(L('请选择画布 JSON 或画布导出包（.zip）','Choose a canvas .json or an exported .zip'));
+        return;
+    }
+    pendingImportFile = file;
+    const isZip = /\.zip$/i.test(file.name || '');
+    const projectName = currentProject()?.name || L('默认项目','Default');
+    importCanvasTitle.textContent = L('导入画布','Import canvas');
+    importCanvasSubtitle.textContent = file.name;
+    importCanvasBody.textContent = isZip
+        ? L(`将从此导出包新建一张画布，并放进“${projectName}”。包内资源不会解压到服务器，画布仍引用原有素材地址。`, `A new canvas will be created in “${projectName}”. Assets inside the package are not unpacked; the canvas keeps referencing the existing asset URLs.`)
+        : L(`将从此文件新建一张画布，并放进“${projectName}”。原画布不受影响。`, `A new canvas will be created in “${projectName}”. The original canvas is not touched.`);
+    if(importCanvasTitleLabel) importCanvasTitleLabel.textContent = L('画布名称','Canvas name');
+    if(importCanvasTitleInput) importCanvasTitleInput.value = String(file.name || '').replace(/\.(json|zip)$/i, '').slice(0, 80);
+    if(importCanvasError){ importCanvasError.textContent = ''; importCanvasError.classList.remove('show'); }
+    if(importCanvasCancelBtn) importCanvasCancelBtn.textContent = L('取消','Cancel');
+    paintImportConfirm();
+    importCanvasModal.classList.add('active');
+    importCanvasModal.setAttribute('aria-hidden', 'false');
+    refreshIcons();
+    (importCanvasTitleInput || importCanvasConfirmBtn)?.focus();
+}
+
+function paintImportConfirm(){
+    if(!importCanvasConfirmBtn) return;
+    importCanvasConfirmBtn.disabled = importBusy;
+    importCanvasConfirmBtn.textContent = importBusy ? L('正在导入…','Importing…') : L('导入为新画布','Import as new canvas');
+}
+
+// 导入响应里的画布已在服务端落盘，前端只补看板要用的展示字段。
+function paintImportedCanvas(canvas, projectId){
+    canvas.id = String(canvas.id || '');
+    canvas.title = String(canvas.title || '').trim() || L('智能画布','Smart canvas');
+    canvas.project = canvas.project || projectId;
+    canvas.cover_url = canvas.cover_url || '';
+    canvas.node_count = Number(canvas.node_count || 0);
+}
+
+function closeImportCanvasDialog(force=false){
+    if(importBusy && !force) return;
+    pendingImportFile = null;
+    importCanvasModal?.classList.remove('active');
+    importCanvasModal?.setAttribute('aria-hidden', 'true');
+    if(importCanvasInput) importCanvasInput.value = '';   // allow re-picking the same file
+}
+
+async function submitImportCanvas(){
+    const file = pendingImportFile;
+    if(!file || importBusy) return;
+    const projectId = currentProjectId || 'default';
+    importBusy = true;
+    paintImportConfirm();
+    if(importCanvasError){ importCanvasError.textContent = ''; importCanvasError.classList.remove('show'); }
+    try {
+        const form = new FormData();
+        form.append('file', file, file.name || 'canvas.json');
+        form.append('title', String(importCanvasTitleInput?.value || '').trim());
+        form.append('project', projectId);
+        const res = await fetch('/api/canvases/import', { method:'POST', body:form });
+        const data = await res.json().catch(() => ({}));
+        if(!res.ok){
+            const detail = data?.detail;
+            throw new Error(typeof detail === 'string' ? detail : L('导入失败','Import failed'));
+        }
+        const nc = data.canvas || {};
+        paintImportedCanvas(nc, projectId);
+        if(!nc.id) throw new Error(L('导入失败：未返回画布','Import failed: no canvas returned'));
+        pendingImportFile = null;
+        importBusy = false;
+        closeImportCanvasDialog(true);
+        // 导入落在当前项目：把卡片插进已加载的这一页，计数与看板同步递增。
+        canvases.push({ ...nc, sharing: data.sharing });
+        adjustCanvasCounts(projectId, 1, 1);
+        canvasPageTotal += 1;
+        canvasPageOffset += 1;
+        renderBoard();
+        renderProjects();
+        const missing = Number(data.resource_missing || 0);
+        const targetName = data.project_name || L('当前项目','current project');
+        setStatus(missing
+            ? L(`已导入到「${targetName}」，${missing} 个素材缺失`, `Imported to ${targetName} — ${missing} asset(s) missing`)
+            : L(`已导入到「${targetName}」`, `Imported to ${targetName}`));
+        openCanvas(nc);
+        return;
+    } catch(e){
+        console.error(e);
+        if(importCanvasError){
+            importCanvasError.textContent = e.message || L('导入失败','Import failed');
+            importCanvasError.classList.add('show');
+        }
+        setStatus(e.message || L('导入失败','Import failed'));
+    } finally {
+        importBusy = false;
+        paintImportConfirm();
+    }
+}
+
+function handleImportCanvasFile(event){
+    const file = event.target?.files?.[0];
+    if(!file) return;
+    // Reset the input so picking the same file again still fires a change event.
+    if(event.target) event.target.value = '';
+    openImportCanvasDialog(file);
+}
+
 /* ===== Cut / paste a canvas across projects ===== */
 function cutCanvas(id){
     const c = canvases.find(x => x.id === id);
@@ -1337,6 +1461,26 @@ projectDeleteWithCanvasesBtn.addEventListener('click', () => confirmDeleteProjec
 projectDeleteKeepBtn.addEventListener('click', () => confirmDeleteProject(false));
 projectDeleteCancelBtn.addEventListener('click', closeProjectDeleteDialog);
 projectDeleteModal.addEventListener('click', e => { if(e.target === projectDeleteModal) closeProjectDeleteDialog(); });
+
+importCanvasBtn?.addEventListener('click', () => { closeCardMenu(); importCanvasInput?.click(); });
+importCanvasInput?.addEventListener('change', handleImportCanvasFile);
+importCanvasConfirmBtn?.addEventListener('click', submitImportCanvas);
+importCanvasCancelBtn?.addEventListener('click', () => closeImportCanvasDialog());
+importCanvasTitleInput?.addEventListener('keydown', e => {
+    if(e.key === 'Enter'){ e.preventDefault(); submitImportCanvas(); }
+});
+importCanvasModal?.addEventListener('click', e => { if(e.target === importCanvasModal) closeImportCanvasDialog(); });
+// Dropping a canvas file on the board imports it into the current project too.
+board.addEventListener('dragover', e => {
+    if(!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+    e.preventDefault();
+});
+board.addEventListener('drop', e => {
+    const file = e.dataTransfer?.files?.[0];
+    if(!file) return;
+    e.preventDefault();
+    openImportCanvasDialog(file);
+});
 
 trashEntryBtn.addEventListener('click', () => {
     if(trashPanel.classList.contains('active')) closeTrashView();

@@ -58,6 +58,8 @@
                 </div>
                 <div class="ws-topbar-right">
                     <button id="pasteCanvasBtn" class="ws-paste-btn" type="button" style="display:none"><i data-lucide="clipboard-paste"></i><span>粘贴到此项目</span></button>
+                    <button id="importCanvasBtn" class="ws-icon-btn" type="button" title="导入画布" aria-label="导入画布"><i data-lucide="upload"></i></button>
+                    <input id="importCanvasInput" type="file" accept=".json,.zip,application/json,application/zip" hidden>
                     <div id="canvasSearchWrap" class="ws-search-wrap">
                         <button id="canvasSearchToggle" class="ws-icon-btn" type="button" aria-label="搜索画布"><i data-lucide="search"></i></button>
                         <input id="canvasSearchInput" type="search" placeholder="搜索当前项目">
@@ -96,6 +98,25 @@
                 <button id="projectDeleteWithCanvases" class="ws-modal-btn danger" type="button"></button>
                 <button id="projectDeleteKeep" class="ws-modal-btn" type="button"></button>
                 <button id="projectDeleteCancel" class="ws-modal-btn ghost" type="button"></button>
+            </div>
+        </div>
+    </div>
+    <div id="importCanvasModal" class="ws-modal" role="dialog" aria-modal="true" aria-labelledby="importCanvasTitle" aria-hidden="true">
+        <div class="ws-modal-card" role="document">
+            <div class="ws-modal-head">
+                <span class="ws-modal-icon import"><i data-lucide="upload"></i></span>
+                <div class="ws-modal-heading">
+                    <div id="importCanvasTitle" class="ws-modal-title"></div>
+                    <div id="importCanvasSubtitle" class="ws-modal-subtitle"></div>
+                </div>
+            </div>
+            <div class="ws-modal-body"><p id="importCanvasBody"></p></div>
+            <label class="ws-import-label" for="importCanvasTitleInput"></label>
+            <input id="importCanvasTitleInput" class="ws-import-input" type="text" maxlength="80" autocomplete="off">
+            <div id="importCanvasError" class="ws-import-error" role="alert"></div>
+            <div class="ws-modal-actions">
+                <button id="importCanvasConfirm" class="ws-modal-btn" type="button"></button>
+                <button id="importCanvasCancel" class="ws-modal-btn ghost" type="button"></button>
             </div>
         </div>
     </div>

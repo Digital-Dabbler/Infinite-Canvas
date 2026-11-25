@@ -81,6 +81,13 @@ html[data-studio-scale="off"].studio-scale-managed .workspace {
 .ws-paste-btn i,.ws-paste-btn svg { width:16px; height:16px; color:inherit; stroke:currentColor; }
 .theme-dark .ws-paste-btn { background:#2563eb; color:#fff; border-color:rgba(147,197,253,.28); box-shadow:0 10px 24px rgba(37,99,235,.34); }
 .theme-dark .ws-paste-btn:hover { background:#1d4ed8; }
+/* 导入画布弹窗：沿用 .ws-modal 结构，只补表单控件与“非破坏性”图标配色。 */
+.ws-modal-icon.import { color:var(--accent, #2563eb); background:rgba(37,99,235,.12); }
+.ws-import-label { display:block; font-size:11px; font-weight:800; color:var(--muted); margin-bottom:-6px; }
+.ws-import-input { width:100%; height:36px; padding:0 11px; border-radius:9px; border:1px solid var(--line-2); background:var(--soft); color:var(--text); font-size:13px; font-weight:650; outline:none; }
+.ws-import-input:focus { border-color:var(--accent, #2563eb); }
+.ws-import-error { display:none; font-size:11px; font-weight:700; color:var(--danger, #b42318); line-height:1.45; }
+.ws-import-error.show { display:block; }
 
 .ws-board { position:relative; flex:1; min-height:0; overflow:hidden; background:var(--page); background-image:linear-gradient(rgba(100,116,139,.045) 1px, transparent 1px), linear-gradient(90deg, rgba(100,116,139,.045) 1px, transparent 1px), radial-gradient(var(--grid) 1px, transparent 1px); background-size:120px 120px, 120px 120px, 24px 24px; cursor:grab; user-select:none; }
 .ws-board.panning { cursor:grabbing; }

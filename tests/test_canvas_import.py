@@ -1,0 +1,408 @@
+"""画布导入：`GET /api/canvases/{id}` 的 JSON 与工作台 `.zip` 导出包都必须能导回成一张新画布。
+
+导出的两种形态都属于“用户资产”，导入必须做到：永远新建画布（绝不覆盖）、重建身份
+与运行态、只认包里的 canvas.json（不解压写盘，因此没有 Zip Slip 面）、落点到当前
+项目并在项目不存在时回落默认项目。
+"""
+
+import asyncio
+import io
+import json
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from fastapi import HTTPException
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import main
+
+ROOT = Path(__file__).resolve().parents[1]
+CANVAS_LIST_JS = (ROOT / "static" / "js" / "canvas-list.js").read_text(encoding="utf-8")
+CANVAS_LIST_HTML = (ROOT / "static" / "canvas-list.html").read_text(encoding="utf-8")
+
+
+def snapshot(**overrides):
+    value = {
+        "id": "source-canvas",
+        "kind": "smart",
+        "title": "源画布",
+        "icon": "sparkles",
+        "owner_user_id": "someone-else",
+        "editor_user_ids": ["someone-else", "another"],
+        "ownership_state": "claimed",
+        "sharing_version": 7,
+        "operation_log": [{"kind": "node_fields"}],
+        "deleted_node_ids": ["old-node"],
+        "sync_revision": 42,
+        "pinned": True,
+        "color": "red",
+        "board_x": 10,
+        "board_y": 20,
+        "project": "proj-other",
+        "cover_url": "/output/source.png",
+        "logs": [{"role": "user"}],
+        "conversations": [{"id": "conv-1"}],
+        "viewport": {"x": 12, "y": 34, "scale": 0.8},
+        "nodes": [
+            {"id": "node-a", "type": "smart-prompt", "x": 0, "y": 0, "running": True, "pending": {"task": 1}},
+            {"id": "node-b", "type": "smart-image-generation", "x": 200, "y": 0,
+             "inputNodeIds": ["node-a"], "sourceNodeId": "node-a"},
+        ],
+        "connections": [{"from": "node-a", "to": "node-b"}],
+    }
+    value.update(overrides)
+    return value
+
+
+class CanvasImportTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.data = self.root / "data"
+        self.canvases = self.data / "canvases"
+        self.assets = self.root / "assets"
+        self.output = self.root / "output"
+        for path in (self.canvases, self.assets, self.output):
+            path.mkdir(parents=True, exist_ok=True)
+        self.projects_path = self.data / "projects.json"
+        self.user = {"id": "import-owner", "username": "importer", "role": "user"}
+        self.request = SimpleNamespace(state=SimpleNamespace())
+        self.patches = [
+            patch.object(main, "DATA_DIR", str(self.data)),
+            patch.object(main, "CANVAS_DIR", str(self.canvases)),
+            patch.object(main, "ASSETS_DIR", str(self.assets)),
+            patch.object(main, "OUTPUT_DIR", str(self.output)),
+            patch.object(main, "PROJECTS_PATH", str(self.projects_path)),
+        ]
+        for item in self.patches:
+            item.start()
+
+    def tearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        self.temp.cleanup()
+
+    # --- helpers -----------------------------------------------------------
+
+    def write_projects(self, projects):
+        self.projects_path.write_text(json.dumps({"projects": projects}, ensure_ascii=False), encoding="utf-8")
+
+    def default_projects(self):
+        self.write_projects([
+            {"id": "default", "name": "默认项目", "order": 0, "created_at": 1, "updated_at": 1},
+            {"id": "proj-a", "name": "项目 A", "order": 1, "created_at": 1, "updated_at": 1},
+        ])
+
+    def stored_canvases(self):
+        return {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in self.canvases.glob("*.json")}
+
+    async def run_import(self, data, filename="canvas.json", title="", project="proj-a"):
+        file = SimpleNamespace(filename=filename, read=self._reader(data), close=self._closer())
+        with patch.object(main, "require_authenticated", return_value=self.user):
+            return await main.import_canvas(self.request, file=file, title=title, project=project)
+
+    @staticmethod
+    def _reader(data):
+        async def _read(_size=-1):
+            return data
+        return _read
+
+    @staticmethod
+    def _closer():
+        async def _close():
+            return None
+        return _close
+
+    @staticmethod
+    def json_bytes(payload):
+        return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+    @staticmethod
+    def zip_bytes(snapshot_payload, extra=None):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("canvas.json", json.dumps(snapshot_payload, ensure_ascii=False))
+            archive.writestr("resources-manifest.json", json.dumps({"resources": []}))
+            for name, payload in (extra or {}).items():
+                archive.writestr(name, payload)
+        return buffer.getvalue()
+
+    # --- JSON import -------------------------------------------------------
+
+    async def test_json_import_creates_an_independent_owned_canvas(self):
+        self.default_projects()
+
+        result = await self.run_import(self.json_bytes(snapshot()))
+
+        canvas = result["canvas"]
+        self.assertNotEqual(canvas["id"], "source-canvas")
+        self.assertEqual(result["project_name"], "项目 A")
+        self.assertEqual(canvas["project"], "proj-a")
+        self.assertEqual(canvas["title"], "源画布")
+        self.assertEqual(canvas["node_count"], 2)
+        stored = self.stored_canvases()[canvas["id"]]
+        self.assertEqual(stored["owner_user_id"], self.user["id"])
+        self.assertEqual(stored["editor_user_ids"], [self.user["id"]])
+        self.assertEqual(stored["ownership_state"], "claimed")
+        self.assertEqual(stored["sharing_version"], 1)
+        self.assertEqual(stored["operation_log"], [])
+        self.assertEqual(stored["deleted_node_ids"], [])
+        self.assertEqual(stored["sync_revision"], 0)
+        # 会话与看板摆放状态不属于内容。
+        self.assertNotIn("logs", stored)
+        self.assertNotIn("conversations", stored)
+        self.assertFalse(stored["pinned"])
+        self.assertEqual(stored["color"], "")
+        self.assertNotIn("board_x", stored)
+        self.assertNotIn("deleted_at", stored)
+        self.assertTrue(result["dropped_conversations"])
+
+    async def test_import_rebuilds_node_ids_and_runtime_state(self):
+        self.default_projects()
+
+        result = await self.run_import(self.json_bytes(snapshot()))
+        stored = self.stored_canvases()[result["canvas"]["id"]]
+
+        ids = [node["id"] for node in stored["nodes"]]
+        self.assertNotIn("node-a", ids)
+        self.assertNotIn("node-b", ids)
+        self.assertEqual(len(set(ids)), 2)
+        self.assertEqual(stored["connections"][0], {"from": ids[0], "to": ids[1]})
+        self.assertEqual(stored["nodes"][1]["inputNodeIds"], [ids[0]])
+        self.assertEqual(stored["nodes"][1]["sourceNodeId"], ids[0])
+        # 运行态不能跟着导入文件带进来。
+        self.assertNotIn("running", stored["nodes"][0])
+        self.assertNotIn("pending", stored["nodes"][0])
+
+    async def test_import_keeps_the_source_canvas_untouched(self):
+        self.default_projects()
+        await self.run_import(self.json_bytes(snapshot()))
+
+        self.assertNotIn("source-canvas", self.stored_canvases())
+        self.assertEqual(len(self.stored_canvases()), 1)
+
+    async def test_workbench_export_wrapper_is_accepted(self):
+        """工作台把 GET /api/canvases/{id} 的响应整体另存为文件。"""
+        self.default_projects()
+
+        wrapped = {"canvas": snapshot(), "sharing": {"role": "owner"}, "boot_id": "abc"}
+        result = await self.run_import(self.json_bytes(wrapped))
+
+        self.assertEqual(result["canvas"]["title"], "源画布")
+        self.assertEqual(result["canvas"]["node_count"], 2)
+
+    async def test_title_argument_wins_over_the_file_title(self):
+        self.default_projects()
+
+        result = await self.run_import(self.json_bytes(snapshot()), title="  导入的标题  ")
+
+        self.assertEqual(result["canvas"]["title"], "导入的标题")
+
+    async def test_unknown_project_falls_back_to_default(self):
+        self.default_projects()
+
+        result = await self.run_import(self.json_bytes(snapshot()), project="proj-missing")
+
+        self.assertEqual(result["canvas"]["project"], main.DEFAULT_PROJECT_ID)
+
+    async def test_filename_becomes_the_title_when_nothing_else_is_set(self):
+        self.default_projects()
+
+        result = await self.run_import(self.json_bytes(snapshot(title="")), filename="001 副本.json")
+
+        self.assertEqual(result["canvas"]["title"], "001 副本")
+
+    # --- ZIP import --------------------------------------------------------
+
+    async def test_zip_import_reads_canvas_json(self):
+        self.default_projects()
+
+        result = await self.run_import(self.zip_bytes(snapshot(title="打包画布")), filename="pkg.zip")
+
+        self.assertEqual(result["canvas"]["title"], "打包画布")
+        self.assertEqual(result["canvas"]["node_count"], 2)
+        self.assertEqual(len(self.stored_canvases()), 1)
+
+    async def test_zip_with_traversal_member_is_rejected(self):
+        """``..`` 成员整体拒收；包里任何东西都不会被写到盘上。"""
+        self.default_projects()
+
+        with self.assertRaises(HTTPException) as caught:
+            await self.run_import(
+                self.zip_bytes(snapshot(), extra={"resources/a.png": b"png", "../escape.txt": b"x"}),
+                filename="pkg.zip",
+            )
+
+        self.assertEqual(caught.exception.status_code, 400)
+        self.assertEqual(self.stored_canvases(), {})
+        files = [p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if p.is_file()]
+        self.assertFalse(any("escape" in name for name in files))
+        self.assertEqual(list(self.assets.iterdir()), [])
+
+    async def test_zip_resource_members_are_not_unpacked(self):
+        self.default_projects()
+
+        await self.run_import(self.zip_bytes(snapshot(), extra={"resources/a.png": b"png"}), filename="pkg.zip")
+
+        self.assertEqual(list(self.assets.iterdir()), [])
+        files = [p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if p.is_file()]
+        self.assertFalse(any("a.png" in name for name in files))
+
+    async def test_zip_without_canvas_json_is_rejected(self):
+        self.default_projects()
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("resources/a.png", b"png")
+
+        with self.assertRaises(HTTPException) as caught:
+            await self.run_import(buffer.getvalue(), filename="pkg.zip")
+
+        self.assertEqual(caught.exception.status_code, 400)
+        self.assertIn("canvas.json", caught.exception.detail)
+        self.assertEqual(self.stored_canvases(), {})
+
+    async def test_corrupt_zip_is_rejected(self):
+        self.default_projects()
+        with self.assertRaises(HTTPException) as caught:
+            await self.run_import(b"PK\x03\x04broken", filename="pkg.zip")
+        self.assertEqual(caught.exception.status_code, 400)
+
+    # --- validation --------------------------------------------------------
+
+    async def test_unsupported_extension_is_rejected(self):
+        self.default_projects()
+        with self.assertRaises(HTTPException) as caught:
+            await self.run_import(self.json_bytes(snapshot()), filename="canvas.html")
+        self.assertEqual(caught.exception.status_code, 400)
+
+    async def test_empty_file_is_rejected(self):
+        self.default_projects()
+        with self.assertRaises(HTTPException) as caught:
+            await self.run_import(b"", filename="canvas.json")
+        self.assertEqual(caught.exception.status_code, 400)
+
+    async def test_oversized_file_is_rejected(self):
+        self.default_projects()
+        with patch.object(main, "CANVAS_IMPORT_MAX_BYTES", 16):
+            with self.assertRaises(HTTPException) as caught:
+                await self.run_import(self.json_bytes(snapshot()), filename="canvas.json")
+        self.assertEqual(caught.exception.status_code, 413)
+
+    async def test_invalid_json_is_rejected(self):
+        self.default_projects()
+        with self.assertRaises(HTTPException) as caught:
+            await self.run_import(b"{not json", filename="canvas.json")
+        self.assertEqual(caught.exception.status_code, 400)
+
+    async def test_non_canvas_json_is_rejected(self):
+        self.default_projects()
+        with self.assertRaises(HTTPException) as caught:
+            await self.run_import(self.json_bytes({"hello": "world"}), filename="canvas.json")
+        self.assertEqual(caught.exception.status_code, 400)
+
+    async def test_json_array_payload_is_rejected(self):
+        self.default_projects()
+        with self.assertRaises(HTTPException) as caught:
+            await self.run_import(self.json_bytes([1, 2, 3]), filename="canvas.json")
+        self.assertEqual(caught.exception.status_code, 400)
+
+    async def test_only_smart_canvases_are_imported(self):
+        self.default_projects()
+        with self.assertRaises(HTTPException) as caught:
+            await self.run_import(self.json_bytes(snapshot(kind="classic")), filename="canvas.json")
+        self.assertEqual(caught.exception.status_code, 400)
+
+    async def test_too_many_nodes_is_rejected(self):
+        self.default_projects()
+        nodes = [{"id": f"n{i}", "type": "smart-prompt"} for i in range(3)]
+        with patch.object(main, "CANVAS_IMPORT_MAX_NODES", 2):
+            with self.assertRaises(HTTPException) as caught:
+                await self.run_import(self.json_bytes(snapshot(nodes=nodes)), filename="canvas.json")
+        self.assertEqual(caught.exception.status_code, 400)
+        self.assertEqual(self.stored_canvases(), {})
+
+    async def test_non_object_node_is_rejected(self):
+        self.default_projects()
+        with self.assertRaises(HTTPException) as caught:
+            await self.run_import(self.json_bytes(snapshot(nodes=["nope"])), filename="canvas.json")
+        self.assertEqual(caught.exception.status_code, 400)
+
+    # --- resource report ---------------------------------------------------
+
+    async def test_missing_local_media_is_reported(self):
+        self.default_projects()
+        (self.output / "present.png").write_bytes(b"png")
+        nodes = [
+            {"id": "a", "type": "smart-image-upload", "url": "/output/present.png"},
+            {"id": "b", "type": "smart-image-upload", "url": "/output/gone.png"},
+            {"id": "c", "type": "smart-image-upload", "url": "/assets/nothing.png"},
+        ]
+
+        result = await self.run_import(self.json_bytes(snapshot(nodes=nodes)), filename="canvas.json")
+
+        self.assertEqual(result["resource_total"], 3)
+        self.assertEqual(result["resource_missing"], 2)
+
+    def test_media_url_exists_never_escapes_the_media_roots(self):
+        self.assertFalse(main.canvas_media_url_exists("/output/../../main.py"))
+        self.assertFalse(main.canvas_media_url_exists("/assets/%2e%2e/%2e%2e/main.py"))
+        self.assertFalse(main.canvas_media_url_exists("output/present.png"))
+        (self.assets / "ok.png").write_bytes(b"png")
+        self.assertTrue(main.canvas_media_url_exists("/assets/ok.png?v=1"))
+
+    # --- frontend contract -------------------------------------------------
+
+    def test_workbench_exposes_an_import_entry(self):
+        self.assertIn('id="importCanvasBtn"', CANVAS_LIST_HTML)
+        self.assertIn('id="importCanvasInput"', CANVAS_LIST_HTML)
+        self.assertIn(".json,.zip", CANVAS_LIST_HTML)
+        self.assertIn('id="importCanvasModal"', CANVAS_LIST_HTML)
+
+    def test_frontend_posts_to_the_import_route_and_refreshes_the_board(self):
+        self.assertIn("fetch('/api/canvases/import'", CANVAS_LIST_JS)
+        self.assertIn("form.append('file'", CANVAS_LIST_JS)
+        self.assertIn("form.append('project', projectId)", CANVAS_LIST_JS)
+        start = CANVAS_LIST_JS.index("async function submitImportCanvas(){")
+        end = CANVAS_LIST_JS.index("function handleImportCanvasFile", start)
+        body = CANVAS_LIST_JS[start:end]
+        # 导入成功后必须让看板看到新卡片，而不是只弹一句提示。
+        self.assertIn("canvases.push(", body)
+        self.assertIn("adjustCanvasCounts(projectId, 1, 1)", body)
+        self.assertIn("renderBoard();", body)
+        self.assertIn("openCanvas(nc)", body)
+
+    def test_frontend_rejects_unsupported_files_before_upload(self):
+        start = CANVAS_LIST_JS.index("function openImportCanvasDialog(file){")
+        end = CANVAS_LIST_JS.index("function paintImportConfirm", start)
+        body = CANVAS_LIST_JS[start:end]
+        self.assertIn("/\\.(json|zip)$/i.test(file.name", body)
+
+    def test_import_route_serves_the_real_page_assets(self):
+        """真正挂上 StaticFiles 走一遍：页面引用得到、脚本里也有导入入口。
+
+        线上服务只在启动时改写 ``?v=``，旧进程不会刷新已加载的页面；而摘要戳
+        是请求时现算的，所以浏览器拿到的一定是当前文件的内容。
+        """
+        from starlette.applications import Starlette
+        from starlette.routing import Mount
+        from starlette.staticfiles import StaticFiles
+        from starlette.testclient import TestClient
+
+        app = Starlette(routes=[Mount("/static", StaticFiles(directory=str(ROOT / "static")))])
+        client = TestClient(app)
+        page = client.get("/static/canvas-list.html")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('id="importCanvasBtn"', page.text)
+        self.assertIn('id="importCanvasModal"', page.text)
+        script = client.get("/static/js/canvas-list.js")
+        self.assertEqual(script.status_code, 200)
+        self.assertIn("/api/canvases/import", script.text)
+
+
+if __name__ == "__main__":
+    unittest.main()
