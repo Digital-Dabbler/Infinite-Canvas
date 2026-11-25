@@ -32,6 +32,69 @@
         return fallback;
     }
 
+    function readBridge() {
+        const bridge = window.__rhPriceContext;
+        return bridge && typeof bridge === "object" ? bridge : null;
+    }
+
+    // 直接 fetch 拿不到"用户到底是谁、属于哪个配置组"。浏览器可能兑现了同源缓存的
+    // 旧响应（或代理缓存），把上一组/上一台机器的估价结果原样塞回来；前端也分不清。
+    // 请求带上一个只增不减的 nonce 让每次都是新 URL，再核对响应里的 user_id /
+    // profile_id 与当前会话一致，不一致就重发一次——宁可多一次请求，也不能显示别人的价。
+    function fetchEstimate(spec) {
+        const key = backendKey(spec);
+        const now = Date.now();
+        const hit = cache.get(key);
+        if (hit && now - hit.at < TTL_MS) return hit.estimate;
+        if (inflight.has(key)) return inflight.get(key);
+        // 分辨率标签（2k / 1371x2589）用于在官方分档价里挑到对应档位。
+        function send(params, nonce) {
+            params.set("_", String(nonce));
+            return fetch(`/api/runninghub/estimate?${params.toString()}`, { credentials: "same-origin", cache: "no-store" })
+                .then(response => response.ok ? response.json() : null);
+        }
+        function payload(body) {
+            const raw = (body && body.estimate) || { confidence: "unknown" };
+            const estimate = Object.assign({}, raw);
+            if (!estimate.currency && body && body.currency) {
+                estimate.currency = body.currency;
+            }
+            return estimate;
+        }
+        function identityMatches(body) {
+            const bridge = readBridge();
+            if (!bridge || !body) return true;   // 没有会话信息可核对时按原样采用
+            if (body.user_id != null && bridge.userId && String(body.user_id) !== String(bridge.userId)) return false;
+            if (body.profile_id != null && bridge.profileId && String(body.profile_id) !== String(bridge.profileId)) return false;
+            return true;
+        }
+        const request = (function run() {
+            const nonce = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+            const make = () => {
+                const params = new URLSearchParams({ kind: spec.kind, id: spec.id });
+                if (spec.quantity != null && spec.quantity !== "") params.set("quantity", String(spec.quantity));
+                if (spec.res != null && spec.res !== "") params.set("res", String(spec.res));
+                return params;
+            };
+            return send(make(), nonce).then(body => {
+                if (identityMatches(body)) return payload(body);
+                // 身份对不上：丢掉这份响应，换一个 nonce 再要一次。
+                return send(make(), `${nonce}r`).then(second => {
+                    if (identityMatches(second)) return payload(second);
+                    return { confidence: "error" };
+                });
+            });
+        })()
+            .catch(() => ({ confidence: "error" }))
+            .then(estimate => {
+                cache.set(key, { at: Date.now(), estimate });
+                return estimate;
+            })
+            .finally(() => inflight.delete(key));
+        inflight.set(key, request);
+        return request;
+    }
+
     // 币种跟着账号结算站点走：runninghub.ai 是美元、runninghub.cn 是人民币。
     // 后端把官方价换算成该配置组的结算币种后才返回 currency，这里只负责符号。
     function symbolOf(currency) {
@@ -64,33 +127,6 @@
     function specKey(spec) {
         const mult = Number(spec.multiplier || 1);
         return `${backendKey(spec)}|${mult}`;
-    }
-
-    async function fetchEstimate(spec) {
-        const key = backendKey(spec);
-        const now = Date.now();
-        const hit = cache.get(key);
-        if (hit && now - hit.at < TTL_MS) return hit.estimate;
-        if (inflight.has(key)) return inflight.get(key);
-        const params = new URLSearchParams({ kind: spec.kind, id: spec.id });
-        if (spec.quantity != null && spec.quantity !== "") params.set("quantity", String(spec.quantity));
-        // 分辨率标签（2k / 1371x2589）用于在官方分档价里挑到对应档位。
-        if (spec.res != null && spec.res !== "") params.set("res", String(spec.res));
-        const request = fetch(`/api/runninghub/estimate?${params.toString()}`, { credentials: "same-origin" })
-            .then(response => response.ok ? response.json() : null)
-            .then(body => {
-                const raw = (body && body.estimate) || { confidence: "unknown" };
-                const estimate = Object.assign({}, raw);
-                if (!estimate.currency && body && body.currency) {
-                    estimate.currency = body.currency;
-                }
-                cache.set(key, { at: Date.now(), estimate });
-                return estimate;
-            })
-            .catch(() => ({ confidence: "error" }))
-            .finally(() => inflight.delete(key));
-        inflight.set(key, request);
-        return request;
     }
 
     // 把估价结果转成 {label, tone, title} 三段：徽标文案、配色、悬浮说明。
@@ -187,7 +223,7 @@
         const badge = ensureBadge(anchor);
         if (!badge) return { refresh() {} };
         let timer = 0;
-        let lastKey = "";
+        let seq = 0;        // 每次 refresh 递增，用来丢弃过期结果
         async function refresh() {
             let spec;
             try {
@@ -197,14 +233,15 @@
             }
             if (!spec || !spec.kind || !spec.id) {
                 render(badge, null);
-                lastKey = "";
+                seq += 1;
                 return;
             }
-            const key = specKey(spec);
-            if (key === lastKey) return; // 参数没变，不重复请求
-            lastKey = key;
+            // 用递增序号而不是"记住上一次请求过的参数"判重：同一个参数在一次拉取失败、
+            // 网络恢复或用户切回该模型时必须能重新拉取，否则徽标会长期停在空白上。
+            const mine = ++seq;
             const estimate = await fetchEstimate(spec);
-            if (specKey(specFn() || spec) !== key) return; // 期间参数已变，丢弃这次结果
+            // 期间参数又变了就丢弃：否则会把上一参数的价格渲染到新模型上。
+            if (mine !== seq) return;
             render(badge, describe(estimate, spec.multiplier));
         }
         function schedule() {

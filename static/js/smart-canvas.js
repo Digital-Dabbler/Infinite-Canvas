@@ -6978,6 +6978,8 @@ async function loadConfig(options={}){
         const cfg = await fetch('/api/config').then(r => r.json());
         currentApiUserId = String(cfg.user_id || '').trim();
         currentApiProfileId = String(cfg.api_profile?.id || '').trim();
+        // 估价徽标据此确认拿到的价属于当前用户/当前配置组（见 price-badge.js）。
+        window.__rhPriceContext = {userId:currentApiUserId, profileId:currentApiProfileId};
         apiProviders = Array.isArray(cfg.api_providers) ? cfg.api_providers : [];
         comfyInstanceCount = Math.max(1, (Array.isArray(cfg.comfy_instances) ? cfg.comfy_instances : []).filter(Boolean).length || 1);
         // 在用户切换模型前后台批量预取 RunningHub 参数；不阻塞画布首屏。

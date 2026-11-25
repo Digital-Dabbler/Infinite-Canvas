@@ -348,22 +348,38 @@ class EstimateRouteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_route_returns_estimate_for_current_profile(self):
         profile = {"id": "Legacy-Shared", "enabled": True}
-        with patch.object(main, "request_api_profile", return_value=profile):
+        with patch.object(main, "request_api_profile", return_value=profile), \
+             patch.object(main, "require_authenticated", return_value={"id": "u1"}):
             result = await main.runninghub_estimate(
                 request=None, kind="model", id="rhart-image-g-2/text-to-image", quantity=""
             )
-        self.assertTrue(result["success"])
-        self.assertEqual(result["estimate"]["confidence"], "unknown")
+        body = json.loads(result.body.decode("utf-8"))
+        self.assertTrue(body["success"])
+        self.assertEqual(body["estimate"]["confidence"], "unknown")
+
+    async def test_route_is_not_cacheable_and_echoes_identity(self):
+        # 前端要能确认这份价属于当前用户/当前配置组；共享缓存跨账号复用会让别的组看到本组价格。
+        with patch.object(main, "request_api_profile", return_value={"id": "Legacy-Shared"}), \
+             patch.object(main, "require_authenticated", return_value={"id": "u1"}):
+            response = await main.runninghub_estimate(
+                request=None, kind="model", id="rhart-image-g-2/text-to-image", quantity=""
+            )
+        self.assertEqual(response.headers.get("cache-control"), "no-store")
+        body = json.loads(response.body.decode("utf-8"))
+        self.assertEqual(body["user_id"], "u1")
+        self.assertEqual(body["profile_id"], "legacy-shared")
 
     async def test_route_rejects_unknown_kind(self):
-        with patch.object(main, "request_api_profile", return_value={"id": "p"}):
-            result = await main.runninghub_estimate(request=None, kind="bogus", id="x", quantity="")
-        self.assertEqual(result["estimate"]["confidence"], "unknown")
+        with patch.object(main, "request_api_profile", return_value={"id": "p"}), \
+             patch.object(main, "require_authenticated", return_value={"id": "u1"}):
+            response = await main.runninghub_estimate(request=None, kind="bogus", id="x", quantity="")
+        self.assertEqual(json.loads(response.body.decode("utf-8"))["estimate"]["confidence"], "unknown")
 
     async def test_route_passes_model_id_through_for_key_expansion(self):
         # 路由不再提前把产品名换成端点名：候选键展开（产品名 → 官网 SKU 名 → 端点）
         # 统一由 runninghub_price_lookup_keys 负责，否则渠道版价格会被别名吃掉档位。
         with patch.object(main, "request_api_profile", return_value={"id": "p"}), \
+             patch.object(main, "require_authenticated", return_value={"id": "u1"}), \
              patch.object(main, "runninghub_estimate_for_profile",
                           return_value={"confidence": "high", "amount": 0.2}) as estimate:
             await main.runninghub_estimate(
@@ -680,6 +696,22 @@ class RunButtonMarkupTests(unittest.TestCase):
         # 国际站大量单价是千分位/万分位美元（$0.015、$0.027、$0.009），不能被固定两位小数截成 $0.02 / $0.00。
         self.assertIn("toFixed(4)", self.badge_js)
         self.assertIn("decimals <= 2", self.badge_js)
+
+    def test_badge_rejects_answers_from_another_session(self):
+        # 换机器/换账号/换配置组后仍显示上一组价格，是“费用没出来”之外最糟的一种表现。
+        # 请求必须绕开浏览器缓存，并核对响应里的 user_id / profile_id。
+        self.assertIn("cache: \"no-store\"", self.badge_js)
+        self.assertIn("__rhPriceContext", self.badge_js)
+        self.assertIn("body.user_id", self.badge_js)
+        self.assertIn("body.profile_id", self.badge_js)
+        self.assertIn("window.__rhPriceContext", self.canvas_js)
+        self.assertIn("profileId:currentApiProfileId", self.canvas_js)
+
+    def test_badge_reloads_same_spec_after_a_miss(self):
+        # 旧实现按“上一次请求的参数”判重：一次失败（断网、组刚切、后端 500）之后，
+        # 同一模型的参数再也不会重新拉取，徽标就一直空着，直到切走再切回。
+        self.assertNotIn("if (key === lastKey) return;", self.badge_js)
+        self.assertIn("if (mine !== seq) return;", self.badge_js)
 
 
 class ShippedPriceTableTests(unittest.TestCase):

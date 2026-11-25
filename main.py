@@ -20321,10 +20321,17 @@ async def runninghub_estimate(
     # res 是画布上的尺寸/分辨率标签（如 2K、1024x1024），用于在分档价里挑档位。
     profile = request_api_profile(request, allow_admin_selection=True)
     profile_id = str(profile.get("id") or "").strip().lower()
+    user = require_authenticated(request)
+    # 价格随配置组（站点币种、密钥、模型清单）变化，任何一层缓存把它跨用户复用都会
+    # 让别的账号看到本组的历史实扣。浏览器的 HTTP 缓存也一并禁用，前端另有 nonce。
+    headers = {"Cache-Control": "no-store"}
     kind = str(kind or "").strip().lower()
     entry_id = str(id or "").strip()
     if kind not in runninghub_pricing.KINDS or not entry_id:
-        return {"success": True, "estimate": runninghub_pricing.empty_estimate()}
+        return JSONResponse(
+            {"success": True, "estimate": runninghub_pricing.empty_estimate()},
+            headers=headers,
+        )
     if kind == "model":
         # 前端传的是画布上的模型名（产品名或端点名），估价内部会展开成候选键。
         entry_id = entry_id.strip("/")
@@ -20335,11 +20342,14 @@ async def runninghub_estimate(
         except (TypeError, ValueError):
             qty = None
     estimate = runninghub_estimate_for_profile(profile_id, kind, entry_id, qty, res=res)
-    return {
+    return JSONResponse({
         "success": True,
         "currency": runninghub_profile_currency(profile_id),
         "estimate": estimate,
-    }
+        # 回显本次估价的身份，前端据此确认拿到的是当前会话/当前配置组的价格。
+        "user_id": str((user or {}).get("id") or ""),
+        "profile_id": profile_id,
+    }, headers=headers)
 
 @app.get("/api/runninghub/prices")
 async def runninghub_prices_get(request: Request):
