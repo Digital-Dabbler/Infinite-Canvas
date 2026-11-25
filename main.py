@@ -6515,6 +6515,10 @@ CANVAS_IMPORT_MAX_TOTAL_BYTES = 4 * 1024 * 1024 * 1024
 # 本机可用空间低于“包体积 + 这个余量”就提前拒绝：资源是边解包边落盘的，
 # 写满磁盘会连累正在保存的画布和其它生成任务。
 CANVAS_IMPORT_MIN_FREE_BYTES = 2 * 1024 * 1024 * 1024
+# 导出端把媒体目录平铺成 resources/ 之后，manifest 与画布对同一张图可能走不同的
+# 站内目录（``/assets/uploads/x.png`` 与 ``/assets/input/x.png``）。这些是本项目真实
+# 落盘会出现的子目录；只为它们补别名，不做“任何目录都能匹配”的猜测。
+CANVAS_IMPORT_FOLDER_ALIASES = ("input", "output", "uploads")
 
 
 def canvas_import_min_free_bytes(size) -> int:
@@ -6555,10 +6559,13 @@ CANVAS_IMPORT_MAX_RESOURCES = 2000
 # 也不会和站内其它写入路径（按其自身规则拼接的文件名）撞名。
 CANVAS_IMPORT_RESOURCE_DIR = "imports"
 # 只搬运可渲染的素材；HTML/SVG/JS 之类一律当成文件丢弃，避免把它们放进可访问目录。
+# PSD 不是可渲染位图，但画布节点的 ``psd.exportedFile`` 会引用它，Photoshop 衔接和
+# “导出时的原文件”都靠这个地址；丢掉它，导入后的画布就少了一整类文件。
 CANVAS_IMPORT_MEDIA_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".tif", ".tiff",
     ".mp4", ".webm", ".mov", ".m4v", ".mp3", ".wav", ".ogg", ".m4a",
     ".glb", ".gltf", ".bin", ".fbx", ".obj", ".mtl", ".exr", ".hdr",
+    ".psd",
 }
 # 导入等同于“另存为一张新画布”：旧画布的来路 ID 若保留，撤销/恢复节点、任务
 # 回调和媒体索引都可能把源画布的状态写进副本。
@@ -6796,6 +6803,12 @@ def canvas_import_manifest_index(manifest):
     导出端常把同一份字节写成多个成员（例如 ``/assets/input/x.png`` 与
     ``/assets/output/x.png`` 是同一张图），也常把原始上游地址留在节点的
     ``source_url`` 里；这些地址都要能反查到包内资源，否则画面会指向导出端。
+
+    站内地址（``/assets/...``、``/output/...``）也按“同名的站内路径”登记一份：manifest
+    有时只写 ``/assets/uploads/x.png``，而画布引用的是 ``/assets/input/x.png`` —— 同一个
+    文件在两种挂载点下的写法。导出端把整棵媒体目录搬成 ``resources/`` 平铺时就会出现这种
+    前缀差异，不登记这份别名的话，画布会残留一堆指向本站不存在路径的引用。只补 ``input``
+    ``output`` 这类常见落盘目录，不凭空造出一条万能别名。
     """
     index = {}
     for entry in manifest if isinstance(manifest, list) else []:
@@ -6803,7 +6816,14 @@ def canvas_import_manifest_index(manifest):
         url = str(entry.get("url") if isinstance(entry, dict) else "").strip()
         if not url:
             continue
-        index[url] = {"path": str(data.get("path") or ""), "size": data.get("size")}
+        info = {"path": str(data.get("path") or ""), "size": data.get("size"), "url": url}
+        index[url] = info
+        basename = os.path.basename(url)
+        name = os.path.basename(info["path"] or "")
+        if basename and name and basename == name:
+            for folder in CANVAS_IMPORT_FOLDER_ALIASES:
+                for mount in CANVAS_MEDIA_MOUNTS:
+                    index.setdefault(f"{mount}{folder}/{basename}", info)
     return index
 
 

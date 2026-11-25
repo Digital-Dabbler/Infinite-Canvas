@@ -419,6 +419,28 @@ class CanvasImportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(image["source_url"], image["url"])
         self.assertEqual(result["resource_missing"], 0)
 
+    async def test_manifest_urls_match_regardless_of_the_media_mount(self):
+        """导出端把媒体目录平铺成 resources/ 后，manifest 与画布可能用不同的挂载点。
+
+        真实包里 manifest 写 ``/assets/uploads/x.png``，画布引用 ``/assets/input/x.png``；
+        只按 manifest 的 url 精确匹配会把这些引用留在本站不存在的路径上，报成一堆缺失。
+        """
+        self.default_projects()
+        png = b"\x89PNG\r\n\x1a\ninput"
+        nodes = [{"id": "a", "type": "smart-image-upload", "url": "/assets/input/pic.png"}]
+        package = self.zip_bytes(
+            {"canvas": snapshot(nodes=nodes), "resources": [
+                {"url": "/assets/uploads/pic.png", "file": "resources/pic.png", "size": len(png)},
+            ]},
+            extra={"resources/pic.png": png},
+        )
+
+        result = await self.run_import(package, filename="pkg.zip")
+
+        stored = self.stored_canvases()[result["canvas"]["id"]]
+        self.assertRegex(stored["nodes"][0]["url"], r"^/assets/imports/[0-9a-f]{32}\.png$")
+        self.assertEqual(result["resource_missing"], 0)
+
     async def test_cross_host_media_urls_fall_back_to_the_local_path(self):
         """没有对应成员时，至少把主机前缀去掉，让画布重新指向本站。"""
         self.default_projects()
@@ -461,6 +483,27 @@ class CanvasImportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored["import_resource_report"]["skipped"], 3)
         imports = self.assets / "imports"
         self.assertFalse(imports.exists() and any(imports.iterdir()))
+
+    async def test_psd_exports_are_moved_along(self):
+        """节点的 ``psd.exportedFile`` 指向真实文件；搬不过去，导入后的画布就少一整类文件。"""
+        self.default_projects()
+        psd = b"8BPS\x00\x01\x00\x00\x00\x00\x00\x00"
+        nodes = [{"id": "a", "type": "smart-image-generation",
+                  "psd": {"exportedFile": {"url": "/assets/output/pic.psd", "name": "pic.psd"}}}]
+        package = self.zip_bytes(
+            {"canvas": snapshot(nodes=nodes), "resources": [
+                {"url": "/assets/output/pic.psd", "file": "resources/pic.psd", "size": len(psd)},
+            ]},
+            extra={"resources/pic.psd": psd},
+        )
+
+        result = await self.run_import(package, filename="pkg.zip")
+
+        stored = self.stored_canvases()[result["canvas"]["id"]]
+        url = stored["nodes"][0]["psd"]["exportedFile"]["url"]
+        self.assertRegex(url, r"^/assets/imports/[0-9a-f]{32}\.psd$")
+        self.assertTrue((self.assets / "imports" / url.rsplit("/", 1)[-1]).is_file())
+        self.assertEqual(result["resource_missing"], 0)
 
     async def test_oversized_member_is_rejected_before_anything_is_written(self):
         self.default_projects()
