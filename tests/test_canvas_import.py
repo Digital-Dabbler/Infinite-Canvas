@@ -71,7 +71,7 @@ class CanvasImportTests(unittest.IsolatedAsyncioTestCase):
             path.mkdir(parents=True, exist_ok=True)
         self.projects_path = self.data / "projects.json"
         self.user = {"id": "import-owner", "username": "importer", "role": "user"}
-        self.request = SimpleNamespace(state=SimpleNamespace())
+        self.request = SimpleNamespace(state=SimpleNamespace(), headers={})
         self.patches = [
             patch.object(main, "DATA_DIR", str(self.data)),
             patch.object(main, "CANVAS_DIR", str(self.canvases)),
@@ -101,16 +101,18 @@ class CanvasImportTests(unittest.IsolatedAsyncioTestCase):
     def stored_canvases(self):
         return {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in self.canvases.glob("*.json")}
 
-    async def run_import(self, data, filename="canvas.json", title="", project="proj-a"):
+    async def run_import(self, data, filename="canvas.json", title="", project="proj-a", headers=None):
         file = SimpleNamespace(filename=filename, read=self._reader(data), close=self._closer())
+        request = SimpleNamespace(state=SimpleNamespace(), headers=headers or {})
         with patch.object(main, "require_authenticated", return_value=self.user):
-            return await main.import_canvas(self.request, file=file, title=title, project=project)
+            return await main.import_canvas(request, file=file, title=title, project=project)
 
-    async def run_import_chunked(self, data, filename="canvas.json", project="proj-a", chunk=8):
+    async def run_import_chunked(self, data, filename="canvas.json", project="proj-a", chunk=8, headers=None):
         """按 HTTP 分块读取的真实形态喂数据（路由是边读边累加，不是一次 read() 全拿）。"""
         file = SimpleNamespace(filename=filename, read=self._chunked_reader(data, chunk), close=self._closer())
+        request = SimpleNamespace(state=SimpleNamespace(), headers=headers or {})
         with patch.object(main, "require_authenticated", return_value=self.user):
-            return await main.import_canvas(self.request, file=file, title="", project=project)
+            return await main.import_canvas(request, file=file, title="", project=project)
 
     @staticmethod
     def _reader(data):
@@ -362,6 +364,61 @@ class CanvasImportTests(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(url, r"^/assets/imports/[0-9a-f]{32}\.jpg$")
         self.assertEqual((self.assets / url[len("/assets/"):]).read_bytes(), jpg)
 
+    async def test_duplicate_bytes_under_different_names_are_written_once(self):
+        """导出端常把同一张图同时写进 input/ 与 output/：一个文件，多处引用都要改。
+
+        早先的统计只按文件数算，于是包内 500 个成员只报“搬了 383 个”，看起来像丢了一半。
+        """
+        self.default_projects()
+        png = b"\x89PNG\r\n\x1a\nsame-bytes"
+        nodes = [{"id": "a", "type": "smart-image-generation", "images": [
+            {"url": "/assets/output/x.png"},
+            {"url": "/assets/input/x.png"},
+        ]}]
+        package = self.zip_bytes(
+            {"canvas": snapshot(nodes=nodes), "resources": [
+                {"url": "/assets/output/x.png", "file": "resources/out/x.png", "size": len(png)},
+                {"url": "/assets/input/x.png", "file": "resources/in/x.png", "size": len(png)},
+            ]},
+            extra={"resources/out/x.png": png, "resources/in/x.png": png},
+        )
+
+        result = await self.run_import(package, filename="pkg.zip")
+
+        stored = self.stored_canvases()[result["canvas"]["id"]]
+        images = stored["nodes"][0]["images"]
+        self.assertEqual(images[0]["url"], images[1]["url"])
+        self.assertRegex(images[0]["url"], r"^/assets/imports/[0-9a-f]{32}\.png$")
+        # 只有一份文件，另一处算作同一资源的重复引用。
+        self.assertEqual(len(list((self.assets / "imports").iterdir())), 1)
+        self.assertEqual(result["resources_imported"], 1)
+        self.assertEqual(result["resources_reused"], 1)
+        self.assertEqual(result["resource_missing"], 0)
+
+    async def test_upstream_source_urls_are_rewritten_too(self):
+        """节点里留着导出端的原始上游地址；搬完后它也该指向本站副本，否则画布仍连着外网。"""
+        self.default_projects()
+        png = b"\x89PNG\r\n\x1a\nremote"
+        # 真实导出包里 source_url 是上游 CDN 地址（可能带一层容器路径前缀），与画布里的
+        # 站内地址不是同一个字符串；两者都要落到同一份本机副本上。
+        remote = "https://bucket.example.com/aa/assets/output/pic.png"
+        nodes = [{"id": "a", "type": "smart-image-generation",
+                  "images": [{"url": "/assets/output/pic.png", "source_url": remote}]}]
+        package = self.zip_bytes(
+            {"canvas": snapshot(nodes=nodes), "resources": [
+                {"url": "/assets/output/pic.png", "file": "resources/pic.png", "size": len(png)},
+            ]},
+            extra={"resources/pic.png": png},
+        )
+
+        result = await self.run_import(package, filename="pkg.zip")
+
+        stored = self.stored_canvases()[result["canvas"]["id"]]
+        image = stored["nodes"][0]["images"][0]
+        self.assertRegex(image["url"], r"^/assets/imports/[0-9a-f]{32}\.png$")
+        self.assertEqual(image["source_url"], image["url"])
+        self.assertEqual(result["resource_missing"], 0)
+
     async def test_cross_host_media_urls_fall_back_to_the_local_path(self):
         """没有对应成员时，至少把主机前缀去掉，让画布重新指向本站。"""
         self.default_projects()
@@ -371,6 +428,24 @@ class CanvasImportTests(unittest.IsolatedAsyncioTestCase):
 
         stored = self.stored_canvases()[result["canvas"]["id"]]
         self.assertEqual(stored["nodes"][0]["url"], "/output/kept.png")
+
+    async def test_host_prefixed_media_mounts_keep_the_site_path(self):
+        """上游 CDN 常在路径里带一层前缀：折回后必须保留 /assets/ 这一级。
+
+        早先的截断从第一个斜杠开始找挂载点，``https://host/aa/assets/x.png`` 会被截成
+        ``/pic/x.png`` 之类的坏地址（或直接漏掉挂载点），资源搬过来了却指向不存在的路径。
+        """
+        self.default_projects()
+        nodes = [
+            {"id": "a", "type": "smart-image-upload", "url": "https://bucket.example.com/aa/assets/kept.png"},
+            {"id": "b", "type": "smart-image-upload", "url": "https://bucket.example.com/assets/kept2.png"},
+            {"id": "c", "type": "smart-image-upload", "url": "//bucket.example.com/aa/output/kept3.png"},
+        ]
+
+        result = await self.run_import(self.zip_bytes(snapshot(nodes=nodes)), filename="pkg.zip")
+
+        urls = [node["url"] for node in self.stored_canvases()[result["canvas"]["id"]]["nodes"]]
+        self.assertEqual(urls, ["/assets/kept.png", "/assets/kept2.png", "/output/kept3.png"])
 
     async def test_non_media_members_are_never_written(self):
         """HTML/JS 之类成员不能进可访问目录，也不必搬运。"""
@@ -448,6 +523,47 @@ class CanvasImportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(main.format_bytes_zh(1024 * 1024), "1 MB")
         self.assertEqual(main.format_bytes_zh(1024 * 1024 * 1024), "1 GB")
         self.assertEqual(main.format_bytes_zh(1536 * 1024 * 1024), "1.5 GB")
+        self.assertEqual(main.format_speed_zh(1536 * 1024 * 1024), "1.5 GB/s")
+
+    def test_upload_ceiling_matches_the_unpacked_ceiling(self):
+        """素材压不动，导出包≈解压体积：上传上限低于解压上限时，后者永远轮不到。"""
+        self.assertGreaterEqual(main.CANVAS_IMPORT_MAX_BYTES, main.CANVAS_IMPORT_MAX_TOTAL_BYTES)
+
+    async def test_insufficient_disk_is_rejected_before_the_body_is_read(self):
+        """空间不够就提前拒，而且是一块都没读——不要让用户上传几个 GB 才看到失败。"""
+        self.default_projects()
+        payload = self.json_bytes(snapshot())
+        with patch.object(main, "CANVAS_IMPORT_MIN_FREE_BYTES", 4096), \
+                patch.object(main, "canvas_import_free_bytes", lambda path=None: 1024):
+            file = SimpleNamespace(filename="canvas.json", read=self._chunked_reader(payload, 8), close=self._closer())
+            with patch.object(main, "require_authenticated", return_value=self.user):
+                with self.assertRaises(HTTPException) as caught:
+                    await main.import_canvas(
+                        SimpleNamespace(state=SimpleNamespace(), headers={"content-length": "2048"}),
+                        file=file, title="", project="proj-a")
+        self.assertEqual(caught.exception.status_code, 413)
+        self.assertIn("磁盘空间不足", caught.exception.detail)
+        self.assertEqual(file.read.reads(), 0)
+        self.assertEqual(self.stored_canvases(), {})
+
+    async def test_insufficient_disk_is_rechecked_against_the_real_size(self):
+        """content-length 可能缺失或不准，写盘前必须按真实体积再查一次。"""
+        self.default_projects()
+        payload = self.json_bytes(snapshot())
+        with patch.object(main, "CANVAS_IMPORT_MIN_FREE_BYTES", 4096), \
+                patch.object(main, "canvas_import_free_bytes", lambda path=None: 1024):
+            with self.assertRaises(HTTPException) as caught:
+                await self.run_import(payload, filename="canvas.json")
+        self.assertEqual(caught.exception.status_code, 413)
+        self.assertIn("磁盘空间不足", caught.exception.detail)
+        self.assertEqual(self.stored_canvases(), {})
+
+    async def test_healthy_disk_imports_normally(self):
+        self.default_projects()
+        with patch.object(main, "canvas_import_free_bytes", lambda path=None: 500 * 1024 ** 3):
+            result = await self.run_import(self.json_bytes(snapshot()), filename="canvas.json")
+        self.assertEqual(len(self.stored_canvases()), 1)
+        self.assertEqual(result["canvas"]["title"], "源画布")
 
     async def test_oversized_unpacked_total_is_rejected(self):
         self.default_projects()
@@ -460,11 +576,20 @@ class CanvasImportTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_resource_count_limit_is_enforced(self):
         self.default_projects()
-        extra = {f"resources/{i}.png": b"png-bytes" for i in range(3)}
+        # 上限按“不同内容”的资源算：重复字节只占一份，别让同一张图的副本把额度吃光。
+        extra = {f"resources/{i}.png": f"png-bytes-{i}".encode() for i in range(3)}
         with patch.object(main, "CANVAS_IMPORT_MAX_RESOURCES", 2):
             with self.assertRaises(HTTPException) as caught:
                 await self.run_import(self.zip_bytes(snapshot(), extra=extra), filename="pkg.zip")
         self.assertEqual(caught.exception.status_code, 413)
+
+    async def test_duplicate_bytes_do_not_consume_the_resource_quota(self):
+        self.default_projects()
+        extra = {f"resources/{i}.png": b"same-bytes" for i in range(3)}
+        with patch.object(main, "CANVAS_IMPORT_MAX_RESOURCES", 2):
+            result = await self.run_import(self.zip_bytes(snapshot(), extra=extra), filename="pkg.zip")
+        self.assertEqual(result["resources_imported"], 1)
+        self.assertEqual(result["resources_reused"], 2)
 
     async def test_invalid_json_is_rejected(self):
         self.default_projects()
@@ -550,6 +675,17 @@ class CanvasImportTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("adjustCanvasCounts(projectId, 1, 1)", body)
         self.assertIn("renderBoard();", body)
         self.assertIn("openCanvas(nc)", body)
+
+    def test_frontend_switches_to_a_server_phase_after_the_upload(self):
+        # 上传到 100% 不代表导入完成：服务端还要解包、搬几百个资源，按钮必须换文案，
+        # 否则用户会以为卡死并刷新页面。
+        self.assertIn("onProgress(done ? 1 : e.loaded / e.total, done ? 'server' : 'upload')", CANVAS_LIST_JS)
+        self.assertIn("paintImportConfirm(ratio, phase)", CANVAS_LIST_JS)
+        start = CANVAS_LIST_JS.index("function paintImportConfirm(ratio = 0, phase = 'upload'){")
+        end = CANVAS_LIST_JS.index("function paintImportedCanvas", start)
+        body = CANVAS_LIST_JS[start:end]
+        self.assertIn("phase === 'server'", body)
+        self.assertIn("服务端正在搬运资源", body)
 
     def test_frontend_rejects_unsupported_files_before_upload(self):
         start = CANVAS_LIST_JS.index("function openImportCanvasDialog(file){")

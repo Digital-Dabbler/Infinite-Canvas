@@ -1128,12 +1128,20 @@ function openImportCanvasDialog(file){
     (importCanvasTitleInput || importCanvasConfirmBtn)?.focus();
 }
 
-function paintImportConfirm(ratio = 0){
+function paintImportConfirm(ratio = 0, phase = 'upload'){
     if(!importCanvasConfirmBtn) return;
     importCanvasConfirmBtn.disabled = importBusy;
-    importCanvasConfirmBtn.textContent = importBusy
-        ? (ratio > 0 ? L(`正在上传… ${Math.round(ratio * 100)}%`, `Uploading… ${Math.round(ratio * 100)}%`) : L('正在导入…','Importing…'))
-        : L('导入为新画布','Import as new canvas');
+    if(!importBusy){
+        importCanvasConfirmBtn.textContent = L('导入为新画布','Import as new canvas');
+        return;
+    }
+    if(phase === 'server'){
+        importCanvasConfirmBtn.textContent = L('正在导入…（服务端正在搬运资源，请勿关闭页面）','Importing… (copying assets on the server)');
+        return;
+    }
+    importCanvasConfirmBtn.textContent = ratio > 0
+        ? L(`正在上传… ${Math.round(ratio * 100)}%`, `Uploading… ${Math.round(ratio * 100)}%`)
+        : L('正在导入…','Importing…');
 }
 
 // 导入响应里的画布已在服务端落盘，前端只补看板要用的展示字段。
@@ -1161,7 +1169,13 @@ function postImportCanvas(form, onProgress){
         importUpload = xhr;
         xhr.open('POST', '/api/canvases/import');
         xhr.responseType = 'text';
-        xhr.upload.onprogress = e => { if(e.lengthComputable) onProgress(e.loaded / e.total); };
+        // upload.onprogress 到 100% 只表示字节发完了，服务端还要解包、搬几百个资源，
+        // 所以发完之后切到 onPhase('server')，由 paintImportConfirm 换成「服务端正在搬运」。
+        xhr.upload.onprogress = e => {
+            if(!e.lengthComputable) return;
+            const done = e.loaded >= e.total;
+            onProgress(done ? 1 : e.loaded / e.total, done ? 'server' : 'upload');
+        };
         xhr.onload = () => {
             let payload = {};
             try { payload = JSON.parse(xhr.responseText || '{}'); } catch(e) { payload = {}; }
@@ -1176,8 +1190,9 @@ function postImportCanvas(form, onProgress){
 function reportImportResult(data, targetName){
     const missing = Number(data.resource_missing || 0);
     const moved = Number(data.resources_imported || 0);
+    const reused = Number(data.resources_reused || 0);
     const parts = [];
-    if(moved > 0) parts.push(L(`资源 ${moved} 个已搬到本站`, `${moved} asset(s) copied here`));
+    if(moved > 0) parts.push(L(`资源 ${moved} 个已搬到本站${reused > 0 ? `（另有 ${reused} 处重复引用已一并指向它们）` : ''}`, `${moved} asset(s) copied here${reused > 0 ? ` (${reused} duplicate reference(s) re-pointed)` : ''}`));
     if(missing > 0) parts.push(L(`${missing} 个素材缺失`, `${missing} asset(s) missing`));
     setStatus(parts.length
         ? L(`已导入到「${targetName}」，${parts.join('，')}`, `Imported to ${targetName} — ${parts.join(', ')}`)
@@ -1196,7 +1211,7 @@ async function submitImportCanvas(){
         form.append('file', file, file.name || 'canvas.json');
         form.append('title', String(importCanvasTitleInput?.value || '').trim());
         form.append('project', projectId);
-        const res = await postImportCanvas(form, ratio => paintImportConfirm(ratio));
+        const res = await postImportCanvas(form, (ratio, phase) => paintImportConfirm(ratio, phase));
         if(!res.ok){
             const detail = res.data?.detail;
             throw new Error(typeof detail === 'string' ? detail : L('导入失败','Import failed'));
