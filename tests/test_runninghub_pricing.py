@@ -543,6 +543,26 @@ class ChannelModelPriceTests(unittest.TestCase):
                          ["seedream-v5.5/text-to-image"])
         self.assertEqual(rp.model_price_keys(""), [])
 
+    def test_sku_tier_path_is_not_rewritten_to_other_tier(self):
+        # gpt-image-2.5/flare/text-to-image/economy 本身就是官网 SKU 写法；
+        # 旧实现把它当成“没带档位后缀”，从中间再切一次，补出
+        # gpt-image-2.5/flare/text-to-image/economy/stable 这种不存在的键，
+        # 价格表里 /economy 与 /stable 的条目混在一张图上、查价顺序被带偏。
+        self.assertEqual(
+            rp.model_price_keys("gpt-image-2.5/flare/text-to-image/economy"),
+            ["gpt-image-2.5/flare/text-to-image/economy"],
+        )
+        self.assertEqual(
+            rp.model_price_keys("gpt-image-2.5/sunburst/image-to-image/stable-token"),
+            ["gpt-image-2.5/sunburst/image-to-image/stable-token"],
+        )
+        for model_id in ("a/b/economy", "a/b/c/stable"):
+            for key in rp.model_price_keys(model_id):
+                self.assertFalse(
+                    key.endswith("/economy/stable") or key.endswith("/stable/economy"),
+                    f"{model_id} 被改写成了跨档位键 {key}",
+                )
+
     def test_channel_model_hits_economy_official_price(self):
         self._write_official({"nano-banana/text-to-image/economy": {
             "billing": "per_unit", "unit_cny": 0.07, "unit_label": "张", "note": "官方标价（国际站渠道）",
@@ -662,6 +682,98 @@ class RunButtonMarkupTests(unittest.TestCase):
         self.assertIn("decimals <= 2", self.badge_js)
 
 
+class ShippedPriceTableTests(unittest.TestCase):
+    """随仓库发布的官方价目表 + 当前配置组模型清单：哪些模型一定会显示“费用待定”。
+
+    运行按钮只有在具体到某条 SKU 时才有价；价目表或价目表里的键一变，就会有一批
+    模型悄悄退回“费用待定”。这里锁定已知无价的那几条，多出来的就是新漏价——
+    要么补价目表（跑 tools/sync_runninghub_official_prices.py 或手工录价），
+    要么把模型键写对。
+    """
+
+    # 官方目录里本来就没有单次标价的 SKU：Token 计价的 stable-token 版、
+    # 组合/参考图生成的 ultra 版、Nano Banana 2 的 Gemini 3.1 Flash 渠道版、
+    # MiniMax H3 系列与 Context-IR（官网价目按“Minimax H3 RH Enhanced ...”命名）。
+    # 这些只靠实测历史出价，没有任何依据时必须显示“费用待定”。
+    KNOWN_UNPRICED = {
+        "MiniMax-H3-Context-IR (i2va)",
+        "gpt-image-2.5/flare/image-to-image/stable-token",
+        "gpt-image-2.5/flare/text-to-image/stable-token",
+        "gpt-image-2.5/sunburst/image-to-image/stable-token",
+        "gpt-image-2.5/sunburst/text-to-image/stable-token",
+        "nano-banana-pro/edit-ultra-official-stable",
+        "nano-banana-pro/text-to-image-ultra-official-stable",
+        "nano-banana2-gemini31flash-lite/image-to-image-channel-low-price",
+        "nano-banana2-gemini31flash-lite/image-to-image-official-stable",
+        "nano-banana2-gemini31flash-lite/text-to-image-channel-low-price",
+        "nano-banana2-gemini31flash-lite/text-to-image-official-stable",
+        "nano-banana2-gemini31flash/image-to-image-channel-low-price",
+        "nano-banana2-gemini31flash/image-to-image-official-stable",
+        "nano-banana2-gemini31flash/text-to-image-channel-low-price",
+        "nano-banana2-gemini31flash/text-to-image-official-stable",
+        "MiniMax-H3 Image-to-Video Regeneration (768P->2K)",
+        "MiniMax-H3 Multimodal Reference-to-Video",
+        "MiniMax-H3 Multimodal Reference-to-Video Regeneration (768P->2K)",
+        "MiniMax-H3 Text-to-Video",
+        "MiniMax-H3 Text-to-Video Regeneration (768P->2K)",
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        root = Path(__file__).resolve().parents[1]
+        cls.root = root
+        cls.official = json.loads(
+            (root / "static" / "runninghub" / "official_prices.json").read_text(encoding="utf-8")
+        )
+
+    def _runninghub_image_and_video_models(self):
+        profiles = json.loads((self.root / "data" / "api_profiles.json").read_text(encoding="utf-8"))
+        for profile in profiles.get("profiles") or []:
+            for provider in profile.get("providers") or []:
+                if str(provider.get("id") or "").lower() == "runninghub":
+                    return list(provider.get("image_models") or []) + list(provider.get("video_models") or [])
+        return []
+
+    def test_price_table_is_valid_json_with_both_sites(self):
+        for site in ("cn", "ai"):
+            self.assertIn(site, self.official.get("models_by_site") or {})
+            self.assertGreater(len(self.official["models_by_site"][site]), 100)
+
+    def test_channel_and_stable_ids_hit_their_own_tier(self):
+        # 模型 ID 是官网 SKU 的原样写法时（gpt-image-2.5/.../economy），必须命中
+        # 同一条目，而不是被补成 .../economy/stable 这类不存在的键。
+        table = rp.merge_official_prices(
+            rp.empty_price_table(), rp.normalize_official_prices(self.official, site="ai")
+        )
+        for model_id in (
+            "gpt-image-2.5/flare/text-to-image/economy",
+            "gpt-image-2.5/sunburst/image-to-image/economy",
+        ):
+            keys = rp.model_price_keys(model_id)
+            self.assertTrue(any(key in (table.get("models") or {}) for key in keys), model_id)
+
+    def test_only_known_models_lack_a_price(self):
+        table = rp.merge_seed_models(
+            rp.merge_official_prices(
+                rp.empty_price_table(), rp.normalize_official_prices(self.official, site="ai")
+            ),
+            site="ai",
+        )
+        missing = sorted(
+            model
+            for model in self._runninghub_image_and_video_models()
+            if not any(
+                key in (table.get("models") or {})
+                for key in rp.model_price_keys(model)
+                + rp.model_name_variants(model)
+                + rp.loose_model_keys(table, rp.model_price_keys(model) + rp.model_name_variants(model))
+            )
+        )
+        self.assertTrue(missing, "价目表为空或模型清单读不到，测试失去意义")
+        self.assertEqual(set(missing) - self.KNOWN_UNPRICED, set(),
+                         "这些模型新出现了无价，运行按钮会显示“费用待定”")
+
+
 class ResolutionTierTests(unittest.TestCase):
     """官方分档价（1.5K/2K/3K）按输出像素收敛成单一档位。"""
 
@@ -711,6 +823,22 @@ class ResolutionTierTests(unittest.TestCase):
         )
         self.assertEqual(rp.pick_tier_amount(dim_tiers, "1024x1024"), 0.045)
         self.assertEqual(rp.pick_tier_amount(dim_tiers, "2048x2048"), 0.18)
+
+    def test_equal_bounds_do_not_collide(self):
+        # “≤2.36MP”与“>2.36MP”是同一根分界线：旧实现两个阈值算出来完全相同，
+        # 排序后先出现的低价档永远胜出，一千万像素的图也只按低价报。
+        # 现在 ≤ 含等号、> 不含，2.36MP 本身落低价档，多一点点就必须落高价档。
+        tiers = rp.parse_tier_notes(
+            {"Output image (≤2.36MP)": 0.0405, "Output image (>2.36MP)": 0.081}
+        )
+        self.assertNotEqual(tiers[0][0], tiers[1][0])
+        self.assertEqual(rp.pick_tier_amount(tiers, "1024x1024"), 0.0405)
+        self.assertEqual(rp.pick_tier_amount(tiers, "1920x1920"), 0.081)
+        wan = rp.parse_tier_notes(
+            {"单张 ≤236万像素": 0.0405, "单张 >236万像素": 0.081}
+        )
+        self.assertEqual(rp.pick_tier_amount(wan, "1k"), 0.0405)
+        self.assertEqual(rp.pick_tier_amount(wan, "2k"), 0.081)
 
     def test_unknown_resolution_keeps_range(self):
         tiers = self.tiers()

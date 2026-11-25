@@ -416,6 +416,7 @@ MODEL_TIER_SUFFIXES = (
     ("-channel-low-price", "economy"),
     ("-official-stable", "stable"),
 )
+MODEL_TIER_NAMES = frozenset(tier for _, tier in MODEL_TIER_SUFFIXES)
 
 
 def model_price_keys(model_id: str) -> List[str]:
@@ -425,6 +426,10 @@ def model_price_keys(model_id: str) -> List[str]:
     ``nano-banana/text-to-image-channel-low-price``；官网价目表用的是
     ``<产品>/<操作>/<档位>``，例如 ``nano-banana/text-to-image/economy``。
     这里补齐两种写法，调用方按顺序命中第一个有价的键。
+
+    也兼容直接把官网 SKU 写法当模型 ID 的情况
+    （``gpt-image-2.5/flare/text-to-image/economy``）：它就是那条 SKU 本身，
+    不再补反档位键，否则 economy 版会撞到 stable 版的价。
     """
     raw = str(model_id or "").strip().strip("/")
     if not raw:
@@ -795,14 +800,14 @@ def parse_tier_notes(notes: Any) -> List[Tuple[float, float]]:
         tier = re.search(r"(\d+(?:\.\d+)?)[Kk]", text)
 
         if gt_wan:
-            floor = float(gt_wan.group(1)) * 10000.0 / 1_000_000.0 + 1e-6
+            floor = float(gt_wan.group(1)) * 10000.0 / 1_000_000.0 + _TIER_EPSILON
         elif gt_mp:
-            floor = float(gt_mp.group(1)) + 1e-6
+            floor = float(gt_mp.group(1)) + _TIER_EPSILON
         elif le_wan:
             # 只有上界“≤236万像素”而无下界 > 时，它是最低档（从 0 MP 起算）。
-            floor = 0.0 if index == 0 else float(le_wan.group(1)) * 10000.0 / 1_000_000.0
+            floor = 0.0 if index == 0 else _upper_bound_floor(float(le_wan.group(1)) * 10000.0 / 1_000_000.0, le_wan)
         elif le_mp:
-            floor = 0.0 if index == 0 else float(le_mp.group(1))
+            floor = 0.0 if index == 0 else _upper_bound_floor(float(le_mp.group(1)), le_mp)
         elif any_wan:
             floor = float(any_wan.group(1)) * 10000.0 / 1_000_000.0
         elif any_mp:
@@ -816,6 +821,23 @@ def parse_tier_notes(notes: Any) -> List[Tuple[float, float]]:
         parsed.append((floor, money))
     parsed.sort(key=lambda item: item[0])
     return parsed
+
+
+# 档位阈值的容差：让“≤X”与“>X”两档错开，而像素数正好等于 X 时仍落在“≤X”档。
+_TIER_EPSILON = 1e-6
+
+
+def _upper_bound_floor(value: float, match) -> float:
+    """非首档“≤X”的起始阈值。
+
+    “≤X”含等号、“>X”不含，两者数值相同时必须错开一个容差，否则两档阈值撞在一起，
+    排序后先出现的低价档永远胜出（1:1 图会被按“>236万像素”那档的价格报）。
+    """
+    lead = match.string[max(0, match.start() - 1):match.start()]
+    if lead in ("<", "＜"):
+        # “<X”不含等号，比“>X”的起点还小一点，真正的同值冲突留给后面调度。
+        return value - _TIER_EPSILON
+    return value + _TIER_EPSILON
 
 
 def _res_megapixels(res: Any) -> Optional[float]:
