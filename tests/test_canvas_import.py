@@ -106,10 +106,38 @@ class CanvasImportTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(main, "require_authenticated", return_value=self.user):
             return await main.import_canvas(self.request, file=file, title=title, project=project)
 
+    async def run_import_chunked(self, data, filename="canvas.json", project="proj-a", chunk=8):
+        """按 HTTP 分块读取的真实形态喂数据（路由是边读边累加，不是一次 read() 全拿）。"""
+        file = SimpleNamespace(filename=filename, read=self._chunked_reader(data, chunk), close=self._closer())
+        with patch.object(main, "require_authenticated", return_value=self.user):
+            return await main.import_canvas(self.request, file=file, title="", project=project)
+
     @staticmethod
     def _reader(data):
-        async def _read(_size=-1):
-            return data
+        """按真实分块上传的读法：返回完数据后下一次读返回空字节表示结束。"""
+        state = {"offset": 0}
+
+        async def _read(size=-1):
+            piece = data[state["offset"]:]
+            if size is not None and size > 0:
+                piece = piece[:size]
+            state["offset"] += len(piece)
+            return piece
+
+        return _read
+
+    @staticmethod
+    def _chunked_reader(data, chunk):
+        state = {"offset": 0, "reads": 0}
+
+        async def _read(size=-1):
+            state["reads"] += 1
+            limit = chunk if size is None or size < 0 else min(int(size), chunk)
+            piece = data[state["offset"]:state["offset"] + limit]
+            state["offset"] += len(piece)
+            return piece
+
+        _read.reads = lambda: state["reads"]
         return _read
 
     @staticmethod
@@ -388,6 +416,55 @@ class CanvasImportTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException) as caught:
                 await self.run_import(self.json_bytes(snapshot()), filename="canvas.json")
         self.assertEqual(caught.exception.status_code, 413)
+        # 报错必须带上“上限”这个具体数字，而不是一句笼统的“过大”。
+        self.assertIn("B 上限", caught.exception.detail)
+        self.assertEqual(self.stored_canvases(), {})
+
+    async def test_oversized_file_is_rejected_for_chunked_uploads(self):
+        """上传是边读边累加的：超限要在流里就停下，不能先整包读进内存。"""
+        self.default_projects()
+        payload = self.json_bytes(snapshot())
+        with patch.object(main, "CANVAS_IMPORT_MAX_BYTES", 16):
+            file = SimpleNamespace(filename="canvas.json", read=self._chunked_reader(payload, 8), close=self._closer())
+            with patch.object(main, "require_authenticated", return_value=self.user):
+                with self.assertRaises(HTTPException) as caught:
+                    await main.import_canvas(self.request, file=file, title="", project="proj-a")
+            # 16 字节上限 + 每块 8 字节：最多 3 次读取就该停下，不可能读完整个包。
+            self.assertLessEqual(file.read.reads(), 3)
+        self.assertEqual(caught.exception.status_code, 413)
+        self.assertEqual(self.stored_canvases(), {})
+
+    async def test_chunked_upload_imports_cleanly(self):
+        self.default_projects()
+        result = await self.run_import_chunked(self.json_bytes(snapshot()), chunk=64)
+        stored = self.stored_canvases()[result["canvas"]["id"]]
+        self.assertEqual(len(stored["nodes"]), 2)
+        self.assertEqual(result["canvas"]["project"], "proj-a")
+
+    async def test_format_bytes_reports_readable_sizes(self):
+        self.assertEqual(main.format_bytes_zh(0), "0 B")
+        self.assertEqual(main.format_bytes_zh(512), "512 B")
+        self.assertEqual(main.format_bytes_zh(2048), "2 KB")
+        self.assertEqual(main.format_bytes_zh(1024 * 1024), "1 MB")
+        self.assertEqual(main.format_bytes_zh(1024 * 1024 * 1024), "1 GB")
+        self.assertEqual(main.format_bytes_zh(1536 * 1024 * 1024), "1.5 GB")
+
+    async def test_oversized_unpacked_total_is_rejected(self):
+        self.default_projects()
+        with patch.object(main, "CANVAS_IMPORT_MAX_TOTAL_BYTES", 4):
+            with self.assertRaises(HTTPException) as caught:
+                await self.run_import(self.zip_bytes(snapshot(), extra={"resources/a.png": b"0123456789"}), filename="pkg.zip")
+        self.assertEqual(caught.exception.status_code, 413)
+        self.assertIn("上限", caught.exception.detail)
+        self.assertEqual(self.stored_canvases(), {})
+
+    async def test_resource_count_limit_is_enforced(self):
+        self.default_projects()
+        extra = {f"resources/{i}.png": b"png-bytes" for i in range(3)}
+        with patch.object(main, "CANVAS_IMPORT_MAX_RESOURCES", 2):
+            with self.assertRaises(HTTPException) as caught:
+                await self.run_import(self.zip_bytes(snapshot(), extra=extra), filename="pkg.zip")
+        self.assertEqual(caught.exception.status_code, 413)
 
     async def test_invalid_json_is_rejected(self):
         self.default_projects()
@@ -460,7 +537,9 @@ class CanvasImportTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="importCanvasModal"', CANVAS_LIST_HTML)
 
     def test_frontend_posts_to_the_import_route_and_refreshes_the_board(self):
-        self.assertIn("fetch('/api/canvases/import'", CANVAS_LIST_JS)
+        # 上传走 XMLHttpRequest 才有进度百分比；请求地址仍是同一个路由。
+        self.assertIn("xhr.open('POST', '/api/canvases/import')", CANVAS_LIST_JS)
+        self.assertIn("xhr.upload.onprogress", CANVAS_LIST_JS)
         self.assertIn("form.append('file'", CANVAS_LIST_JS)
         self.assertIn("form.append('project', projectId)", CANVAS_LIST_JS)
         start = CANVAS_LIST_JS.index("async function submitImportCanvas(){")

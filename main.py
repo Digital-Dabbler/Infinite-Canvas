@@ -6508,6 +6508,22 @@ def canvas_sharing_public(canvas, user):
 # CANVAS_LOCK 或写出一个几百 MB 的节点数组。上限必须容得下“画布 + 全部资源”的
 # 导出包，否则带图的工作台会被整体拒收；解包后（解压体积）另有单独上限。
 CANVAS_IMPORT_MAX_BYTES = 1024 * 1024 * 1024
+# 解压后的总量上限；超过就报错，避免一个压缩率极高的包把磁盘写满。
+CANVAS_IMPORT_MAX_TOTAL_BYTES = 4 * 1024 * 1024 * 1024
+
+
+def format_bytes_zh(size) -> str:
+    """把字节数写成中文可读大小（导入限制的报错都必须给出具体数字）。"""
+    value = float(size or 0)
+    if value >= 1024 ** 3:
+        return f"{value / 1024 ** 3:.1f} GB".replace(".0 GB", " GB")
+    if value >= 1024 ** 2:
+        return f"{value / 1024 ** 2:.1f} MB".replace(".0 MB", " MB")
+    if value >= 1024:
+        return f"{round(value / 1024)} KB"
+    return f"{int(value)} B"
+
+
 CANVAS_IMPORT_MAX_MEMBER_BYTES = 256 * 1024 * 1024
 CANVAS_IMPORT_MAX_NODES = 5000
 CANVAS_IMPORT_MAX_CONNECTIONS = 20000
@@ -6726,10 +6742,16 @@ def canvas_import_archive_members(data):
                 raise HTTPException(status_code=400, detail="压缩包内包含非法文件路径")
             size = int(info.file_size or 0)
             if size > CANVAS_IMPORT_MAX_MEMBER_BYTES:
-                raise HTTPException(status_code=413, detail=f"压缩包内的 {name} 解压后过大，无法导入")
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"压缩包内的 {name} 解压后有 {format_bytes_zh(size)}，超过单个文件 {format_bytes_zh(CANVAS_IMPORT_MAX_MEMBER_BYTES)} 的上限",
+                )
             total += size
-            if total > CANVAS_IMPORT_MAX_BYTES:
-                raise HTTPException(status_code=413, detail="压缩包解压后过大，无法导入")
+            if total > CANVAS_IMPORT_MAX_TOTAL_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"压缩包解压后超过 {format_bytes_zh(CANVAS_IMPORT_MAX_TOTAL_BYTES)} 上限（已到 {format_bytes_zh(total)}）",
+                )
             if name in members:
                 raise HTTPException(status_code=400, detail="压缩包内文件名重复，无法导入")
             members[name] = archive.read(info)
@@ -6809,6 +6831,11 @@ def canvas_import_relocate_resources(canvas, members, manifest):
         if extension not in CANVAS_IMPORT_MEDIA_EXTENSIONS:
             skipped += 1
             continue
+        if len(saved) >= CANVAS_IMPORT_MAX_RESOURCES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"压缩包内的素材超过 {CANVAS_IMPORT_MAX_RESOURCES} 个上限，无法一次导入",
+            )
         checksum = hashlib.sha256(payload).hexdigest()
         filename = f"{checksum[:32]}{extension}"
         absolute = os.path.join(target_dir, filename)
@@ -25278,14 +25305,28 @@ async def import_canvas(request: Request, file: UploadFile = File(...), title: s
     filename = os.path.basename(str(file.filename or ""))
     if not filename.lower().endswith((".json", ".zip")):
         raise HTTPException(status_code=400, detail="请选择画布 JSON 或画布导出包（.zip）")
-    data = await file.read(CANVAS_IMPORT_MAX_BYTES + 1)
+    # UploadFile 是 SpooledTemporaryFile，整包读进内存会在 1 GB 上限附近直接吃满进程内存
+    # （还会先落一份临时文件），所以边读边累加到 BytesIO，超限立刻停下。
+    buffer = io.BytesIO()
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        buffer.write(chunk)
+        if buffer.tell() > CANVAS_IMPORT_MAX_BYTES:
+            break
     await file.close()
+    data = buffer.getvalue()
+    buffer.close()
     if not data:
         raise HTTPException(status_code=400, detail="导入文件为空")
     if len(data) > CANVAS_IMPORT_MAX_BYTES:
         raise HTTPException(
             status_code=413,
-            detail=f"导入文件过大（{len(data) / 1048576:.0f} MB，上限 {CANVAS_IMPORT_MAX_BYTES // 1048576} MB）",
+            detail=(
+                f"导入文件超过 {format_bytes_zh(CANVAS_IMPORT_MAX_BYTES)} 上限"
+                f"（此包至少 {format_bytes_zh(len(data))}），无法导入"
+            ),
         )
     default_title = os.path.splitext(filename)[0].strip()
     def run_import():
