@@ -1,8 +1,8 @@
 """画布导入：`GET /api/canvases/{id}` 的 JSON 与工作台 `.zip` 导出包都必须能导回成一张新画布。
 
 导出的两种形态都属于“用户资产”，导入必须做到：永远新建画布（绝不覆盖）、重建身份
-与运行态、只认包里的 canvas.json（不解压写盘，因此没有 Zip Slip 面）、落点到当前
-项目并在项目不存在时回落默认项目。
+与运行态、落点到当前项目并在项目不存在时回落默认项目。`.zip` 常常来自另一台部署，
+所以包内资源必须真正搬进本站并把引用改写成站内地址，而不是继续指向导出端的服务器。
 """
 
 import asyncio
@@ -244,14 +244,25 @@ class CanvasImportTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any("escape" in name for name in files))
         self.assertEqual(list(self.assets.iterdir()), [])
 
-    async def test_zip_resource_members_are_not_unpacked(self):
+    async def test_zip_resource_members_are_never_stored_under_their_own_path(self):
+        """搬运后的文件名由内容决定，包内路径只用于匹配，绝不参与落盘路径。"""
         self.default_projects()
 
         await self.run_import(self.zip_bytes(snapshot(), extra={"resources/a.png": b"png"}), filename="pkg.zip")
 
-        self.assertEqual(list(self.assets.iterdir()), [])
-        files = [p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if p.is_file()]
-        self.assertFalse(any("a.png" in name for name in files))
+        self.assertEqual((self.assets / "imports").parent, self.assets)
+        moved = [p for p in (self.assets / "imports").iterdir()]
+        self.assertEqual(len(moved), 1)
+        self.assertRegex(moved[0].name, r"^[0-9a-f]{32}\.png$")
+
+    async def test_unreferenced_resource_members_are_moved_but_leave_the_canvas_alone(self):
+        """包里的文件都会搬进站内（导出包即备份），只有被引用的才改写画布。"""
+        self.default_projects()
+
+        result = await self.run_import(self.zip_bytes(snapshot(), extra={"resources/unused.png": b"png"}), filename="pkg.zip")
+
+        self.assertEqual(result["resources_imported"], 1)
+        self.assertEqual(len(list((self.assets / "imports").iterdir())), 1)
 
     async def test_zip_without_canvas_json_is_rejected(self):
         self.default_projects()
@@ -271,6 +282,91 @@ class CanvasImportTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as caught:
             await self.run_import(b"PK\x03\x04broken", filename="pkg.zip")
         self.assertEqual(caught.exception.status_code, 400)
+
+    # --- portable resources -------------------------------------------------
+
+    async def test_bundle_resources_are_moved_into_the_site(self):
+        """来自另一台部署的导出包：资源必须真的搬过来，而不是继续指向旧服务器。"""
+        self.default_projects()
+        png = b"\x89PNG\r\n\x1a\nfirst"
+        nodes = [{"id": "a", "type": "smart-image-generation", "images": [
+            {"url": "https://old-host/output/keep.png"}]}]
+        package = self.zip_bytes(
+            {"canvas": snapshot(nodes=nodes), "resources": [
+                {"url": "https://old-host/output/keep.png", "file": "resources/keep.png", "size": len(png)},
+            ]},
+            extra={"resources/keep.png": png},
+        )
+
+        result = await self.run_import(package, filename="pkg.zip")
+
+        stored = self.stored_canvases()[result["canvas"]["id"]]
+        url = stored["nodes"][0]["images"][0]["url"]
+        self.assertTrue(url.startswith("/assets/imports/"), url)
+        moved = self.assets / url[len("/assets/"):]
+        self.assertTrue(moved.is_file())
+        self.assertEqual(moved.read_bytes(), png)
+        self.assertEqual(stored["import_resource_report"]["saved"], 1)
+        # 包内清单不是素材，计数为丢弃；拖进来的可渲染文件全部搬走。
+        self.assertEqual(stored["import_resource_report"]["skipped"], 1)
+        self.assertEqual(result["resources_imported"], 1)
+        # 画布里的站内地址必须真的解析得到，缺失统计才会是 0。
+        self.assertEqual(result["resource_missing"], 0)
+        self.assertTrue(main.canvas_media_url_exists(url))
+
+    async def test_resources_manifest_drives_the_url_rewrite(self):
+        """工作台导出的包把清单放在独立成员里，画布本体没有 resources 字段。"""
+        self.default_projects()
+        jpg = b"\xff\xd8\xff\xe0jpeg"
+        nodes = [{"id": "a", "type": "smart-image-upload", "url": "/assets/input/old.jpg"}]
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("canvas.json", json.dumps(snapshot(nodes=nodes), ensure_ascii=False))
+            archive.writestr("resources/a.jpg", jpg)
+            archive.writestr("resources-manifest.json", json.dumps(
+                {"canvas_id": "source-canvas", "resources": [
+                    {"url": "/assets/input/old.jpg", "file": "resources/a.jpg", "size": len(jpg)}]}))
+
+        result = await self.run_import(buffer.getvalue(), filename="pkg.zip")
+
+        stored = self.stored_canvases()[result["canvas"]["id"]]
+        url = stored["nodes"][0]["url"]
+        self.assertRegex(url, r"^/assets/imports/[0-9a-f]{32}\.jpg$")
+        self.assertEqual((self.assets / url[len("/assets/"):]).read_bytes(), jpg)
+
+    async def test_cross_host_media_urls_fall_back_to_the_local_path(self):
+        """没有对应成员时，至少把主机前缀去掉，让画布重新指向本站。"""
+        self.default_projects()
+        nodes = [{"id": "a", "type": "smart-image-upload", "url": "http://192.168.6.28:3000/output/kept.png"}]
+
+        result = await self.run_import(self.zip_bytes(snapshot(nodes=nodes)), filename="pkg.zip")
+
+        stored = self.stored_canvases()[result["canvas"]["id"]]
+        self.assertEqual(stored["nodes"][0]["url"], "/output/kept.png")
+
+    async def test_non_media_members_are_never_written(self):
+        """HTML/JS 之类成员不能进可访问目录，也不必搬运。"""
+        self.default_projects()
+        package = self.zip_bytes(
+            snapshot(), extra={"resources/evil.svg": b"<svg onload=alert(1)>", "resources/a.exe": b"MZ"})
+
+        result = await self.run_import(package, filename="pkg.zip")
+
+        stored = self.stored_canvases()[result["canvas"]["id"]]
+        self.assertEqual(stored["import_resource_report"]["saved"], 0)
+        # canvas.json / resources-manifest.json 也不是素材，一并计数为丢弃。
+        self.assertEqual(stored["import_resource_report"]["skipped"], 3)
+        imports = self.assets / "imports"
+        self.assertFalse(imports.exists() and any(imports.iterdir()))
+
+    async def test_oversized_member_is_rejected_before_anything_is_written(self):
+        self.default_projects()
+        with patch.object(main, "CANVAS_IMPORT_MAX_MEMBER_BYTES", 4):
+            with self.assertRaises(HTTPException) as caught:
+                await self.run_import(self.zip_bytes(snapshot(), extra={"resources/big.png": b"0123456789"}), filename="pkg.zip")
+        self.assertEqual(caught.exception.status_code, 413)
+        self.assertEqual(self.stored_canvases(), {})
+        self.assertFalse((self.assets / "imports").exists())
 
     # --- validation --------------------------------------------------------
 

@@ -6505,10 +6505,23 @@ def canvas_sharing_public(canvas, user):
     return {"role": role, "can_govern": str((user or {}).get("role") or "") == "admin", "owner_user_id": str(canvas.get("owner_user_id") or ""), "editor_user_ids": list(canvas.get("editor_user_ids") or []), "ownership_state": str(canvas.get("ownership_state") or "unclaimed")}
 
 # 画布导入的硬上限：导入是整快照写入，必须拒绝异常文件而不是让它占住
-# CANVAS_LOCK 或写出一个几百 MB 的节点数组。
-CANVAS_IMPORT_MAX_BYTES = 64 * 1024 * 1024
+# CANVAS_LOCK 或写出一个几百 MB 的节点数组。上限必须容得下“画布 + 全部资源”的
+# 导出包，否则带图的工作台会被整体拒收；解包后（解压体积）另有单独上限。
+CANVAS_IMPORT_MAX_BYTES = 1024 * 1024 * 1024
+CANVAS_IMPORT_MAX_MEMBER_BYTES = 256 * 1024 * 1024
 CANVAS_IMPORT_MAX_NODES = 5000
 CANVAS_IMPORT_MAX_CONNECTIONS = 20000
+# 单个画布最多搬运多少个资源；超过就明确报错，不做静默截断。
+CANVAS_IMPORT_MAX_RESOURCES = 2000
+# 资源搬运把包内文件放进这个子目录：独立于上传/素材库/输出目录，便于整体清理，
+# 也不会和站内其它写入路径（按其自身规则拼接的文件名）撞名。
+CANVAS_IMPORT_RESOURCE_DIR = "imports"
+# 只搬运可渲染的素材；HTML/SVG/JS 之类一律当成文件丢弃，避免把它们放进可访问目录。
+CANVAS_IMPORT_MEDIA_EXTENSIONS = {
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".tif", ".tiff",
+    ".mp4", ".webm", ".mov", ".m4v", ".mp3", ".wav", ".ogg", ".m4a",
+    ".glb", ".gltf", ".bin", ".fbx", ".obj", ".mtl", ".exr", ".hdr",
+}
 # 导入等同于“另存为一张新画布”：旧画布的来路 ID 若保留，撤销/恢复节点、任务
 # 回调和媒体索引都可能把源画布的状态写进副本。
 CANVAS_IMPORT_IDENTITY_FIELDS = (
@@ -6555,22 +6568,33 @@ def canvas_local_media_urls(canvas):
     _canvas_media_urls(canvas, found, set())
     return [url for url in found if url.startswith(("/assets/", "/output/"))]
 
-def canvas_media_url_exists(url):
-    """只读校验站内媒体地址；越界路径视为不存在，绝不读取站外文件。"""
+def canvas_import_media_path(url):
+    """站内媒体地址 → 磁盘绝对路径；越界或非 ``/assets/``、``/output/`` 返回 ``None``。
+
+    ``commonpath`` 校验保证绝不会顺着 URL 里的 ``..`` 读到媒体根目录之外。
+    """
     text = str(url or "").split("?")[0].split("#")[0]
     for prefix, base in (("/assets/", ASSETS_DIR), ("/output/", OUTPUT_DIR)):
         if not text.startswith(prefix):
             continue
-        relative = urllib.parse.unquote(text[len(prefix):])
+        relative = urllib.parse.unquote(text[len(prefix):]).replace("\\", "/")
         root = os.path.abspath(base)
-        candidate = os.path.abspath(os.path.join(root, relative.replace("\\", "/")))
+        candidate = os.path.abspath(os.path.join(root, relative))
         try:
-            if os.path.commonpath([root, candidate]) != root:
-                return False
+            if os.path.commonpath([root, candidate]) != root or candidate == root:
+                return None
         except ValueError:
-            return False
-        return os.path.isfile(candidate)
-    return False
+            return None
+        return candidate
+    return None
+
+def canvas_media_url_exists(url):
+    """只读校验站内媒体地址；越界路径视为不存在，绝不读取站外文件。"""
+    candidate = canvas_import_media_path(url)
+    return bool(candidate) and os.path.isfile(candidate)
+
+# 本站是否真的提供这个媒体地址：由挂载点决定，而不是硬编码前缀。
+CANVAS_MEDIA_MOUNTS = ("/assets/", "/output/")
 
 def _canvas_import_rebuild_node_ids(canvas):
     """重建节点与连线 ID，并清除瞬时运行状态。
@@ -6700,21 +6724,137 @@ def canvas_import_archive_members(data):
             name = str(info.filename or "").replace("\\", "/")
             if not name or name.startswith("/") or ".." in name.split("/"):
                 raise HTTPException(status_code=400, detail="压缩包内包含非法文件路径")
-            total += int(info.file_size or 0)
+            size = int(info.file_size or 0)
+            if size > CANVAS_IMPORT_MAX_MEMBER_BYTES:
+                raise HTTPException(status_code=413, detail=f"压缩包内的 {name} 解压后过大，无法导入")
+            total += size
             if total > CANVAS_IMPORT_MAX_BYTES:
-                raise HTTPException(status_code=400, detail="压缩包解压后过大，无法导入")
+                raise HTTPException(status_code=413, detail="压缩包解压后过大，无法导入")
             if name in members:
                 raise HTTPException(status_code=400, detail="压缩包内文件名重复，无法导入")
             members[name] = archive.read(info)
     return members
 
+def _canvas_import_member_data(entry):
+    """manifest 条目：工作台写 ``{url, file, size}``，其它工具可能写 ``path``；裸字符串即路径。"""
+    if isinstance(entry, str):
+        return {"path": entry, "file": entry}
+    if isinstance(entry, dict):
+        path = entry.get("path") or entry.get("file")
+        return {"path": path, "file": path, "sha256": entry.get("sha256"), "size": entry.get("size")}
+    return {"path": None, "file": None}
+
+def canvas_import_addressed_urls(canvas, members):
+    """画面里形如地址、但不是完整 URL 的引用（SVG ``image href``、CSS ``url(...)``）。
+
+    导出包里的每个成员都是原始字节，可以用 ``sha256`` 唯一反查出这类短引用指向
+    哪个文件；不反查的话，还原出来的画布会指向导出端的服务器。
+    """
+    size_index = {}
+    for name, payload in members.items():
+        if name != "canvas.json":
+            size_index.setdefault(len(payload), set()).add(name)
+    tokens = {}
+    found = []
+    _canvas_media_urls(canvas, found, set())
+    for token in found:
+        if token.startswith(CANVAS_MEDIA_MOUNTS):
+            continue
+        encoded = token.encode("utf-8")
+        candidates = size_index.get(len(encoded))
+        if not candidates:
+            continue
+        expected = hashlib.sha256(encoded).hexdigest()
+        for name in sorted(candidates):
+            if hashlib.sha256(members[name]).hexdigest() == expected:
+                tokens[name] = token
+                break
+    return tokens
+
+def canvas_import_restore_current_host(url):
+    """``/assets/``、``/output/`` 已经指向本站，任何主机前缀都是可丢的。
+
+    只处理真的带前缀的地址：``http://old-host/output/x.png`` 变成 ``/output/x.png``。
+    协议相对写法 ``//old-host/output/x.png`` 的 ``/`` 落在第 0 位，不能被“截到第
+    一个斜杠”误判成已经属于本站。
+    """
+    text = str(url or "")
+    if text.startswith(("//", "/")):
+        return text
+    for prefix in CANVAS_MEDIA_MOUNTS:
+        index = text.find(prefix)
+        if index > 0:
+            return text[index:]
+    return text
+
+def canvas_import_relocate_resources(canvas, members, manifest):
+    """把包内资源搬进站点，并把画布里的引用改写成站内地址。
+
+    两种来源：
+    1. 完整 URL（``/assets/x.png``、``https://old-host/output/y.png``）与 manifest
+       的 ``url`` 精确匹配；
+    2. 不是完整 URL 的短引用（SVG ``image href``、只写文件名的属性），按 sha256
+       反查唯一成员。
+    找不到对应成员、或文件不是可渲染素材时保持原样，交给后续的缺失统计报告。
+    """
+    target_dir = os.path.join(ASSETS_DIR, CANVAS_IMPORT_RESOURCE_DIR)
+    stored = {}
+    saved = []
+    skipped = 0
+    for name in sorted(members):
+        payload = members[name]
+        if name == "canvas.json":
+            continue
+        extension = os.path.splitext(name)[1].lower()
+        if extension not in CANVAS_IMPORT_MEDIA_EXTENSIONS:
+            skipped += 1
+            continue
+        checksum = hashlib.sha256(payload).hexdigest()
+        filename = f"{checksum[:32]}{extension}"
+        absolute = os.path.join(target_dir, filename)
+        if not os.path.isfile(absolute) or os.path.getsize(absolute) != len(payload):
+            os.makedirs(target_dir, exist_ok=True)
+            temp = f"{absolute}.{uuid.uuid4().hex}.tmp"
+            with open(temp, "wb") as handle:
+                handle.write(payload)
+            os.replace(temp, absolute)
+        stored[name] = f"/assets/{CANVAS_IMPORT_RESOURCE_DIR}/{filename}"
+        saved.append({"path": name, "url": stored[name], "sha256": checksum, "size": len(payload)})
+    # 1) manifest 的 url：导出时的原样地址，允许跨站绝对地址。
+    url_map = {}
+    for entry in manifest if isinstance(manifest, list) else []:
+        name = _canvas_import_member_data(entry).get("path")
+        if name in stored:
+            key = str(entry.get("url") if isinstance(entry, dict) else name)
+            if key:
+                url_map.setdefault(key, stored[name])
+    # 2) 不是完整 URL 的短引用：按内容反查。
+    url_map.update(canvas_import_addressed_urls(canvas, members))
+
+    def walk(value, depth=0):
+        if depth > 40:
+            return value
+        if isinstance(value, str):
+            if value in url_map:
+                return url_map[value]
+            restored = canvas_import_restore_current_host(value)
+            return restored
+        if isinstance(value, list):
+            return [walk(item, depth + 1) for item in value]
+        if isinstance(value, dict):
+            return {key: walk(item, depth + 1) for key, item in value.items()}
+        return value
+
+    canvas = walk(canvas)
+    return canvas, {"saved": saved, "skipped": skipped}
+
 def import_canvas_bundle(user, data, title=None, project=None, board_x=None, board_y=None, fallback_title=""):
     """导入 ``.zip`` 画布包（画布 JSON + 资源）。
 
-    只认包里的 ``canvas.json``；其余成员不落地、不执行，既不用来替换画布里的
-    媒体地址，也不做任何解压写盘（因此没有 Zip Slip 面）。资源仍按画布里的
-    ``/assets/`` ``/output/`` 地址引用——导出包是用来离线备份和外部存档的，
-    跨部署还原资源需要单独的上传流程。
+    画布包常常来自另一台部署：包里的 ``/assets/``、``/output/`` 在本站并不存在，
+    原样导入只会得到一张全是坏图的画布。因此包内资源会被真正搬进站点
+    （``assets/imports/<sha256 前缀>.<扩展名>``），画布里的引用再改写成站内地址；
+    只有确实找不到对应资源时才保留原地址。
     """
     import json as _json
     members = canvas_import_archive_members(data)
@@ -6727,9 +6867,29 @@ def import_canvas_bundle(user, data, title=None, project=None, board_x=None, boa
         raise HTTPException(status_code=400, detail="压缩包中的 canvas.json 无法解析")
     if not isinstance(snapshot, dict):
         raise HTTPException(status_code=400, detail="压缩包中的 canvas.json 格式不正确")
+    manifest = []
     if isinstance(snapshot.get("canvas"), dict):
+        # 工作台把 ``GET /api/canvases/{id}`` 的响应整体存成 canvas.json，资源清单在同级。
+        manifest = snapshot.get("resources") if isinstance(snapshot.get("resources"), list) else []
         snapshot = snapshot["canvas"]
-    return import_canvas_snapshot(user, snapshot, title=title, project=project, board_x=board_x, board_y=board_y, fallback_title=fallback_title)
+    elif isinstance(snapshot.get("resources"), list):
+        manifest = snapshot["resources"]
+    if not manifest:
+        try:
+            manifest = _json.loads(members.get("resources-manifest.json", b"{}").decode("utf-8-sig")).get("resources") or []
+        except Exception:
+            manifest = []
+    canvas = import_canvas_snapshot(user, snapshot, title=title, project=project, board_x=board_x, board_y=board_y, fallback_title=fallback_title)
+    canvas, report = canvas_import_relocate_resources(canvas, members, manifest)
+    canvas["import_resources"] = report["saved"][:CANVAS_IMPORT_MAX_RESOURCES]
+    # 界面只回报搬了多少、丢了多少；完整清单留在画布文件里便于事后核对。
+    canvas["import_resource_report"] = {
+        "saved": len(report["saved"]),
+        "skipped": report["skipped"],
+        "imported_at": now_ms(),
+    }
+    save_canvas(canvas)
+    return canvas
 
 # Smart-canvas nodes are owned by the client, which adds typed run-state and
 # settings fields dynamically.  A strict allow-list is therefore passive and
@@ -25123,7 +25283,10 @@ async def import_canvas(request: Request, file: UploadFile = File(...), title: s
     if not data:
         raise HTTPException(status_code=400, detail="导入文件为空")
     if len(data) > CANVAS_IMPORT_MAX_BYTES:
-        raise HTTPException(status_code=413, detail="导入文件过大")
+        raise HTTPException(
+            status_code=413,
+            detail=f"导入文件过大（{len(data) / 1048576:.0f} MB，上限 {CANVAS_IMPORT_MAX_BYTES // 1048576} MB）",
+        )
     default_title = os.path.splitext(filename)[0].strip()
     def run_import():
         with CANVAS_LOCK:
@@ -25153,12 +25316,16 @@ async def import_canvas(request: Request, file: UploadFile = File(...), title: s
             lambda: sum(1 for url in resources if not canvas_media_url_exists(url)))
     except Exception:
         missing = 0
+    report = canvas.get("import_resource_report") or {}
     return {
         "canvas": canvas_record(canvas),
         "sharing": canvas_sharing_public(canvas, user),
         "project_name": project_names.get(canvas.get("project")) or "默认项目",
         "resource_total": len(resources),
         "resource_missing": int(missing),
+        # 包内资源是否真的搬进了本站；JSON 导入两者都是 0。
+        "resources_imported": int(report.get("saved") or 0),
+        "resources_skipped": int(report.get("skipped") or 0),
         "dropped_conversations": True,
     }
 

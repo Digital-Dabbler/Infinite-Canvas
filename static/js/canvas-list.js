@@ -1089,9 +1089,19 @@ async function exportCanvasWithResources(id){
 
 /* ===== Import canvas (workspace level: creates a new canvas) ===== */
 // 导出有两档：JSON 是整张画布快照，ZIP 是“画布 + 资源”导出包。导入只新建画布，
-// 绝不覆盖已有画布——落点永远是当前项目。
+// 绝不覆盖已有画布——落点永远是当前项目。ZIP 里的资源由服务端真正搬进本站，
+// 所以来自另一台服务器的包也能还原出可用的画面。
 let pendingImportFile = null;
 let importBusy = false;
+let importUpload = null;   // 进行中的 XMLHttpRequest，取消时 abort
+
+function formatBytes(n){
+    const bytes = Number(n) || 0;
+    if(bytes >= 1024 * 1024 * 1024) return `${(bytes / 1073741824).toFixed(1)} GB`;
+    if(bytes >= 1024 * 1024) return `${(bytes / 1048576).toFixed(1)} MB`;
+    if(bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+    return `${bytes} B`;
+}
 
 function openImportCanvasDialog(file){
     if(!importCanvasModal || !file) return;
@@ -1103,10 +1113,10 @@ function openImportCanvasDialog(file){
     const isZip = /\.zip$/i.test(file.name || '');
     const projectName = currentProject()?.name || L('默认项目','Default');
     importCanvasTitle.textContent = L('导入画布','Import canvas');
-    importCanvasSubtitle.textContent = file.name;
+    importCanvasSubtitle.textContent = `${file.name} · ${formatBytes(file.size)}`;
     importCanvasBody.textContent = isZip
-        ? L(`将从此导出包新建一张画布，并放进“${projectName}”。包内资源不会解压到服务器，画布仍引用原有素材地址。`, `A new canvas will be created in “${projectName}”. Assets inside the package are not unpacked; the canvas keeps referencing the existing asset URLs.`)
-        : L(`将从此文件新建一张画布，并放进“${projectName}”。原画布不受影响。`, `A new canvas will be created in “${projectName}”. The original canvas is not touched.`);
+        ? L(`将新建一张画布，放进“${projectName}”。包内资源会完整搬到本服务器并改写为本站地址，因此来自其他服务器的导出包也能直接用。`, `A new canvas will be created in “${projectName}”. Assets inside the package are copied onto this server and re-pointed to local URLs, so packages from another server work too.`)
+        : L(`将从此文件新建一张画布，并放进“${projectName}”。该文件不含资源，画面引用的素材必须在本服务器上已存在。`, `A new canvas will be created in “${projectName}”. This file carries no assets, so referenced media must already exist on this server.`);
     if(importCanvasTitleLabel) importCanvasTitleLabel.textContent = L('画布名称','Canvas name');
     if(importCanvasTitleInput) importCanvasTitleInput.value = String(file.name || '').replace(/\.(json|zip)$/i, '').slice(0, 80);
     if(importCanvasError){ importCanvasError.textContent = ''; importCanvasError.classList.remove('show'); }
@@ -1118,10 +1128,12 @@ function openImportCanvasDialog(file){
     (importCanvasTitleInput || importCanvasConfirmBtn)?.focus();
 }
 
-function paintImportConfirm(){
+function paintImportConfirm(ratio = 0){
     if(!importCanvasConfirmBtn) return;
     importCanvasConfirmBtn.disabled = importBusy;
-    importCanvasConfirmBtn.textContent = importBusy ? L('正在导入…','Importing…') : L('导入为新画布','Import as new canvas');
+    importCanvasConfirmBtn.textContent = importBusy
+        ? (ratio > 0 ? L(`正在上传… ${Math.round(ratio * 100)}%`, `Uploading… ${Math.round(ratio * 100)}%`) : L('正在导入…','Importing…'))
+        : L('导入为新画布','Import as new canvas');
 }
 
 // 导入响应里的画布已在服务端落盘，前端只补看板要用的展示字段。
@@ -1141,6 +1153,37 @@ function closeImportCanvasDialog(force=false){
     if(importCanvasInput) importCanvasInput.value = '';   // allow re-picking the same file
 }
 
+// 上传/解析/搬资源都在同一次请求里，POST 的进度就代表整体进度；不用 fetch 是因为
+// 它拿不到上传百分比，导入几十 MB 的包时界面会看起来像卡死。
+function postImportCanvas(form, onProgress){
+    return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        importUpload = xhr;
+        xhr.open('POST', '/api/canvases/import');
+        xhr.responseType = 'text';
+        xhr.upload.onprogress = e => { if(e.lengthComputable) onProgress(e.loaded / e.total); };
+        xhr.onload = () => {
+            let payload = {};
+            try { payload = JSON.parse(xhr.responseText || '{}'); } catch(e) { payload = {}; }
+            resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, data: payload });
+        };
+        xhr.onerror = () => reject(new Error(L('网络中断，导入未完成','Network error — import did not finish')));
+        xhr.onabort = () => reject(new Error(L('已取消导入','Import cancelled')));
+        xhr.send(form);
+    }).finally(() => { importUpload = null; });
+}
+
+function reportImportResult(data, targetName){
+    const missing = Number(data.resource_missing || 0);
+    const moved = Number(data.resources_imported || 0);
+    const parts = [];
+    if(moved > 0) parts.push(L(`资源 ${moved} 个已搬到本站`, `${moved} asset(s) copied here`));
+    if(missing > 0) parts.push(L(`${missing} 个素材缺失`, `${missing} asset(s) missing`));
+    setStatus(parts.length
+        ? L(`已导入到「${targetName}」，${parts.join('，')}`, `Imported to ${targetName} — ${parts.join(', ')}`)
+        : L(`已导入到「${targetName}」`, `Imported to ${targetName}`));
+}
+
 async function submitImportCanvas(){
     const file = pendingImportFile;
     if(!file || importBusy) return;
@@ -1153,30 +1196,25 @@ async function submitImportCanvas(){
         form.append('file', file, file.name || 'canvas.json');
         form.append('title', String(importCanvasTitleInput?.value || '').trim());
         form.append('project', projectId);
-        const res = await fetch('/api/canvases/import', { method:'POST', body:form });
-        const data = await res.json().catch(() => ({}));
+        const res = await postImportCanvas(form, ratio => paintImportConfirm(ratio));
         if(!res.ok){
-            const detail = data?.detail;
+            const detail = res.data?.detail;
             throw new Error(typeof detail === 'string' ? detail : L('导入失败','Import failed'));
         }
-        const nc = data.canvas || {};
+        const nc = res.data?.canvas || {};
         paintImportedCanvas(nc, projectId);
         if(!nc.id) throw new Error(L('导入失败：未返回画布','Import failed: no canvas returned'));
         pendingImportFile = null;
         importBusy = false;
         closeImportCanvasDialog(true);
         // 导入落在当前项目：把卡片插进已加载的这一页，计数与看板同步递增。
-        canvases.push({ ...nc, sharing: data.sharing });
+        canvases.push({ ...nc, sharing: res.data.sharing });
         adjustCanvasCounts(projectId, 1, 1);
         canvasPageTotal += 1;
         canvasPageOffset += 1;
         renderBoard();
         renderProjects();
-        const missing = Number(data.resource_missing || 0);
-        const targetName = data.project_name || L('当前项目','current project');
-        setStatus(missing
-            ? L(`已导入到「${targetName}」，${missing} 个素材缺失`, `Imported to ${targetName} — ${missing} asset(s) missing`)
-            : L(`已导入到「${targetName}」`, `Imported to ${targetName}`));
+        reportImportResult(res.data, res.data.project_name || L('当前项目','current project'));
         openCanvas(nc);
         return;
     } catch(e){
