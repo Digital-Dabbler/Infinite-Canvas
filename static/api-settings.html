@@ -332,24 +332,28 @@
                         </div>
                         <div class="rh-price-panel">
                             <div class="rh-price-head">
-                                <div class="rh-group-title">事前估价 · 价格表</div>
-                                <button class="action-btn" type="button" onclick="loadRhPriceTable()"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i><span>重新读取</span></button>
+                                <div class="rh-group-title">事前估价 · 费用来源</div>
+                                <div class="rh-price-head-actions">
+                                    <button class="action-btn" type="button" onclick="refreshRhOfficialPrices()"><i data-lucide="cloud-download" class="w-3.5 h-3.5"></i><span>刷新官网价</span></button>
+                                    <button class="action-btn" type="button" onclick="loadRhPriceTable()"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i><span>重新读取</span></button>
+                                </div>
                             </div>
-                            <div class="block-desc">运行按钮上的预估金额来源：实测历史优先，其次按这里的单价 × 数量。留空即不启用该档。单位：元。</div>
+                            <div class="block-desc">运行按钮上的预估金额只来自三处，按可信度取值：每次运行返回的<strong>真实扣费</strong>（按提示词长短分档统计）→ 你在这里填的<strong>手工价</strong>（只覆盖估算，不覆盖真实扣费）→ <strong>官网标价</strong>（点“刷新官网价”才会更新，永不覆盖前两者）。三者都没有时如实显示“费用待定”，不再用 GPU 时长编造数字。</div>
                             <div class="block-desc rh-price-official" id="rhPriceOfficial"></div>
                             <div class="rh-price-section">
-                                <div class="rh-price-section-title">模型单价（按端点）</div>
+                                <div class="rh-price-section-title">模型单价（按端点，仅当该模型还没有真实扣费记录时生效）</div>
                                 <div id="rhPriceModels" class="rh-price-rows"></div>
                                 <button class="action-btn" type="button" onclick="addRhPriceModelRow()"><i data-lucide="plus" class="w-3.5 h-3.5"></i><span>添加模型单价</span></button>
                             </div>
                             <div class="rh-price-section">
-                                <div class="rh-price-section-title">应用 / 工作流单次价格</div>
+                                <div class="rh-price-section-title">应用 / 工作流单次价格（同上，仅作估算兜底）</div>
                                 <div id="rhPriceEntries" class="rh-price-rows"></div>
                                 <button class="action-btn" type="button" onclick="addRhPriceEntryRow()"><i data-lucide="plus" class="w-3.5 h-3.5"></i><span>添加单次价格</span></button>
                             </div>
                             <div class="rh-price-section">
-                                <div class="rh-price-section-title">兜底：GPU 分钟单价（应用/工作流无任何依据时）</div>
-                                <input id="rhPriceFallback" class="rh-price-input rh-price-fallback" type="number" min="0" step="0.01" placeholder="留空 = 不兜底">
+                                <div class="rh-price-section-title">已记录的真实扣费</div>
+                                <div class="block-desc">这些是用量审计里实际发生的扣费，由系统自动累积，不需要也不允许手工修改。如果某个模型的扣费明显记错了对象，可以清空它，之后会回退到手工价或官网价。</div>
+                                <div id="rhPriceObserved" class="rh-price-rows"></div>
                             </div>
                             <button class="action-btn primary-btn" type="button" onclick="saveRhPriceTable()"><i data-lucide="save" class="w-3.5 h-3.5"></i><span>保存价格表</span></button>
                         </div>

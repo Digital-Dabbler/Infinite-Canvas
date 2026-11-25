@@ -1,0 +1,359 @@
+# -*- coding: utf-8 -*-
+"""RunningHub 费用账本的纯逻辑测试（不导入 main.py，不触网）。
+
+锁的是用户 m00413 定下的三条硬规则：
+
+1. 标准模型的实际扣费只认 ``thirdPartyConsumeMoney``（``consumeMoney`` 为 null），
+   **两个字段永不相加**；
+2. 实扣按提示词长度分桶，某档没样本时退回全部样本并标注，绝不拿别的档顶替；
+3. 取值顺序 手工价 → 实扣 → 官方价，手工价只覆盖估算。
+"""
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import runninghub_cost_book as cb
+
+
+# 用户贴出的真实控制台回执（taskId 2125493445271130113，seedream-v5.5/layer-decomposition）。
+# 标准模型的 consumeMoney / consumeCoins 都是 null，只有 thirdPartyConsumeMoney 有值。
+REAL_STANDARD_MODEL_USAGE = {
+    "consumeMoney": None,
+    "consumeCoins": None,
+    "taskCostTime": "0",
+    "thirdPartyConsumeMoney": "0.068",
+}
+
+
+class ConsumeMoneyTests(unittest.TestCase):
+    """真实回执解析：方向写反就会把所有标准模型记成“没拿到钱”。"""
+
+    def test_standard_model_cost_comes_from_third_party(self):
+        self.assertEqual(cb.money_from_usage(REAL_STANDARD_MODEL_USAGE), 0.068)
+
+    def test_null_consume_money_does_not_hide_third_party(self):
+        # 曾经的 bug：只读 consumeMoney，于是 null 被当成“没有扣费”，样本永远记不下来。
+        self.assertIsNone(cb.money_from_usage({"consumeMoney": None}))
+        self.assertEqual(cb.money_from_usage({"consumeMoney": None, "thirdPartyConsumeMoney": 0.5}), 0.5)
+
+    def test_two_fields_are_never_summed(self):
+        # 相加会把实扣记成两倍，是最隐蔽也最伤人的错。
+        self.assertEqual(
+            cb.money_from_usage({"consumeMoney": 0.3, "thirdPartyConsumeMoney": 0.068}), 0.068
+        )
+
+    def test_no_money_at_all_returns_none(self):
+        self.assertIsNone(cb.money_from_usage({"consumeMoney": None, "thirdPartyConsumeMoney": None}))
+        self.assertIsNone(cb.money_from_usage({"consumeMoney": "", "thirdPartyConsumeMoney": "null"}))
+        self.assertIsNone(cb.money_from_usage(None))
+        self.assertIsNone(cb.money_from_usage({}))
+
+    def test_zero_cost_is_not_recorded(self):
+        # 失败任务可能回 0；0 元样本会污染中位数，必须当没拿到。
+        self.assertIsNone(cb.money_from_usage({"thirdPartyConsumeMoney": 0}))
+
+    def test_usage_from_response_finds_nested_payload(self):
+        self.assertEqual(cb.usage_from_response({"data": {"usage": REAL_STANDARD_MODEL_USAGE}}), REAL_STANDARD_MODEL_USAGE)
+        self.assertEqual(cb.usage_from_response(REAL_STANDARD_MODEL_USAGE), REAL_STANDARD_MODEL_USAGE)
+        self.assertIsNone(cb.usage_from_response({"data": {}}))
+        self.assertIsNone(cb.usage_from_response(None))
+
+    def test_usage_from_response_reads_task_usage_list(self):
+        # /openapi/v2/query 回执里 usage 常挂在 taskUsageList[0].usage 上。
+        payload = {"taskUsageList": [{"usage": REAL_STANDARD_MODEL_USAGE}]}
+        self.assertEqual(cb.usage_from_response(payload), REAL_STANDARD_MODEL_USAGE)
+
+
+class PromptBucketTests(unittest.TestCase):
+    def test_buckets_follow_prompt_length(self):
+        self.assertEqual(cb.prompt_bucket(""), "short")
+        self.assertEqual(cb.prompt_bucket("短" * 499), "short")
+        self.assertEqual(cb.prompt_bucket("中" * 500), "medium")
+        self.assertEqual(cb.prompt_bucket("中" * 1999), "medium")
+        self.assertEqual(cb.prompt_bucket("长" * 2000), "large")
+
+    def test_unknown_length_is_not_guessed(self):
+        # 拿不到提示词长度时必须留空，绝不猜成某一档。
+        self.assertEqual(cb.prompt_bucket(None), "")
+        self.assertEqual(cb.prompt_bucket("   "), "short")
+
+    def test_character_count_is_accepted_as_well_as_text(self):
+        # 传字数（int）时必须按字数分桶：len(str(1200)) == 4 会把长提示词错记成 short。
+        self.assertEqual(cb.prompt_bucket(1200), "medium")
+        self.assertEqual(cb.prompt_bucket("中" * 1200), "medium")
+        self.assertEqual(cb.prompt_bucket(3000), "large")
+        self.assertEqual(cb.prompt_bucket(0), "short")
+
+    def test_labels_are_human_readable(self):
+        self.assertTrue(cb.prompt_bucket_label("short"))
+        self.assertTrue(cb.prompt_bucket_label("large"))
+
+
+class ObservedSampleTests(unittest.TestCase):
+    def test_apply_appends_and_recomputes_percentiles(self):
+        entry = cb.apply_observed(None, 0.068, "medium", 1000.0, "USD", event_id="ev-1")
+        self.assertEqual(entry["observed"]["count"], 1)
+        entry = cb.apply_observed(entry, 0.092, "medium", 2000.0, "USD")
+        self.assertEqual(entry["observed"]["count"], 2)
+        self.assertEqual(entry["observed"]["samples"][0]["event_id"], "ev-1")
+
+    def test_apply_skips_invalid_amounts(self):
+        for bad in (0, None, "abc", -1, "null"):
+            self.assertIsNone(cb.apply_observed(None, bad, "short", 1.0, "USD"))
+
+    def test_apply_does_not_mutate_input(self):
+        original = {"observed": {"samples": [{"amount": 0.2, "bucket": "short", "at": 1.0}], "count": 1}}
+        cb.apply_observed(original, 0.3, "short", 2.0, "USD")
+        self.assertEqual(len(original["observed"]["samples"]), 1)
+
+    def test_cap_keeps_most_recent(self):
+        entry = None
+        for i in range(cb.OBSERVED_SAMPLE_CAP + 10):
+            entry = cb.apply_observed(entry, 0.1 + (i % 5) * 0.01, "short", float(i), "USD")
+        self.assertEqual(len(entry["observed"]["samples"]), cb.OBSERVED_SAMPLE_CAP)
+        self.assertEqual(entry["observed"]["count"], cb.OBSERVED_SAMPLE_CAP)
+
+    def test_currency_switch_resets_samples(self):
+        # 配置组从国内站切到国际站时，旧人民币样本不能和新美元样本混算。
+        entry = cb.apply_observed(None, 1.2, "short", 1.0, "CNY")
+        entry = cb.apply_observed(entry, 0.17, "short", 2.0, "USD")
+        self.assertEqual(entry["observed"]["count"], 1)
+        self.assertEqual(entry["observed"]["currency"], "USD")
+
+    def test_duplicate_event_is_detected(self):
+        # 同一笔扣费可能从多条收口路径回调记账口，重复记账会让中位数翻倍。
+        entry = cb.apply_observed(None, 0.068, "medium", 1.0, "USD", event_id="ev-1")
+        self.assertTrue(cb.has_event_sample(entry, "ev-1"))
+        self.assertFalse(cb.has_event_sample(entry, "ev-2"))
+        self.assertFalse(cb.has_event_sample(None, "ev-1"))
+        self.assertFalse(cb.has_event_sample(entry, ""))
+        self.assertFalse(cb.has_event_sample({"observed": {"samples": [{"amount": 0.1}]}}, ""))
+
+
+class ObservedBucketSelectionTests(unittest.TestCase):
+    """B 方案核心：按提示词长度分桶，缺档时如实退回并标注。"""
+
+    def _entry(self):
+        entry = None
+        for i, amount in enumerate([0.02, 0.021, 0.022, 0.06, 0.062, 0.064]):
+            bucket = "short" if i < 3 else "large"
+            entry = cb.apply_observed(entry, amount, bucket, float(i), "USD")
+        return entry
+
+    def test_each_bucket_uses_its_own_samples(self):
+        entry = self._entry()
+        short = cb.observed_result(entry, bucket="short")
+        large = cb.observed_result(entry, bucket="large")
+        self.assertEqual(short["samples"], 3)
+        self.assertEqual(large["samples"], 3)
+        self.assertLess(short["amount"], large["amount"])
+
+    def test_missing_bucket_falls_back_to_all_samples_with_note(self):
+        entry = self._entry()
+        medium = cb.observed_result(entry, bucket="medium")
+        self.assertEqual(medium["samples"], 6)
+        self.assertEqual(medium["bucket"], "")
+        self.assertTrue(medium["note"])
+
+    def test_no_samples_at_all_returns_none(self):
+        self.assertIsNone(cb.observed_result(None, bucket="short"))
+        self.assertIsNone(cb.observed_result({"observed": {"samples": []}}, bucket="short"))
+
+    def test_few_samples_give_min_max_range(self):
+        entry = cb.apply_observed(None, 0.3, "short", 1.0, "USD")
+        entry = cb.apply_observed(entry, 0.5, "short", 2.0, "USD")
+        result = cb.observed_result(entry, bucket="short")
+        self.assertEqual((result["low"], result["high"]), (0.3, 0.5))
+        self.assertEqual(result["confidence"], cb.CONFIDENCE_MEDIUM)
+
+    def test_enough_samples_give_interquartile_range(self):
+        entry = None
+        for i, amount in enumerate([0.10, 0.12, 0.14, 0.16, 0.18, 0.20]):
+            entry = cb.apply_observed(entry, amount, "short", float(i), "USD")
+        result = cb.observed_result(entry, bucket="short")
+        self.assertEqual(result["confidence"], cb.CONFIDENCE_HIGH)
+        self.assertGreater(result["p75"] if "p75" in result else result["high"], result["low"])
+        self.assertEqual(result["amount"], 0.15)
+
+    def test_blank_bucket_samples_only_serve_as_global_fallback(self):
+        # 迁移过来的旧样本没有长度信息：只能进“全部样本”，不能冒充某一档。
+        entry = cb.apply_observed(None, 0.4, "", 1.0, "USD")
+        result = cb.observed_result(entry, bucket="short")
+        # 能给出价，但必须明确标注“不是这一档的实测”，不能假装精确。
+        self.assertEqual(result["amount"], 0.4)
+        self.assertEqual(result["bucket"], "")
+        self.assertTrue(result["note"])
+        self.assertEqual(cb.observed_result(entry, bucket="")["samples"], 1)
+
+
+class PriorityTests(unittest.TestCase):
+    """手工价 → 实扣 → 官方价 → unknown。"""
+
+    def _entry(self):
+        entry = cb.with_official(None, {"unit": 0.15, "currency": "USD", "billing": "fixed"})
+        entry = cb.with_manual(entry, {"unit": 9.9, "currency": "USD", "billing": "fixed"})
+        return cb.apply_observed(entry, 0.068, "short", 1.0, "USD")
+
+    def test_manual_wins_but_reports_observed(self):
+        result = cb.estimate(self._entry(), bucket="short")
+        self.assertEqual(result["source"], cb.SOURCE_MANUAL)
+        self.assertEqual(result["amount"], 9.9)
+        # 手工价只覆盖估算：实扣必须原样附在结果里，徽标才能把真话说出来。
+        self.assertEqual(result["observed"]["amount"], 0.068)
+        self.assertEqual(result["observed"]["samples"], 1)
+
+    def test_observed_beats_official_once_manual_is_gone(self):
+        entry = cb.with_manual(self._entry(), None)
+        result = cb.estimate(entry, bucket="short")
+        self.assertEqual(result["source"], cb.SOURCE_OBSERVED)
+        self.assertEqual(result["amount"], 0.068)
+
+    def test_official_is_last_resort(self):
+        entry = cb.with_manual(self._entry(), None)
+        entry = cb.clear_observed(entry)
+        result = cb.estimate(entry, bucket="short")
+        self.assertEqual(result["source"], cb.SOURCE_OFFICIAL)
+        self.assertEqual(result["amount"], 0.15)
+
+    def test_nothing_means_unknown_not_a_made_up_number(self):
+        self.assertEqual(cb.estimate(None)["source"], cb.SOURCE_UNKNOWN)
+        self.assertIsNone(cb.estimate(None)["amount"])
+        self.assertEqual(cb.estimate({})["confidence"], cb.CONFIDENCE_UNKNOWN)
+
+    def test_official_never_overwrites_observed(self):
+        entry = cb.apply_observed(None, 0.068, "short", 1.0, "USD")
+        entry = cb.with_official(entry, {"unit": 99.0, "currency": "USD", "billing": "fixed"})
+        self.assertEqual(cb.estimate(entry, bucket="short")["amount"], 0.068)
+        self.assertEqual(entry["official"]["unit"], 99.0)  # 只是留档，不参与取值
+
+    def test_clear_observed_keeps_other_columns(self):
+        entry = cb.clear_observed(self._entry())
+        self.assertNotIn("observed", entry)
+        self.assertIn("manual", entry)
+        self.assertIn("official", entry)
+
+    def test_is_empty_only_when_all_columns_gone(self):
+        self.assertTrue(cb.is_empty(None))
+        self.assertFalse(cb.is_empty(self._entry()))
+        entry = cb.with_manual(None, None)
+        self.assertTrue(cb.is_empty(entry))
+
+
+class ManualPriceTests(unittest.TestCase):
+    def test_per_unit_multiplies_quantity(self):
+        entry = cb.with_manual(None, {"unit": 0.2, "currency": "CNY", "billing": "per_unit"})
+        self.assertEqual(cb.manual_result(entry, quantity=3)["amount"], 0.6)
+
+    def test_fixed_ignores_quantity(self):
+        entry = cb.with_manual(None, {"unit": 0.42, "currency": "CNY", "billing": "fixed"})
+        self.assertEqual(cb.manual_result(entry, quantity=8)["amount"], 0.42)
+
+    def test_default_quantity_used_when_none_given(self):
+        entry = cb.with_manual(None, {"unit": 0.5, "currency": "CNY", "billing": "per_second", "default_quantity": 5})
+        self.assertEqual(cb.manual_result(entry, quantity=None)["amount"], 2.5)
+
+    def test_invalid_unit_is_ignored(self):
+        self.assertIsNone(cb.manual_result(cb.with_manual(None, {"unit": 0}), quantity=1))
+        self.assertIsNone(cb.manual_result(cb.with_manual(None, {"unit": -3}), quantity=1))
+
+
+class OfficialPriceTests(unittest.TestCase):
+    def test_range_is_kept_when_resolution_unknown(self):
+        entry = cb.with_official(None, {"unit": 0.13, "low": 0.13, "high": 0.52, "currency": "CNY", "billing": "fixed"})
+        result = cb.official_result(entry)
+        self.assertEqual((result["low"], result["high"]), (0.13, 0.52))
+
+    def test_tier_is_picked_by_resolution(self):
+        # 官方档位名的写法就是带比较符的边界值。
+        tiers = {"≤2.36MP": 0.13, ">2.36MP": 0.52}
+        entry = cb.with_official(None, {"unit": 0.13, "tiers": tiers, "currency": "CNY", "billing": "fixed"})
+        self.assertEqual(cb.official_result(entry, res="1.5K")["amount"], 0.13)
+        self.assertEqual(cb.official_result(entry, res="2K")["amount"], 0.52)
+
+    def test_named_resolution_tiers_pick_the_matching_step(self):
+        # Dola-Seedream-5.5 的真实档位：1.5K / 2K / 3K 三档不同价。
+        tiers = {"1.5K": 0.02, "2K": 0.035, "3K": 0.079}
+        entry = cb.with_official(None, {"unit": 0.02, "tiers": tiers, "currency": "USD", "billing": "fixed"})
+        self.assertEqual(cb.official_result(entry, res="1.5K")["amount"], 0.02)
+        self.assertEqual(cb.official_result(entry, res="2K")["amount"], 0.035)
+        self.assertEqual(cb.official_result(entry, res="3K")["amount"], 0.079)
+
+    def test_resolution_beyond_last_tier_uses_last_tier(self):
+        tiers = {"1.5K": 0.02, "2K": 0.035, "3K": 0.079}
+        entry = cb.with_official(None, {"unit": 0.02, "tiers": tiers, "currency": "USD", "billing": "fixed"})
+        self.assertEqual(cb.official_result(entry, res="4K")["amount"], 0.079)
+
+    def test_unknown_resolution_does_not_guess_a_tier(self):
+        tiers = {"≤2.36MP": 0.13, ">2.36MP": 0.52}
+        entry = cb.with_official(None, {"unit": 0.13, "low": 0.13, "high": 0.52, "tiers": tiers, "currency": "CNY", "billing": "fixed"})
+        result = cb.official_result(entry, res="auto")
+        self.assertEqual((result["low"], result["high"]), (0.13, 0.52))
+
+    def test_equal_tier_bounds_do_not_collide(self):
+        # ≤236万 / >236万 曾是同一个阈值，导致放大尺寸按低价报。
+        tiers = {"≤2.36MP": 0.13, ">2.36MP": 0.52}
+        entry = cb.with_official(None, {"unit": 0.13, "tiers": tiers, "currency": "CNY", "billing": "fixed"})
+        self.assertEqual(cb.official_result(entry, res="1K")["amount"], 0.13)
+        self.assertEqual(cb.official_result(entry, res="4K")["amount"], 0.52)
+
+
+class CurrencyConversionTests(unittest.TestCase):
+    RATES = {"CNY": 1.0, "USD": 7.1}
+
+    def test_converts_amount_and_range(self):
+        entry = cb.apply_observed(None, 1.0, "short", 1.0, "USD")
+        result = cb.convert(cb.estimate(entry, bucket="short"), self.RATES, "CNY")
+        self.assertEqual(result["currency"], "CNY")
+        self.assertEqual(result["amount"], 7.1)
+
+    def test_converts_nested_observed_of_manual_result(self):
+        entry = cb.with_manual(cb.apply_observed(None, 1.0, "short", 1.0, "USD"), {"unit": 2.0, "currency": "USD", "billing": "fixed"})
+        result = cb.convert(cb.estimate(entry, bucket="short"), self.RATES, "CNY")
+        self.assertEqual(result["source"], cb.SOURCE_MANUAL)
+        self.assertEqual(result["observed"]["amount"], 7.1)
+
+    def test_missing_rate_keeps_native_currency(self):
+        entry = cb.apply_observed(None, 1.0, "short", 1.0, "USD")
+        result = cb.convert(cb.estimate(entry, bucket="short"), {}, "CNY")
+        self.assertTrue(result["rateMissing"])
+        self.assertEqual(result["currency"], "USD")
+
+
+class BookNormalizationTests(unittest.TestCase):
+    def test_book_keys_carry_profile_and_endpoint(self):
+        self.assertEqual(cb.cost_key("Profile-A", "model", "ep"), "profile-a::model::ep")
+        self.assertNotEqual(cb.cost_key("a", "model", "ep"), cb.cost_key("b", "model", "ep"))
+
+    def test_normalize_keeps_meta_marks(self):
+        # migrated_at / bucketed_at 读盘时不能被丢掉，否则迁移与分桶会反复重跑。
+        book = cb.normalize_book({
+            "schema_version": cb.COST_BOOK_SCHEMA_VERSION,
+            "migrated_at": 111.0,
+            "bucketed_at": 222.0,
+            "entries": {"p::model::ep": {"observed": {"samples": [{"amount": 0.1, "bucket": "short", "at": 1.0}]}}},
+        })
+        self.assertEqual(book["migrated_at"], 111.0)
+        self.assertEqual(book["bucketed_at"], 222.0)
+        self.assertIn("p::model::ep", book["entries"])
+
+    def test_wrong_schema_version_reads_as_empty(self):
+        book = cb.normalize_book({"schema_version": 1, "entries": {"p::model::ep": {"observed": {}}}})
+        self.assertEqual(book["entries"], {})
+
+    def test_garbage_input_reads_as_empty(self):
+        for bad in (None, "nope", [], {"entries": "x"}):
+            self.assertEqual(cb.normalize_book(bad)["entries"], {})
+
+    def test_samples_without_bucket_stay_unbucketed(self):
+        book = cb.normalize_book({
+            "schema_version": cb.COST_BOOK_SCHEMA_VERSION,
+            "entries": {"p::model::ep": {"observed": {"samples": [{"amount": 0.1}, {"amount": 0.2, "bucket": "weird"}]}}},
+        })
+        samples = book["entries"]["p::model::ep"]["observed"]["samples"]
+        self.assertEqual([row["bucket"] for row in samples], ["", ""])
+
+
+if __name__ == "__main__":
+    unittest.main()

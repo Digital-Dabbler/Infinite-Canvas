@@ -3,15 +3,15 @@
  * 目标：在任何"运行"意味的按钮旁显示本次调用的预估金额，让用户点之前就知道大概花多少。
  * 只在走 RunningHub 平台时出现，其它平台/离线/无配置组一律静默不显示，绝不禁用按钮。
  *
- * 三档精度（与后端 runninghub_pricing 对齐）：
- *   high   —— 有足够实测历史或固定单价，显示 ≈¥0.17
- *   medium —— 样本少或手工价，显示区间 ≈¥0.2~0.5
- *   low    —— GPU 分钟兜底，显示 ≈¥0.3（弱提示）
- *   unknown—— 无任何依据，显示"费用待定"
+ * 价格只有三档，与后端 runninghub_cost_book 完全一致，读取顺序就是下面这个顺序：
+ *   manual   —— 管理员手填价（权重最高，但只覆盖估算）
+ *   observed —— 每次任务返回的真实扣费（绝对正确）。按提示词长度分桶取样：
+ *               样本 >= 3 显示中位数与四分位区间，更少时显示实测最低~最高值
+ *   official —— 官网标价（只在管理员主动刷新时写入，最低优先级）
+ *   unknown  —— 三者都没有，如实显示"费用待定"，不再用 GPU 时长编一个假数
  *
- * 用法：RHPriceBadge.attach(anchorEl, () => ({kind, id, quantity}))
+ * 用法：RHPriceBadge.attach(anchorEl, () => ({kind, id, quantity, res, promptChars}))
  *   anchorEl 是插入锚点（运行按钮），回调返回当前要估价的调用身份；返回 null 表示不走 RH，隐藏。
- *   内部按 spec 指纹缓存、防抖，参数变化时重新拉取。
  */
 (function () {
     "use strict";
@@ -32,6 +32,10 @@
         return fallback;
     }
 
+    function trfLite(key, value, fallback) {
+        return tr(key, fallback).replaceAll("{n}", String(value));
+    }
+
     function readBridge() {
         const bridge = window.__rhPriceContext;
         return bridge && typeof bridge === "object" ? bridge : null;
@@ -47,7 +51,6 @@
         const hit = cache.get(key);
         if (hit && now - hit.at < TTL_MS) return hit.estimate;
         if (inflight.has(key)) return inflight.get(key);
-        // 分辨率标签（2k / 1371x2589）用于在官方分档价里挑到对应档位。
         function send(params, nonce) {
             params.set("_", String(nonce));
             return fetch(`/api/runninghub/estimate?${params.toString()}`, { credentials: "same-origin", cache: "no-store" })
@@ -73,7 +76,10 @@
             const make = () => {
                 const params = new URLSearchParams({ kind: spec.kind, id: spec.id });
                 if (spec.quantity != null && spec.quantity !== "") params.set("quantity", String(spec.quantity));
+                // 分辨率标签（2k / 1371x2589）用于在官方分档价里挑到对应档位。
                 if (spec.res != null && spec.res !== "") params.set("res", String(spec.res));
+                // 提示词字数决定实扣样本落哪个长度桶，长提示词不会被短提示词的样本报低。
+                if (spec.promptChars != null && spec.promptChars !== "") params.set("promptChars", String(spec.promptChars));
                 return params;
             };
             return send(make(), nonce).then(body => {
@@ -96,7 +102,7 @@
     }
 
     // 币种跟着账号结算站点走：runninghub.ai 是美元、runninghub.cn 是人民币。
-    // 后端把官方价换算成该配置组的结算币种后才返回 currency，这里只负责符号。
+    // 后端把金额换算成该配置组的结算币种后才返回 currency，这里只负责符号。
     function symbolOf(currency) {
         return String(currency || "").toUpperCase() === "USD" ? "$" : "¥";
     }
@@ -118,15 +124,33 @@
         return `${sign}${trimmed}`;
     }
 
-    // 后端估价身份：kind|id|quantity|res（不含 multiplier，次数只在客户端乘算）。
+    // 后端估价身份：kind|id|quantity|res|promptChars（不含 multiplier，次数只在客户端乘算）。
     function backendKey(spec) {
         const res = spec.res == null ? "" : String(spec.res);
-        return `${spec.kind}|${spec.id}|${spec.quantity == null ? "" : spec.quantity}|${res}`;
+        const chars = spec.promptChars == null ? "" : String(spec.promptChars);
+        return `${spec.kind}|${spec.id}|${spec.quantity == null ? "" : spec.quantity}|${res}|${chars}`;
     }
     // 前端渲染身份：再带上 multiplier，次数变化时复用缓存结果重绘、不重复请求。
     function specKey(spec) {
         const mult = Number(spec.multiplier || 1);
         return `${backendKey(spec)}|${mult}`;
+    }
+
+    // 实扣来源的悬浮说明：把"命中多少样本、是不是长度桶、有没有拿别的桶估算"如实说清。
+    function observedTip(estimate) {
+        const count = Number(estimate.samples || 0);
+        const pending = tr("smart.price.pending", "费用待定");
+        if (estimate.note) {
+            // 后端已经给出"该长度档还没有实测"这类说明时直接用它，再补样本数。
+            return count ? `${estimate.note}（共 ${count} 次实测）` : estimate.note;
+        }
+        if (count >= 3) {
+            return trfLite("smart.price.historyTip", count, "基于最近 {n} 次实测扣费的中位数，括号内为实际波动区间");
+        }
+        if (count > 0) {
+            return trfLite("smart.price.sparseTip", count, "实测样本较少（{n} 次），仅供参考");
+        }
+        return pending;
     }
 
     // 把估价结果转成 {label, tone, title} 三段：徽标文案、配色、悬浮说明。
@@ -136,33 +160,39 @@
         const factor = Math.max(1, Number(multiplier || 1));
         const confidence = String(estimate && estimate.confidence || "unknown");
         if (confidence === "error") return null; // 网络失败静默，不打扰
-        if (confidence === "unknown") {
-            return { label: tr("smart.price.pending", "费用待定"), tone: "muted", title: tr("smart.price.pendingTip", "首次运行，暂无历史价格参考") };
+        if (confidence === "unknown" || estimate.source === "unknown") {
+            return {
+                label: tr("smart.price.pending", "费用待定"),
+                tone: "muted",
+                title: tr("smart.price.pendingTip", "该模型还没有实测扣费或官方标价，运行一次后自动记录"),
+            };
         }
         const currency = String(estimate.currency || "CNY");
         const amount = money(Number(estimate.amount || 0) * factor, currency);
-        if (!amount) return { label: tr("smart.price.pending", "费用待定"), tone: "muted", title: "" };
+        if (!amount) {
+            return { label: tr("smart.price.pending", "费用待定"), tone: "muted", title: "" };
+        }
         const low = money(Number(estimate.low || 0) * factor, currency);
         const high = money(Number(estimate.high || 0) * factor, currency);
-        let label = `≈${amount}`;
-        // 官方分档价（1.5K/2K/3K 单价不同）本身就是一个区间，低置信度或只有单值时显示单值。
-        if (low && high && low !== high) {
-            label = `≈${low}~${high}`;
-        }
+        // 实扣有波动时才展示区间；只有一次样本或官方固定价时就是单值。
+        const spread = Boolean(low && high && low !== high);
+        let label = spread ? `≈${low}~${high}` : `≈${amount}`;
         let title;
-        if (estimate.source === "history" || estimate.source === "history_sparse") {
-            const count = Number(estimate.samples || 0);
-            title = count >= 3
-                ? trfLite("smart.price.historyTip", count, "基于最近 {n} 次实测扣费的中位数")
-                : tr("smart.price.sparseTip", "实测样本较少，仅供参考");
-        } else if (estimate.source === "official") {
-            title = tr("smart.price.officialTip", "按 RunningHub 官方标价估算，实际以扣费为准");
-        } else if (estimate.source === "table") {
-            title = tr("smart.price.tableTip", "按官方单价 × 本次数量估算");
+        if (estimate.source === "observed") {
+            title = observedTip(estimate);
         } else if (estimate.source === "manual") {
             title = tr("smart.price.manualTip", "按管理员录入的单次价格估算");
-        } else if (estimate.source === "fallback") {
-            title = tr("smart.price.fallbackTip", "按 GPU 时长粗略兜底，实际以扣费为准");
+            // 手工价只覆盖估算：同时有实测扣费时，把实测值也摆在悬浮里，实扣永远不被顶替。
+            const seen = estimate.observed;
+            if (seen && Number(seen.amount || 0) > 0) {
+                const seenAmount = money(Number(seen.amount) * factor, currency);
+                const seenCount = Number(seen.samples || 0);
+                if (seenAmount) {
+                    title += `；本模型实测约 ${seenAmount}（${seenCount} 次扣费记录）`;
+                }
+            }
+        } else if (estimate.source === "official") {
+            title = tr("smart.price.officialTip", "按 RunningHub 官方标价估算，实际以扣费为准");
         } else {
             title = "";
         }
@@ -172,12 +202,9 @@
         if (estimate.rateMissing) {
             title = tr("smart.price.rateMissingTip", "缺少汇率，按原始标价币种显示");
         }
-        const tone = confidence === "low" ? "weak" : "ok";
+        // observed/sparse 用 ok，manual/official 用 weak：越可能偏离真实扣费，视觉越弱。
+        const tone = confidence === "low" ? "weak" : (estimate.source === "observed" ? "ok" : "weak");
         return { label, tone, title };
-    }
-
-    function trfLite(key, value, fallback) {
-        return tr(key, fallback).replaceAll("{n}", String(value));
     }
 
     function ensureBadge(anchor) {

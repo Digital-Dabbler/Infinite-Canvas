@@ -1,0 +1,714 @@
+# -*- coding: utf-8 -*-
+"""RunningHub 费用账本的纯逻辑层（第二版，取代 runninghub_pricing 的历史统计路线）。
+
+只做计算与校验，不碰网络、不碰磁盘。文件读写、锁、HTTP 路由都在 main.py 里。
+
+## 三条来源，互不删除
+
+每个“实际调用端点”一行账，行内含三栏彼此独立的记录：
+
+1. ``official`` —— 官方标价。只有用户主动点“刷新价格”时才写入；失败一个字段
+   都不改；已有实扣或手工价时不覆盖、不参与取值。
+2. ``observed`` —— 每次任务成功返回的真实扣费。**绝对正确**，覆盖官网价。
+   按提示词长度分桶（B 方案），桶随样本一起落库，改分档规则不必重算历史。
+3. ``manual`` —— 管理员手填价格。权重最高，但**只覆盖估算、不覆盖实扣**：
+   有实扣时以实扣为准，手工价只在悬浮说明里作对照。
+
+读取顺序：手工价 → 实扣区间 → 官方标价 → unknown（诚实显示“费用待定”）。
+
+## 实扣取值规则（2026-11-25 用真实控制台回执确认）
+
+标准模型（``/openapi/v2/<endpoint>``）只收 API 费用，回执形如::
+
+    {"consumeMoney": null, "consumeCoins": null, "taskCostTime": "0",
+     "thirdPartyConsumeMoney": "0.068"}
+
+且控制台“计费信息”的优惠后金额恰好等于 ``thirdPartyConsumeMoney``。所以标准模型
+的实扣就是这个字段，**不能与 consumeMoney 相加**（run 工作流/应用时按秒计费的
+consumeMoney 才另有值）。两个字段都为 null 才算本次没拿到金额。
+"""
+
+from typing import Any, Dict, List, Optional, Tuple
+
+import re
+
+COST_BOOK_SCHEMA_VERSION = 2
+
+KINDS = {"model", "app", "workflow"}
+
+# 每个端点最多保留的实扣样本数（FIFO，只存金额 > 0 的记录）。
+OBSERVED_SAMPLE_CAP = 60
+
+# 提示词长度分桶（B 方案）：少于 500 字 / 500~2000 字 / 多于 2000 字。
+# 边界集中在这里定义，样本落库时把桶名一起写进记录，之后改这里不会让历史样本判错档。
+PROMPT_BUCKETS: Tuple[Tuple[str, int], ...] = (
+    ("short", 500),
+    ("medium", 2000),
+)
+PROMPT_BUCKET_MEDIUM = "medium"
+PROMPT_BUCKET_LARGE = "large"
+# 合法桶名集合（_clean_samples 用它校验落库的桶，非法值一律当“未分桶”）。
+PROMPT_BUCKET_NAMES = tuple(name for name, _ in PROMPT_BUCKETS) + (PROMPT_BUCKET_LARGE,)
+
+# 样本数到多少才认为实测区间可信（与前端文案阈值一起用）。
+OBSERVED_RELIABLE_SAMPLES = 3
+
+SOURCE_OBSERVED = "observed"
+SOURCE_MANUAL = "manual"
+SOURCE_OFFICIAL = "official"
+SOURCE_UNKNOWN = "unknown"
+
+CONFIDENCE_HIGH = "high"
+CONFIDENCE_MEDIUM = "medium"
+CONFIDENCE_LOW = "low"
+CONFIDENCE_UNKNOWN = "unknown"
+
+SITE_CURRENCIES = {"cn": "CNY", "ai": "USD"}
+DEFAULT_CURRENCY = "CNY"
+SUPPORTED_CURRENCIES = ("CNY", "USD")
+
+
+# --- 基础工具 ---------------------------------------------------------------
+
+
+def site_key(site: Any) -> str:
+    """把站点标识（cn/ai，或含域名的 URL）归一成 ``'cn'`` 或 ``'ai'``。"""
+    text = str(site or "").strip().lower()
+    if "runninghub.ai" in text or text == "ai":
+        return "ai"
+    if "runninghub.cn" in text or text == "cn":
+        return "cn"
+    key = text.strip("/").split(".")[0]
+    return key if key in SITE_CURRENCIES else "cn"
+
+
+def site_currency(site: Any) -> str:
+    return SITE_CURRENCIES.get(site_key(site), DEFAULT_CURRENCY)
+
+
+def normalize_currency(value: Any) -> str:
+    text = str(value or "").strip().upper()
+    return text if text in SUPPORTED_CURRENCIES else DEFAULT_CURRENCY
+
+
+def as_money(value: Any) -> Optional[float]:
+    """把任意输入解析成一个合法金额，非法返回 None。"""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number:  # NaN
+        return None
+    if number < 0:
+        return None
+    return round(number, 6)
+
+
+def quantile(sorted_values: List[float], fraction: float) -> float:
+    """线性插值分位数；sorted_values 需已升序且非空。"""
+    count = len(sorted_values)
+    if count == 1:
+        return sorted_values[0]
+    position = (count - 1) * fraction
+    lower = int(position)
+    upper = min(lower + 1, count - 1)
+    weight = position - lower
+    return sorted_values[lower] * (1 - weight) + sorted_values[upper] * weight
+
+
+def cost_key(profile_id: Any, kind: Any, endpoint: Any) -> str:
+    """账本隔离键：配置组 | 类型 | 实际调用端点。
+
+    不同配置组的同一个端点可能走不同密钥与折扣，绝不能跨组串用价格。
+    """
+    profile = str(profile_id or "").strip().lower() or "-"
+    kind_text = str(kind or "").strip().lower() or "-"
+    endpoint_text = str(endpoint or "").strip().strip("/")
+    return "::".join((profile, kind_text, endpoint_text))
+
+
+def empty_book() -> Dict[str, Any]:
+    return {"schema_version": COST_BOOK_SCHEMA_VERSION, "entries": {}}
+
+
+# 账本顶层除 entries 外的元信息（迁移标记、更新时间）要原样带下去，
+# 否则每次读盘都会把它们丢掉，迁移与分桶标记就会反复重跑。
+_BOOK_META_KEYS = ("migrated_at", "bucketed_at", "updated_at")
+
+
+def normalize_book(raw: Any) -> Dict[str, Any]:
+    """把磁盘上的账本读成可信结构；结构不合法时返回空账本。
+
+    旧版 runninghub_price_stats.json 不是这个结构，由 main.py 负责一次性迁移，
+    这里只认 v2 结构，避免把遗留的 ``samples`` 平铺数组误读成分桶样本。
+    """
+    if not isinstance(raw, dict) or raw.get("schema_version") != COST_BOOK_SCHEMA_VERSION:
+        return empty_book()
+    entries = raw.get("entries")
+    if not isinstance(entries, dict):
+        return empty_book()
+    clean: Dict[str, Dict[str, Any]] = {}
+    for key, entry in entries.items():
+        if not isinstance(entry, dict):
+            continue
+        name = str(key or "").strip()
+        if not name:
+            continue
+        row = dict(entry)
+        # 样本一律经 _clean_samples 规整：读盘时就丢掉零金额/坏结构，下游不必再防。
+        observed = row.get("observed")
+        if isinstance(observed, dict):
+            samples = _clean_samples(observed.get("samples"))
+            if samples:
+                kept = dict(observed)
+                kept["samples"] = samples
+                kept["count"] = len(samples)
+                row["observed"] = kept
+            else:
+                row.pop("observed", None)
+        clean[name] = row
+    book: Dict[str, Any] = {"schema_version": COST_BOOK_SCHEMA_VERSION, "entries": clean}
+    for key in _BOOK_META_KEYS:
+        if raw.get(key) is not None:
+            book[key] = raw[key]
+    return book
+
+
+# --- 实扣取值 ---------------------------------------------------------------
+
+_NULL_MONEY_TEXTS = {"", "null", "none", "nan", "undefined"}
+
+
+def money_from_usage(raw_usage: Any) -> Optional[float]:
+    """从上游 ``usage`` 里取本次真实扣费金额。
+
+    标准模型只有 ``thirdPartyConsumeMoney`` 有值；跑工作流/应用时 ``consumeMoney``
+    （按秒计费）才另有值。两者取“有值的那个”，**绝不相加**：标准模型下相加虽不会
+    错（另一个是 null），但会把“按秒 + 三方”的语义写错，并且在 consumeMoney 有值
+    的应用任务上重复计算。两个都为 null 时返回 None，表示这次没拿到金额。
+    """
+    if not isinstance(raw_usage, dict):
+        return None
+    for key in ("thirdPartyConsumeMoney", "consumeMoney"):
+        text = raw_usage.get(key)
+        if isinstance(text, str) and text.strip().lower() in _NULL_MONEY_TEXTS:
+            continue
+        money = as_money(text)
+        if money is not None and money > 0:
+            return money
+    return None
+
+
+def usage_from_response(raw_response: Any) -> Optional[Dict[str, Any]]:
+    """从提交/查询响应里定位 usage 对象；入参本身就是 usage 也直接认。"""
+    if not isinstance(raw_response, dict):
+        return None
+    if "consumeMoney" in raw_response or "thirdPartyConsumeMoney" in raw_response:
+        return raw_response
+    usage = raw_response.get("usage")
+    if isinstance(usage, dict):
+        return usage
+    # /openapi/v2/query 把每个子任务的 usage 挂在 taskUsageList 上；标准模型任务只有一条，
+    # 取第一条即可，多条时也取第一条（同一任务共享同一次扣费语义）。
+    task_rows = raw_response.get("taskUsageList")
+    if isinstance(task_rows, list):
+        for row in task_rows:
+            if isinstance(row, dict) and isinstance(row.get("usage"), dict):
+                return row["usage"]
+    data = raw_response.get("data")
+    if isinstance(data, dict):
+        nested = data.get("usage")
+        if isinstance(nested, dict):
+            return nested
+        # 老接口把计费放在 data 里平铺（code/money/coinCount 之外少见），一并兜住。
+        if "consumeMoney" in data or "thirdPartyConsumeMoney" in data:
+            return data
+    return None
+
+
+# --- 提示词分桶 -------------------------------------------------------------
+
+
+def prompt_bucket(prompt: Any) -> str:
+    """按提示词长度分桶；空提示词归到 short 桶（真实扣费通常按最小档计）。
+
+    ``prompt`` 既可以是提示词文本，也可以是它的字符数——两者都能正确落桶。
+    **整数一定按“字数”理解**：``len(str(1200))`` 只有 4，会把一条长提示词的扣费
+    错记成短提示词样本，进而把这一档的估值压到几分之一。
+
+    ``None`` 表示“这次没拿到提示词长度”（不是空提示词），返回空串：样本照收但
+    不归任何档，只在“全部样本”兜底时出现，绝不冒充某一档。
+    """
+    if prompt is None:
+        return ""
+    if isinstance(prompt, bool):
+        length = 0
+    elif isinstance(prompt, int):
+        length = max(0, prompt)
+    else:
+        length = len(str(prompt))
+    for name, limit in PROMPT_BUCKETS:
+        if length < limit:
+            return name
+    return PROMPT_BUCKET_LARGE
+
+
+def prompt_bucket_label(bucket: Any) -> str:
+    """桶的中文说明，给悬浮提示用。"""
+    name = str(bucket or "").strip()
+    if not name:
+        return "未记录提示词长度"
+    for index, (item, limit) in enumerate(PROMPT_BUCKETS):
+        if item != name:
+            continue
+        lower = 0 if index == 0 else PROMPT_BUCKETS[index - 1][1]
+        return f"{lower}~{limit}字" if lower else f"少于{limit}字"
+    return f"多于{PROMPT_BUCKETS[-1][1]}字"
+
+
+# --- 实扣样本 ---------------------------------------------------------------
+
+
+def _clean_samples(rows: Any) -> List[Dict[str, Any]]:
+    """把落库的样本行规整成 ``{amount, bucket, at}``；无金额的行丢弃。
+
+    ``bucket`` 为空表示“这条扣费没记录提示词长度”（旧样本或调用方没传字数），
+    一律保留为空、不推断成某一档：读的时候空桶样本只作为“全部样本”兜底，
+    不会被当成短提示词样本去给长提示词报价。
+    """
+    clean: List[Dict[str, Any]] = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        amount = as_money(row.get("amount"))
+        if amount is None or amount <= 0:
+            continue
+        bucket = str(row.get("bucket") or "").strip()
+        if bucket not in PROMPT_BUCKET_NAMES:
+            bucket = ""
+        try:
+            at = float(row.get("at") or 0)
+        except (TypeError, ValueError):
+            at = 0.0
+        event_id = str(row.get("event_id") or "").strip()
+        clean.append({"amount": amount, "bucket": bucket, "at": at, "event_id": event_id})
+    return clean
+
+
+def observed_summary(rows: Any, bucket: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """把样本收敛成 ``{count, median, p25, p75, low, high}``；样本不足或该桶为空返回 None。
+
+    ``bucket`` 为空时用全部样本。某个桶还没有样本时**不拿别的桶顶替**：那会把
+    长提示词的估值报低好几倍，调用方应退回到“全部样本”并如实标注。
+    """
+    clean = _clean_samples(rows)
+    wanted = str(bucket or "").strip()
+    if wanted:
+        clean = [row for row in clean if row["bucket"] == wanted]
+    if not clean:
+        return None
+    ordered = sorted(row["amount"] for row in clean)
+    return {
+        "count": len(ordered),
+        "low": ordered[0],
+        "high": ordered[-1],
+        "median": round(quantile(ordered, 0.5), 6),
+        "p25": round(quantile(ordered, 0.25), 6),
+        "p75": round(quantile(ordered, 0.75), 6),
+    }
+
+
+def apply_observed(
+    entry: Optional[Dict[str, Any]],
+    amount: Any,
+    bucket: Any,
+    observed_at: float,
+    currency: Optional[str] = None,
+    event_id: Any = None,
+) -> Optional[Dict[str, Any]]:
+    """把一次实扣并入 ``observed`` 栏并返回更新后的行（不改入参）。
+
+    金额 <=0 或非法返回 None，表示不该记录（失败任务没有扣费）。
+    配置组切了结算站点（新样本币种与旧样本不同）时清空旧样本，绝不混算。
+    ``event_id`` 记下这条扣费来自哪次用量事件，事后能从审计里补出提示词长度。
+    """
+    money = as_money(amount)
+    if money is None or money <= 0:
+        return None
+    row = dict(entry or {})
+    observed = dict(row.get("observed") or {})
+    normalized_cur = normalize_currency(currency) if currency else None
+    existing_cur = normalize_currency(observed.get("currency")) if observed.get("currency") else None
+    if normalized_cur and existing_cur and normalized_cur != existing_cur:
+        rows: List[Dict[str, Any]] = []
+    else:
+        rows = _clean_samples(observed.get("samples"))
+    try:
+        at = float(observed_at)
+    except (TypeError, ValueError):
+        at = 0.0
+    sample: Dict[str, Any] = {"amount": money, "bucket": str(bucket or "").strip(), "at": at}
+    event_text = str(event_id or "").strip()
+    if event_text:
+        sample["event_id"] = event_text
+    rows.append(sample)
+    if len(rows) > OBSERVED_SAMPLE_CAP:
+        rows = rows[-OBSERVED_SAMPLE_CAP:]
+    observed["samples"] = rows
+    observed["count"] = len(rows)
+    if normalized_cur:
+        observed["currency"] = normalized_cur
+    observed["last_at"] = at
+    row["observed"] = observed
+    return row
+
+
+def has_event_sample(entry: Optional[Dict[str, Any]], event_id: Any) -> bool:
+    """这一行里是否已经记过 ``event_id`` 对应的那笔扣费。
+
+    收口路径不止一条（用量事件收口、图层拆分、视频各自都会带着同一个上游响应
+    调记账口），同一个 event_id 必须只进样本一次，否则同一笔钱被记成两笔，
+    实扣中位数会直接翻倍。样本超出容量被截断后旧 event_id 会消失，这只是让
+    “很久以前的重复”重新可能，不影响近期正确性。
+    """
+    key = str(event_id or "").strip()
+    if not key or not isinstance(entry, dict):
+        return False
+    observed = entry.get("observed")
+    if not isinstance(observed, dict):
+        return False
+    for row in _clean_samples(observed.get("samples")):
+        if str(row.get("event_id") or "") == key:
+            return True
+    return False
+
+
+def observed_result(entry: Optional[Dict[str, Any]], bucket: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """实扣栏给出的估价；没有样本返回 None 交给下一档。"""
+    if not isinstance(entry, dict):
+        return None
+    observed = entry.get("observed")
+    if not isinstance(observed, dict):
+        return None
+    rows = observed.get("samples")
+    currency = normalize_currency(observed.get("currency") or DEFAULT_CURRENCY)
+    summary = observed_summary(rows, bucket=bucket)
+    exact_bucket = True
+    if summary is None and str(bucket or "").strip():
+        # 该长度档还没有样本：退回全部样本，但要标注，不能假装精确。
+        summary = observed_summary(rows)
+        exact_bucket = False
+    if summary is None:
+        return None
+    count = summary["count"]
+    if count >= OBSERVED_RELIABLE_SAMPLES:
+        amount, low, high = summary["median"], summary["p25"], summary["p75"]
+        confidence = CONFIDENCE_HIGH
+    else:
+        amount, low, high = summary["median"], summary["low"], summary["high"]
+        confidence = CONFIDENCE_MEDIUM
+    if low == high:
+        amount = low
+    return _make_result(
+        amount,
+        low,
+        high,
+        confidence,
+        SOURCE_OBSERVED,
+        samples=count,
+        currency=currency,
+        bucket=str(bucket or "") if exact_bucket else "",
+        note="" if exact_bucket else "该长度档尚无实测，按全部样本估算",
+    )
+
+
+# --- 手工价与官方价 ---------------------------------------------------------
+
+
+def manual_result(entry: Optional[Dict[str, Any]], quantity: Any = None) -> Optional[Dict[str, Any]]:
+    """管理员手填价；没有返回 None。单价 × 数量，fixed 不计数量。"""
+    if not isinstance(entry, dict):
+        return None
+    manual = entry.get("manual")
+    if not isinstance(manual, dict):
+        return None
+    currency = normalize_currency(manual.get("currency") or DEFAULT_CURRENCY)
+    billing = str(manual.get("billing") or "fixed").strip().lower()
+    unit = as_money(manual.get("unit"))
+    if unit is None or unit <= 0:
+        return None
+    factor = 1.0 if billing == "fixed" else _quantity(quantity, manual.get("default_quantity"))
+    amount = unit * factor
+    return _make_result(
+        amount, amount, amount, CONFIDENCE_HIGH, SOURCE_MANUAL,
+        currency=currency, note=str(manual.get("note") or "")[:120],
+    )
+
+
+def official_result(
+    entry: Optional[Dict[str, Any]], quantity: Any = None, res: Any = None
+) -> Optional[Dict[str, Any]]:
+    """官方标价；有分档时按本次分辨率收敛成一档。"""
+    if not isinstance(entry, dict):
+        return None
+    official = entry.get("official")
+    if not isinstance(official, dict):
+        return None
+    currency = normalize_currency(official.get("currency") or DEFAULT_CURRENCY)
+    billing = str(official.get("billing") or "fixed").strip().lower()
+    unit = as_money(official.get("unit"))
+    if unit is None or unit <= 0:
+        return None
+    factor = 1.0 if billing == "fixed" else _quantity(quantity, official.get("default_quantity"))
+    amount = unit * factor
+    low_unit = as_money(official.get("low"))
+    high_unit = as_money(official.get("high"))
+    low = (low_unit * factor) if (low_unit and low_unit > 0) else amount
+    high = (high_unit * factor) if (high_unit and high_unit > 0) else amount
+    tiers = official.get("tiers")
+    if tiers:
+        picked = _pick_tier(tiers, res)
+        if picked is not None:
+            low = high = picked * factor
+            amount = low
+    if low > high:
+        low, high = high, low
+    return _make_result(
+        amount, low, high, CONFIDENCE_LOW, SOURCE_OFFICIAL,
+        currency=currency, note=str(official.get("price_text") or "")[:120],
+    )
+
+
+def _quantity(quantity: Any, default_quantity: Any) -> float:
+    for candidate in (quantity, default_quantity, 1):
+        try:
+            number = float(candidate)
+        except (TypeError, ValueError):
+            continue
+        if number and number > 0:
+            return number
+    return 1.0
+
+
+_RES_RE = re.compile(r"(\d+(?:\.\d+)?)\s*[kK]", re.IGNORECASE)
+_MEGAPIXEL_RE = re.compile(r"(\d+(?:\.\d+)?)\s*万?\s*(?:像素|px|pixel)", re.IGNORECASE)
+# 官方档位名里最常见的写法是 "≤2.36MP" / ">2.36MP"，单独认一个 MP 单位。
+_MP_UNIT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:MP|Mpx|megapixels?)\b", re.IGNORECASE)
+_DIMENSIONS_RE = re.compile(r"(\d{3,5})\s*[x×*]\s*(\d{3,5})", re.IGNORECASE)
+
+
+def _res_megapixels(res: Any) -> Optional[float]:
+    """把档位说明里的“≤2.36MP / 236万像素 / 1024x1024 / 2K”解析成百万像素。"""
+    text = str(res or "").strip()
+    if not text:
+        return None
+    match = _MP_UNIT_RE.search(text)
+    if match:
+        return float(match.group(1))
+    match = _DIMENSIONS_RE.search(text)
+    if match:
+        return (float(match.group(1)) * float(match.group(2))) / 1_000_000.0
+    match = _MEGAPIXEL_RE.search(text)
+    if match:
+        value = float(match.group(1))
+        return value if value > 1000 else value / 100.0
+    match = _RES_RE.search(text)
+    if match:
+        value = float(match.group(1))
+        return (value * 1024.0) ** 2 / 1_000_000.0
+    try:
+        pixels = float(text)
+    except (TypeError, ValueError):
+        return None
+    if pixels >= 100000:
+        return pixels / 1_000_000.0
+    return None
+
+
+def _tier_rows(tiers: Any) -> List[Tuple[float, float]]:
+    """把档位写成统一口径：``[(上限像素, 单价)]`` 或 ``[(下限像素, 单价)]``。
+
+    真实来源是官网的 ``{"≤2.36MP": 0.016, ">2.36MP": 0.081}`` 这种“带比较符的档位名”，
+    所以档位名的比较符本身就是边界值；也兼容 ``[[上限, 单价], ...]`` 的旧写法。
+    """
+    rows: List[Tuple[float, float]] = []
+    if isinstance(tiers, dict):
+        items = list(tiers.items())
+    elif isinstance(tiers, (list, tuple)):
+        items = []
+        for item in tiers:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                # 旧写法没有比较符，按“上限”理解：取档位名里的数字当上限。
+                items.append((item[0], item[1]))
+            elif isinstance(item, dict):
+                items.append((item.get("label"), item.get("price")))
+    else:
+        return rows
+    for label, price in items:
+        money = as_money(price)
+        text = str(label or "").strip()
+        if money is None or money <= 0 or not text:
+            continue
+        value = _res_megapixels(text) or as_money(text)
+        if value is None or value <= 0:
+            continue
+        # "<" / ">" 是排他边界：用极小量错开，免得 ≤236万 与 >236万 撞在同一个阈值上。
+        if ">" in text:
+            value += 1e-6
+        elif "<" in text:
+            value -= 1e-6
+        rows.append((value, money))
+    return rows
+
+
+def _pick_tier(tiers: Any, res: Any) -> Optional[float]:
+    """在带边界的档位里按本次分辨率挑一档。
+
+    档位按边界升序排列，取第一个“边界 >= 本次像素数”的档；像素数超过所有档时用最后一档。
+    档位名里的数字就是各档的分界值（``≤2.36MP`` / ``>2.36MP``），不做任何猜测。
+    解析不出分辨率返回 None，调用方保留低~高区间，不猜。
+    """
+    megapixels = _res_megapixels(res)
+    if megapixels is None:
+        return None
+    parsed = _tier_rows(tiers)
+    if not parsed:
+        return None
+    parsed.sort()
+    for limit, price in parsed:
+        if megapixels <= limit:
+            return price
+    return parsed[-1][1]
+
+
+# --- 对外结果 ---------------------------------------------------------------
+
+
+def _make_result(
+    amount, low, high, confidence, source, samples=0, currency=None, note="", bucket=""
+) -> Dict[str, Any]:
+    return {
+        "amount": None if amount is None else round(float(amount), 4),
+        "low": None if low is None else round(float(low), 4),
+        "high": None if high is None else round(float(high), 4),
+        "confidence": confidence,
+        "source": source,
+        "samples": int(samples or 0),
+        "note": note,
+        "currency": currency,
+        "bucket": bucket,
+    }
+
+
+def empty_result() -> Dict[str, Any]:
+    return _make_result(None, None, None, CONFIDENCE_UNKNOWN, SOURCE_UNKNOWN)
+
+
+def estimate(
+    entry: Optional[Dict[str, Any]],
+    quantity: Any = None,
+    res: Any = None,
+    bucket: Optional[str] = None,
+) -> Dict[str, Any]:
+    """按 手工价 → 实扣 → 官方价 的顺序给出预估；都没有返回 unknown。
+
+    手工价排在最前是用户定的“权重最高”；但它只覆盖**估算**——徽标在两者都有时
+    会同时把实扣除价写进悬浮说明，实扣永远不被手工价伪装。
+    """
+    manual = manual_result(entry, quantity)
+    observed = observed_result(entry, bucket=bucket)
+    official = official_result(entry, quantity, res)
+    if manual:
+        result = dict(manual)
+        if observed:
+            result["observed"] = {
+                "amount": observed.get("amount"),
+                "low": observed.get("low"),
+                "high": observed.get("high"),
+                "samples": observed.get("samples"),
+                "currency": observed.get("currency"),
+                "bucket": observed.get("bucket") or "",
+                "note": observed.get("note") or "",
+            }
+        return result
+    if observed:
+        return observed
+    if official:
+        return official
+    return empty_result()
+
+
+def convert(result: Optional[Dict[str, Any]], rates: Optional[Dict[str, Any]], target: Any) -> Dict[str, Any]:
+    """把结果金额换算到目标币种；缺汇率时保留原币种并标 rateMissing。"""
+    if not isinstance(result, dict):
+        return empty_result()
+    payload = dict(result)
+    currency = str(payload.get("currency") or "").strip().upper()
+    target_currency = str(target or "").strip().upper()
+    if not currency or not target_currency or currency == target_currency:
+        payload["currency"] = target_currency or currency
+        return payload
+    table = rates if isinstance(rates, dict) else {}
+    source_rate = as_money(table.get(currency))
+    target_rate = as_money(table.get(target_currency))
+    if not source_rate or not target_rate or source_rate <= 0 or target_rate <= 0:
+        payload["rateMissing"] = True
+        return payload
+    ratio = source_rate / target_rate
+    for field in ("amount", "low", "high"):
+        value = as_money(payload.get(field))
+        payload[field] = None if value is None else round(value * ratio, 4)
+    observed = payload.get("observed")
+    if isinstance(observed, dict):
+        converted = dict(observed)
+        for field in ("amount", "low", "high"):
+            value = as_money(converted.get(field))
+            if value is not None:
+                converted[field] = round(value * ratio, 4)
+        payload["observed"] = converted
+    payload["currency"] = target_currency
+    payload["rate"] = round(ratio, 6)
+    return payload
+
+
+def currency_symbol(currency: Any) -> str:
+    return "$" if normalize_currency(currency) == "USD" else "¥"
+
+
+# --- 账本写入 ---------------------------------------------------------------
+
+
+def with_official(entry: Optional[Dict[str, Any]], official: Dict[str, Any]) -> Dict[str, Any]:
+    """写入官方价栏。
+
+    用户定的规则：已有实扣或手工价时不覆盖、不参与取值，只在行里留一份参考。
+    这里无条件把 official 栏换成最新抓取结果——是否弃用由 ``estimate`` 的优先级决定，
+    “不覆盖”体现在它永远不会盖过另外两栏。
+    """
+    row = dict(entry or {})
+    row["official"] = dict(official)
+    return row
+
+
+def with_manual(entry: Optional[Dict[str, Any]], manual: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """写入（或清空）手工价栏；manual 为 None 表示删除这一栏。"""
+    row = dict(entry or {})
+    if manual is None:
+        row.pop("manual", None)
+    else:
+        row["manual"] = dict(manual)
+    return row
+
+
+def clear_observed(entry: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """清空实扣样本（记错模型时的补救入口），保留官方价与手工价。"""
+    row = dict(entry or {})
+    row.pop("observed", None)
+    return row
+
+
+def is_empty(entry: Optional[Dict[str, Any]]) -> bool:
+    """三栏都没有内容，可以从账本里删掉这一行。"""
+    if not isinstance(entry, dict):
+        return True
+    return not any(entry.get(key) for key in ("official", "observed", "manual"))

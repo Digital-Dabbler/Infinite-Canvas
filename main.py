@@ -56,7 +56,8 @@ if _MAIN_DIR not in sys.path:
     sys.path.insert(0, _MAIN_DIR)
 
 import psd_layers  # 画布图片转 PSD：图层拆分参数与结果解析（纯函数模块）
-import runninghub_pricing  # RunningHub 事前估价：三档估价/实扣统计/价格表清洗（纯函数模块）
+import runninghub_cost_book  # RunningHub 费用账本：官方价 / 实扣 / 手工价 三档估价（纯函数模块）
+import runninghub_pricing  # RunningHub 官网标价的模型名匹配与价目表清洗（纯函数模块）
 
 QUIET_ACCESS_PATHS = {
     "/api/queue_status",
@@ -312,6 +313,12 @@ async def startup_event():
     except Exception as exc:
         print(f"初始化 API 配置组失败，将继续使用现有全局配置: {exc}")
     try:
+        # 费用账本迁移与分桶回填都要读用量审计，放在线程里做，避免阻塞启动。
+        await asyncio.to_thread(migrate_runninghub_cost_book)
+        await asyncio.to_thread(bucket_runninghub_observed_book)
+    except Exception as exc:
+        print(f"迁移 RunningHub 费用账本失败，将按现有账本继续: {exc}")
+    try:
         recover_canvas_tasks_after_restart()
         reconcile_bound_canvas_tasks()
     except Exception as exc:
@@ -472,8 +479,11 @@ DEPARTMENTS_FILE = os.path.join(DATA_DIR, "departments.json")
 RUNNINGHUB_WORKFLOW_STORE_FILE = os.path.join(DATA_DIR, "runninghub_workflows.json")
 RUNNINGHUB_PRICE_TABLE_FILE = os.path.join(DATA_DIR, "runninghub_prices.json")
 RUNNINGHUB_PRICE_STATS_FILE = os.path.join(DATA_DIR, "runninghub_price_stats.json")
-# 官方标价由 tools/sync_runninghub_official_prices.py 离线抓取后落到静态目录，
-# 只作为只读"视图"参与估价，绝不写进管理员的 data/runninghub_prices.json。
+# 费用账本：每个实际调用端点一行，行内 official / observed / manual 三栏互不删除。
+RUNNINGHUB_COST_BOOK_FILE = os.path.join(DATA_DIR, "runninghub_costs.json")
+# 旧版实扣统计与管理员价格表只在首次启动时并入账本，之后不再读取。
+# 官方标价由 tools/sync_runninghub_official_prices.py 抓取后落在静态目录，
+# 只在管理员主动刷新时写进账本的 official 栏。
 RUNNINGHUB_OFFICIAL_PRICES_FILE = os.path.join(STATIC_DIR, "runninghub", "official_prices.json")
 RUNNINGHUB_PRICING_LOCK = RLock()
 RUNNINGHUB_OFFICIAL_PRICE_CACHE: Dict[str, Any] = {"mtime": None, "models": {}}
@@ -2887,7 +2897,9 @@ def finish_usage_event(event, status="succeeded", error="", raw_usage=None):
     })
     done["duration_ms"] = max(0, int((done["completed_at"] - float(done.get("created_at") or done["completed_at"])) * 1000))
     append_usage_event(done)
-    # RunningHub 事前估价的实扣回流：成功收口且上游带了本次扣费金额时并入历史统计。
+    # RunningHub 事前估价的实扣回流：成功收口且上游带了本次扣费金额时记进账本。
+    # 标准模型的金额在 thirdPartyConsumeMoney（consumeMoney 为 null），解析顺序由
+    # runninghub_cost_book.money_from_usage 统一保证，收口处不再各自假设字段。
     if status == "succeeded":
         runninghub_record_event_cost(done, raw_usage)
 
@@ -15897,6 +15909,13 @@ def remember_runninghub_task_scope(request, task_id, provider, use_wallet=False,
     if price_kind and price_id:
         metadata["rh_price_kind"] = str(price_kind)
         metadata["rh_price_id"] = str(price_id)
+        # 记下发起时的用量事件：实扣样本要靠它回溯提示词长度落桶。
+        event = getattr(request.state, "usage_event", None)
+        if isinstance(event, dict) and event.get("id"):
+            metadata["rh_usage_event_id"] = str(event["id"])
+            prompt_chars = runninghub_prompt_chars_for_event(event)
+            if prompt_chars is not None:
+                metadata["rh_prompt_chars"] = int(prompt_chars)
     remember_upstream_task_scope(
         request,
         task_id,
@@ -15925,94 +15944,273 @@ def load_runninghub_official_prices(site=None):
 
     文件由 tools/sync_runninghub_official_prices.py 生成，mtime 变化才重新解析，
     避免每次估价都读盘。传入 ``site``（``'cn'`` 或 ``'ai'``）时优先返回对应站点的原生币种表。
+
+    只读视图，不加 ``RUNNINGHUB_PRICING_LOCK``：这把锁不可重入，而本函数会在
+    ``runninghub_estimate_for_profile`` / 刷新官网价等已持锁路径里被调用。
     """
     try:
         mtime = os.path.getmtime(RUNNINGHUB_OFFICIAL_PRICES_FILE)
     except OSError:
         return {}
     bucket = runninghub_pricing.site_key(site) if site else "merged"
-    with RUNNINGHUB_PRICING_LOCK:
-        if RUNNINGHUB_OFFICIAL_PRICE_CACHE.get("mtime") != mtime:
-            raw = _read_json_file(RUNNINGHUB_OFFICIAL_PRICES_FILE, None)
-            by_site = {
-                "merged": runninghub_pricing.normalize_official_prices(raw),
-                "cn": runninghub_pricing.normalize_official_prices(raw, site="cn"),
-                "ai": runninghub_pricing.normalize_official_prices(raw, site="ai"),
-            }
-            RUNNINGHUB_OFFICIAL_PRICE_CACHE["mtime"] = mtime
-            RUNNINGHUB_OFFICIAL_PRICE_CACHE["models"] = by_site["merged"]
-            RUNNINGHUB_OFFICIAL_PRICE_CACHE["by_site"] = by_site
-        by_site = RUNNINGHUB_OFFICIAL_PRICE_CACHE.get("by_site")
-        if isinstance(by_site, dict) and bucket in by_site:
-            return by_site[bucket] or {}
-        return RUNNINGHUB_OFFICIAL_PRICE_CACHE.get("models") or {}
+    if RUNNINGHUB_OFFICIAL_PRICE_CACHE.get("mtime") != mtime:
+        raw = _read_json_file(RUNNINGHUB_OFFICIAL_PRICES_FILE, None)
+        by_site = {
+            "merged": runninghub_pricing.normalize_official_prices(raw),
+            "cn": runninghub_pricing.normalize_official_prices(raw, site="cn"),
+            "ai": runninghub_pricing.normalize_official_prices(raw, site="ai"),
+        }
+        RUNNINGHUB_OFFICIAL_PRICE_CACHE["mtime"] = mtime
+        RUNNINGHUB_OFFICIAL_PRICE_CACHE["models"] = by_site["merged"]
+        RUNNINGHUB_OFFICIAL_PRICE_CACHE["by_site"] = by_site
+    by_site = RUNNINGHUB_OFFICIAL_PRICE_CACHE.get("by_site")
+    if isinstance(by_site, dict) and bucket in by_site:
+        return by_site[bucket] or {}
+    return RUNNINGHUB_OFFICIAL_PRICE_CACHE.get("models") or {}
 
-def load_runninghub_admin_price_table():
-    """管理员维护的价格表原文（GET/PUT 用）；缺失/损坏返回空表，绝不悄悄覆盖。"""
-    with RUNNINGHUB_PRICING_LOCK:
-        raw = _read_json_file(RUNNINGHUB_PRICE_TABLE_FILE, None)
-    if isinstance(raw, dict) and raw.get("schema_version") == runninghub_pricing.PRICING_SCHEMA_VERSION:
-        return raw
-    return runninghub_pricing.empty_price_table()
+def load_runninghub_cost_book():
+    """读取费用账本（官方价 / 实扣 / 手工价三栏并存）。
 
-def load_runninghub_price_table(site="cn"):
-    """估价用的价格表视图：管理员配置 > 本项目国内站实测种子 > 对应站点官方标价。
+    账本是可再生产物：缺失或损坏时返回空账本，不阻断任何请求。旧版的
+    ``runninghub_price_stats.json``（只剩实扣平铺样本）与管理员价格表由
+    ``migrate_runninghub_cost_book()`` 一次性并入，之后不再读取它们。
 
-    只有管理员那一层会被 save_runninghub_price_table 写回磁盘；官方价与种子都
-    是只读叠加，避免把上游标价固化成本地用户数据。国际站（ai）直接优先取国际站原生 USD 标价。
+    读盘本身不加锁：写侧一律先拿 ``RUNNINGHUB_PRICING_LOCK`` 再原子替换文件，
+    读侧靠原子替换拿到完整内容；锁不可重入，读也加锁会让写后估价直接死锁。
     """
-    table = load_runninghub_admin_price_table()
-    table = runninghub_pricing.merge_seed_models(table, site=site)
-    return runninghub_pricing.merge_official_prices(table, load_runninghub_official_prices(site=site))
+    raw = _read_json_file(RUNNINGHUB_COST_BOOK_FILE, None)
+    return runninghub_cost_book.normalize_book(raw)
 
-def save_runninghub_price_table(table):
-    clean, errors = runninghub_pricing.normalize_price_table(table)
-    # 模型档的键统一归一成端点 ID：管理员填显示名或渠道名也能命中估价路线。
-    models = {}
-    for key, entry in (clean.get("models") or {}).items():
-        canonical = runninghub_model_entry_id(key) or key
-        models[canonical] = entry
-    clean["models"] = models
-    if errors:
-        raise HTTPException(status_code=400, detail="价格表校验失败：" + "；".join(errors[:8]))
-    clean["updated_at"] = time.time()
+def save_runninghub_cost_book(book):
+    """原子写入账本并清掉估价缓存（任何一栏变化都必须立刻生效）。"""
+    payload = runninghub_cost_book.normalize_book(book)
+    payload["updated_at"] = time.time()
     with RUNNINGHUB_PRICING_LOCK:
-        _write_json_file(RUNNINGHUB_PRICE_TABLE_FILE, clean)
-    with RUNNINGHUB_PRICING_LOCK:
+        _write_json_file(RUNNINGHUB_COST_BOOK_FILE, payload)
         RUNNINGHUB_ESTIMATE_CACHE.clear()
-    return clean
+    return payload
 
-def load_runninghub_price_stats():
-    """实扣历史统计是可再生产物：缺失/损坏直接重建空结构。"""
+def bucket_runninghub_observed_book():
+    """按事件参数给账本里没分桶的实扣样本补上提示词长度桶，只做一次且幂等。
+
+    早期写入路径只记金额、没记提示词字数（或无事件参数），这些样本落在 ``bucket``
+    为空的位置，读的时候会被当作“任意长度”一起统计。能查到字数的按真实长度归位；
+    查不到的就留在空桶，继续只用于“全部样本”兜底，绝不猜成某一档。
+    """
     with RUNNINGHUB_PRICING_LOCK:
-        raw = _read_json_file(RUNNINGHUB_PRICE_STATS_FILE, None)
-        if isinstance(raw, dict) and isinstance(raw.get("entries"), dict):
-            return raw
-        return {"schema_version": runninghub_pricing.PRICING_SCHEMA_VERSION, "entries": {}}
+        book = load_runninghub_cost_book()
+        if book.get("bucketed_at"):
+            return
+        chars_by_event = {}
+        try:
+            for event in usage_events() or []:
+                if not isinstance(event, dict):
+                    continue
+                event_id = str(event.get("id") or "").strip()
+                if not event_id:
+                    continue
+                params = event.get("params") if isinstance(event.get("params"), dict) else {}
+                chars = params.get("promptChars", params.get("prompt_chars"))
+                try:
+                    chars = int(chars)
+                except (TypeError, ValueError):
+                    continue
+                chars_by_event[event_id] = chars
+        except Exception:
+            chars_by_event = {}
+        changed = False
+        for row in book["entries"].values():
+            observed = row.get("observed") if isinstance(row, dict) else None
+            if not isinstance(observed, dict):
+                continue
+            samples = observed.get("samples")
+            if not isinstance(samples, list):
+                continue
+            next_samples = []
+            for sample in samples:
+                if not isinstance(sample, dict):
+                    continue
+                if str(sample.get("bucket") or "").strip():
+                    next_samples.append(sample)
+                    continue
+                chars = chars_by_event.get(str(sample.get("event_id") or "").strip())
+                if chars is None:
+                    # 查不到字数：留在空桶，只参与“全部样本”兜底，不猜档位。
+                    next_samples.append(sample)
+                    continue
+                next_samples.append({**sample, "bucket": runninghub_cost_book.prompt_bucket(chars), "bucketed": True})
+                changed = True
+            observed["samples"] = next_samples
+        book["bucketed_at"] = time.time()
+        payload = runninghub_cost_book.normalize_book(book)
+        payload["bucketed_at"] = book["bucketed_at"]
+        _write_json_file(RUNNINGHUB_COST_BOOK_FILE, payload)
+        RUNNINGHUB_ESTIMATE_CACHE.clear()
 
-def record_runninghub_observed_cost(profile_id, kind, entry_id, amount, currency=None):
-    """把一次任务实扣金额并入历史统计（路线 1 的数据来源），供后续事前估价。"""
-    if not kind or not entry_id:
+def migrate_runninghub_cost_book():
+    """把旧版实扣统计与管理员价格表并入账本，只做一次且幂等。
+
+    旧版把实扣存在 ``runninghub_price_stats.json``、管理员价存在
+    ``runninghub_prices.json``；新版统一进 ``runninghub_costs.json``。迁移后给旧文件
+    打 ``migrated_to`` 标记并原样保留（不删除用户数据），再次启动直接跳过。
+    """
+    with RUNNINGHUB_PRICING_LOCK:
+        book = load_runninghub_cost_book()
+        entries = book["entries"]
+        changed = False
+        stats_raw = _read_json_file(RUNNINGHUB_PRICE_STATS_FILE, None)
+        stats_done = isinstance(stats_raw, dict) and stats_raw.get("migrated_to") == RUNNINGHUB_COST_BOOK_FILE
+        table_raw = _read_json_file(RUNNINGHUB_PRICE_TABLE_FILE, None)
+        table_done = isinstance(table_raw, dict) and table_raw.get("migrated_to") == RUNNINGHUB_COST_BOOK_FILE
+        now = time.time()
+        if isinstance(stats_raw, dict) and not stats_done:
+            legacy = stats_raw.get("entries")
+            if isinstance(legacy, dict):
+                for key, row in legacy.items():
+                    if not isinstance(row, dict):
+                        continue
+                    parts = str(key).split("::")
+                    if len(parts) != 3:
+                        continue
+                    profile_id, kind, endpoint = parts
+                    currency = runninghub_pricing.normalize_currency(row.get("currency") or "CNY")
+                    # 旧版统计没记提示词长度，迁移时先把样本落进“未分桶”位置，
+# 再由 bucket_runninghub_observed_book() 从用量审计里补出真实长度：
+# 直接猜成 medium 会让长提示词的扣费被当成中档样本使用。
+                    samples = row.get("samples")
+                    rows = samples if isinstance(samples, list) else []
+                    target = entries.get(runninghub_cost_book.cost_key(profile_id, kind, endpoint))
+                    for index, amount in enumerate(rows):
+                        target = runninghub_cost_book.apply_observed(
+                            target, amount, "",
+                            now - (len(rows) - index), currency,
+                        )
+                    if target is None:
+                        continue
+                    observed = dict(target.get("observed") or {})
+                    if row.get("last_at"):
+                        observed["last_at"] = float(row.get("last_at") or now)
+                    if row.get("median") is not None:
+                        observed["legacy_median"] = runninghub_cost_book.as_money(row.get("median"))
+                    target["observed"] = observed
+                    entries[runninghub_cost_book.cost_key(profile_id, kind, endpoint)] = target
+                    changed = True
+            stats_raw["migrated_to"] = RUNNINGHUB_COST_BOOK_FILE
+            _write_json_file(RUNNINGHUB_PRICE_STATS_FILE, stats_raw)
+        if isinstance(table_raw, dict) and not table_done:
+            for section, kind in (("models", "model"), ("apps", "app"), ("workflows", "workflow")):
+                section_data = table_raw.get(section)
+                if not isinstance(section_data, dict):
+                    continue
+                for key, row in section_data.items():
+                    if not isinstance(row, dict):
+                        continue
+                    canonical = runninghub_model_entry_id(key) if kind == "model" else str(key or "").strip()
+                    if not canonical:
+                        continue
+                    unit = runninghub_cost_book.as_money(row.get("unit_cny") or row.get("manual_cny"))
+                    if unit is None or unit <= 0:
+                        continue
+                    billing = str(row.get("billing") or ("fixed" if kind != "model" else "per_unit")).lower()
+                    if billing not in runninghub_pricing.BILLING_MODES:
+                        billing = "per_unit"
+                    manual = {
+                        "unit": unit,
+                        "billing": billing,
+                        "currency": runninghub_pricing.normalize_currency(row.get("currency") or "CNY"),
+                        "default_quantity": runninghub_cost_book.as_money(row.get("default_quantity")) or 1,
+                        "note": "从旧版价格表迁移",
+                        "updated_at": now,
+                    }
+                    for profile_id in runninghub_profile_ids():
+                        book_key = runninghub_cost_book.cost_key(profile_id, kind, canonical)
+                        entries[book_key] = runninghub_cost_book.with_manual(entries.get(book_key), manual)
+                        changed = True
+            table_raw["migrated_to"] = RUNNINGHUB_COST_BOOK_FILE
+            _write_json_file(RUNNINGHUB_PRICE_TABLE_FILE, table_raw)
+        if changed:
+            book["entries"] = entries
+            save_runninghub_cost_book(book)
+    return book
+
+def runninghub_profile_ids():
+    """全部配置组 ID（含已停用组）：账本按组隔离，旧价迁移要覆盖每一组。"""
+    ids = []
+    try:
+        for profile in load_api_profiles().get("profiles") or []:
+            if not isinstance(profile, dict):
+                continue
+            profile_id = str(profile.get("id") or "").strip().lower()
+            if profile_id:
+                ids.append(profile_id)
+    except Exception:
+        ids = []
+    return ids or ["legacy-shared"]
+
+def runninghub_cost_entry(profile_id, kind, entry_id, book=None):
+    """在账本里按候选键找这个端点的行。
+
+    键按 ``runninghub_price_lookup_keys`` 依次尝试（官网 SKU 写法 → 实际端点名 →
+    规范化写法），第一个有内容的行即命中；用于估价与管理员面板展示。
+    """
+    data = book or load_runninghub_cost_book()
+    entries = data.get("entries") or {}
+    for key in runninghub_price_lookup_keys(kind, entry_id) or [entry_id]:
+        row = entries.get(runninghub_cost_book.cost_key(profile_id, kind, key))
+        if isinstance(row, dict) and row:
+            return row
+    if kind == "model":
+        prefix = f"{str(profile_id or '').strip().lower()}::model::"
+        candidates = [
+            key[len(prefix):] for key in entries
+            if key.startswith(prefix) and key.count("::") == 2
+        ]
+        for key in runninghub_pricing.loose_model_keys(
+            runninghub_price_lookup_keys(kind, entry_id), candidates
+        ):
+            row = entries.get(prefix + key)
+            if isinstance(row, dict) and row:
+                return row
+    return None
+
+def record_runninghub_observed_cost(profile_id, kind, entry_id, amount, currency=None, prompt_chars=None, event_id=None):
+    """把一次任务实扣记录进账本的 ``observed`` 栏（估价里最可信的一档）。
+
+    金额由上游响应的 ``thirdPartyConsumeMoney`` 给出，是绝对正确的真值；提示词
+    长度只用来决定落哪个桶（B 方案），让“提示词长短”这种系统性差异不会把估值
+    区间拉成一团。金额 <=0（失败/未扣费）直接忽略，不会污染样本。
+    ``event_id`` 让样本能回溯到用量事件，事后可据此补出提示词长度；它同时是一次
+    扣费的去重键——同一个用量事件只能进样本一次，否则收口处多路调用会把同一笔钱
+    记成两笔，实扣中位数直接翻倍。
+    """
+    endpoint = str(entry_id or "").strip().strip("/")
+    if not kind or not endpoint:
         return
     resolved_currency = currency or runninghub_profile_currency(profile_id)
-    key = runninghub_pricing.stats_key(profile_id, kind, entry_id)
+    bucket = runninghub_cost_book.prompt_bucket(prompt_chars) if prompt_chars is not None else ""
+    key = runninghub_cost_book.cost_key(profile_id, kind, endpoint)
+    event_key = str(event_id or "").strip()
     with RUNNINGHUB_PRICING_LOCK:
-        data = load_runninghub_price_stats()
-        entry = data["entries"].get(key)
-        updated = runninghub_pricing.apply_observed(
-            entry, amount, time.time(), currency=resolved_currency
+        book = load_runninghub_cost_book()
+        entry = book["entries"].get(key)
+        if event_key and runninghub_cost_book.has_event_sample(entry, event_key):
+            return
+        updated = runninghub_cost_book.apply_observed(
+            entry, amount, bucket, time.time(), currency=resolved_currency, event_id=event_key
         )
         if updated is None:
             return
-        data["entries"][key] = updated
-        if len(data["entries"]) > 5000:
+        book["entries"][key] = updated
+        if len(book["entries"]) > 5000:
             oldest = sorted(
-                data["entries"],
-                key=lambda item: float((data["entries"].get(item) or {}).get("last_at") or 0),
+                book["entries"],
+                key=lambda item: float(
+                    ((book["entries"].get(item) or {}).get("observed") or {}).get("last_at") or 0
+                ),
             )
-            for item in oldest[:len(data["entries"]) - 5000]:
-                data["entries"].pop(item, None)
-        _write_json_file(RUNNINGHUB_PRICE_STATS_FILE, data)
+            for item in oldest[:len(book["entries"]) - 5000]:
+                book["entries"].pop(item, None)
+        _write_json_file(RUNNINGHUB_COST_BOOK_FILE, book)
         RUNNINGHUB_ESTIMATE_CACHE.clear()
 
 def runninghub_price_lookup_keys(kind, entry_id):
@@ -16072,60 +16270,65 @@ def runninghub_currency_rates():
             override = None
         if isinstance(override, dict):
             for key, value in override.items():
-                amount = runninghub_pricing._as_money(value)
+                amount = runninghub_cost_book.as_money(value)
                 if amount and amount > 0:
                     rates[str(key).strip().upper()] = amount
     return rates
 
-def runninghub_estimate_for_profile(profile_id, kind, entry_id, quantity=None, res=""):
-    """三档闸门的估价：实测历史 → 单价表/官方价 → GPU 分钟兜底 → unknown。
+def runninghub_estimate_for_profile(profile_id, kind, entry_id, quantity=None, res="", prompt_chars=None):
+    """按 手工价 → 实扣 → 官方价 给出预估；都没有时如实返回“费用待定”。
 
-    ``entry_id`` 先按官网 SKU 命名展开、再退到规范化模型名兜底；``res`` 是画布上
-    的分辨率/尺寸标签，用来在分档价（1.5K/2K/3K）里挑到对应档位。
-    优先读取与配置组同站点的官方原生价格表（.ai 直接取 USD，.cn 直接取 CNY），
-    跨币种兜底时再换算成该配置组的实际结算币种。
+    ``entry_id`` 是画布上的模型/应用/工作流标识，内部会展开成官网 SKU 写法与端点名
+    逐个查账本；``res`` 是画布尺寸/分辨率标签，用于在官网分档价里挑档；``prompt_chars``
+    是本次提示词字数，用来选实扣样本的长度桶（B 方案）。
     """
     currency = runninghub_profile_currency(profile_id)
     site = "ai" if str(currency).upper() == "USD" else "cn"
-    cache_key = f"{profile_id}|{kind}|{entry_id}|{quantity}|{res or ''}|{currency}"
+    bucket = runninghub_cost_book.prompt_bucket(prompt_chars)
+    cache_key = f"{profile_id}|{kind}|{entry_id}|{quantity}|{res or ''}|{bucket}|{currency}"
     now = time.monotonic()
     with RUNNINGHUB_PRICING_LOCK:
         cached = RUNNINGHUB_ESTIMATE_CACHE.get(cache_key)
         if cached and now - float(cached.get("at") or 0) < RUNNINGHUB_ESTIMATE_CACHE_TTL:
             return cached.get("result")
-        stats = load_runninghub_price_stats()
-        table = load_runninghub_price_table(site=site)
-        keys = runninghub_price_lookup_keys(kind, entry_id) or [entry_id]
-        if kind == "model":
-            # 画布/注册表与官网 SKU 的写法差异（Dola-Seedream-5.5 对 dola-Seedream-5.5），
-            # 只收敛大小写与分隔符，仍然命中该型号自己的真实标价，不跨型号借价。
-            variants = runninghub_pricing.model_name_variants(entry_id)
-            keys = keys + runninghub_pricing.loose_model_keys(table, keys + variants)
-        result = None
-        for key in keys:
-            lookup = runninghub_pricing.stats_key(profile_id, kind, key)
-            candidate = runninghub_pricing.estimate_price(
-                table,
-                stats["entries"].get(lookup),
-                kind,
-                key,
-                quantity,
-                default_currency=currency,
-            )
-            candidate = runninghub_pricing.fit_resolution(candidate, res)
-            if result is None:
-                result = candidate
-            if candidate.get("source") != runninghub_pricing.SOURCE_UNKNOWN:
-                result = candidate
-                break
-        result = result or runninghub_pricing.empty_estimate()
-        result = dict(result)
-        result.pop("_tiers", None)
-        result = runninghub_pricing.convert_estimate(
-            result, runninghub_currency_rates(), currency
-        )
+    # 读盘不能在锁里：record_runninghub_observed_cost 拿着同一把锁写盘，
+    # 而普通 Lock 不可重入，实扣落盘后紧接着估价就会自己把自己锁死。
+    book = load_runninghub_cost_book()
+    entry = runninghub_cost_entry(profile_id, kind, entry_id, book=book)
+    if entry is None and kind == "model":
+        # 账本里还没有这个模型：官网上有价就直接拿那一档兜底，让首次使用也有预估。
+        entry = {"official": runninghub_official_entry_for(entry_id, site=site)}
+        if not entry["official"]:
+            entry = None
+    result = runninghub_cost_book.estimate(
+        entry, quantity=quantity, res=res, bucket=bucket
+    )
+    result = runninghub_cost_book.convert(
+        result, runninghub_currency_rates(), currency
+    )
+    with RUNNINGHUB_PRICING_LOCK:
         RUNNINGHUB_ESTIMATE_CACHE[cache_key] = {"at": now, "result": result}
-        return result
+    return result
+
+def runninghub_official_entry_for(entry_id, site="cn"):
+    """在离线抓取的官网价目表里找这个模型的标价条目（找不到返回空）。
+
+    只作为“账本里还没有这个模型”时的展示兜底，不会写盘：官网价必须由管理员
+    主动刷新才落进账本，这是用户定的规则。
+    """
+    official = load_runninghub_official_prices(site=site)
+    if not official:
+        return {}
+    keys = runninghub_price_lookup_keys("model", entry_id) or [str(entry_id or "").strip()]
+    for key in keys:
+        entry = official.get(key)
+        if isinstance(entry, dict) and entry:
+            return entry
+    for key in runninghub_pricing.loose_model_keys(keys, list(official)):
+        entry = official.get(key)
+        if isinstance(entry, dict) and entry:
+            return entry
+    return {}
 
 def usage_from_response(raw):
     """从上游响应里定位 usage 对象：优先顶层 usage，回退 data.usage。
@@ -16147,21 +16350,29 @@ def usage_from_response(raw):
     return None
 
 def runninghub_response_usage(raw_response):
-    """从提交/查询响应里定位 usage 对象（v2 在 data.usage，部分响应在顶层）。
+    """从提交/查询响应里定位 usage 对象（v2 在 data.usage，部分响应在顶层）。"""
+    return runninghub_cost_book.usage_from_response(raw_response)
 
-    入参既可能是完整响应，也可能已经就是 usage 对象本身；两种都吃，取不到返回
-    None。收口链路里的 raw_usage 来源不统一，这里做归一。
+def runninghub_money_from_usage(raw_usage):
+    """上游 usage → 本次真实扣费金额（标准模型读 thirdPartyConsumeMoney）。"""
+    return runninghub_cost_book.money_from_usage(raw_usage)
+
+def runninghub_prompt_chars_for_event(event):
+    """从用量事件的参数快照里取本次提示词字数，用于选实扣样本的长度桶。
+
+    begin_usage_event 会把脱敏后的 params 写进事件；画布生成在这里放了
+    ``promptChars``。取不到时返回 None，样本会落进“未分桶”，只作全局兜底。
     """
-    if not isinstance(raw_response, dict):
-        return None
-    if "consumeMoney" in raw_response or "thirdPartyConsumeMoney" in raw_response:
-        return raw_response
-    usage = raw_response.get("usage")
-    if isinstance(usage, dict):
-        return usage
-    data = raw_response.get("data")
-    if isinstance(data, dict) and isinstance(data.get("usage"), dict):
-        return data["usage"]
+    for holder in (event, (event or {}).get("params")):
+        if not isinstance(holder, dict):
+            continue
+        value = holder.get("promptChars") or holder.get("prompt_chars")
+        try:
+            count = int(float(value))
+        except (TypeError, ValueError):
+            continue
+        if count >= 0:
+            return count
     return None
 
 def runninghub_model_entry_id(model):
@@ -16225,8 +16436,8 @@ def load_runninghub_registry_snapshot():
     RUNNINGHUB_REGISTRY_SNAPSHOT_CACHE.update({"mtime": mtime, "items": items})
     return items
 
-def runninghub_recall_observed_cost(scope, raw_response):
-    """任务成功收口时从上游 usage 提取实扣金额并回流统计；任何异常不影响主流程。"""
+def runninghub_recall_observed_cost(scope, raw_response, prompt_chars=None):
+    """任务成功收口时从上游 usage 取实扣金额记入账本；任何异常不影响主流程。"""
     try:
         if not isinstance(scope, dict) or not scope:
             return
@@ -16235,21 +16446,26 @@ def runninghub_recall_observed_cost(scope, raw_response):
         entry_id = str(metadata.get("rh_price_id") or "")
         if not kind or not entry_id:
             return
-        amount = runninghub_pricing.extract_consume_money(
-            runninghub_response_usage(raw_response)
-        )
+        amount = runninghub_cost_book.money_from_usage(runninghub_response_usage(raw_response))
         if amount is not None:
+            stored_chars = metadata.get("rh_prompt_chars")
+            try:
+                stored_chars = int(stored_chars)
+            except (TypeError, ValueError):
+                stored_chars = None
             record_runninghub_observed_cost(
-                str(scope.get("api_profile_id") or ""), kind, entry_id, amount
+                str(scope.get("api_profile_id") or ""), kind, entry_id, amount,
+                prompt_chars=prompt_chars if prompt_chars is not None else stored_chars,
+                event_id=metadata.get("rh_usage_event_id") or "",
             )
     except Exception:
         return
 
 def runninghub_record_event_cost(event, raw_usage):
-    """从用量事件收口处回流实扣金额（标准模型路线）。
+    """从用量事件收口处记下实扣金额（标准模型路线）。
 
-    只对 provider=runninghub、事件带模型端点、且本次确有一次性扣费的收口记录；
-    app/workflow 走 /api/runninghub/query 的 scope 路线，不在这里重复计费。
+    只处理 provider=runninghub、带模型端点、且本次确实扣过费的事件；app/workflow
+    走 /api/runninghub/query 的 scope 路线，不在这里重复记。
     """
     try:
         if not isinstance(event, dict) or not event:
@@ -16260,12 +16476,41 @@ def runninghub_record_event_cost(event, raw_usage):
         model = str(event.get("model") or "").strip()
         if not model or model.startswith(("app:", "workflow:")):
             return
-        amount = runninghub_pricing.extract_consume_money(raw_usage)
-        if amount is None:
+        runninghub_record_endpoint_cost(
+            event, "model", model,
+            runninghub_cost_book.money_from_usage(runninghub_response_usage(raw_usage)),
+        )
+    except Exception:
+        return
+
+def runninghub_record_endpoint_cost(event, kind, entry_id, amount, prompt_chars=None):
+    """把一次实扣按“实际调用端点”记进账本；拿不到金额或非 RunningHub 事件直接跳过。
+
+    这是所有收口路径共用的唯一记账口：标准模型、图层拆分、应用/工作流都从
+    这里进来，金额与端点归属只在一处判定，避免各分支各写一套把实扣记错模型。
+    """
+    try:
+        if not isinstance(event, dict) or not event:
+            return
+        provider = str(event.get("provider") or event.get("provider_id") or "").strip().lower()
+        if provider != "runninghub":
+            return
+        money = runninghub_cost_book.as_money(amount)
+        if money is None or money <= 0:
+            return
+        endpoint = str(entry_id or "").strip()
+        if kind == "model":
+            endpoint = runninghub_model_entry_id(endpoint) or endpoint
+        if not endpoint:
             return
         record_runninghub_observed_cost(
-            str(event.get("api_profile_id") or ""), "model",
-            runninghub_model_entry_id(model), amount,
+            str(event.get("api_profile_id") or ""), kind, endpoint.strip("/"), money,
+            currency=runninghub_profile_currency(str(event.get("api_profile_id") or "")),
+            prompt_chars=(
+                prompt_chars if prompt_chars is not None
+                else runninghub_prompt_chars_for_event(event)
+            ),
+            event_id=str(event.get("id") or ""),
         )
     except Exception:
         return
@@ -20314,11 +20559,12 @@ def delete_runninghub_workflow(workflow_id: str, request: Request):
 
 @app.get("/api/runninghub/estimate")
 async def runninghub_estimate(
-    request: Request, kind: str = "", id: str = "", quantity: str = "", res: str = ""
+    request: Request, kind: str = "", id: str = "", quantity: str = "", res: str = "", promptChars: str = ""
 ):
     # 事前估价：只读、按当前用户配置组隔离，不产生费用、不泄露他组数据。
     # 管理员可用 api_profile_id 查询参数选择目标组（治理查看），普通用户忽略该参数。
-    # res 是画布上的尺寸/分辨率标签（如 2K、1024x1024），用于在分档价里挑档位。
+    # res 是画布上的尺寸/分辨率标签（如 2K、1024x1024），用于在分档价里挑档位；
+    # promptChars 是本次提示词字数，用来选实扣样本的长度桶。
     profile = request_api_profile(request, allow_admin_selection=True)
     profile_id = str(profile.get("id") or "").strip().lower()
     user = require_authenticated(request)
@@ -20327,9 +20573,9 @@ async def runninghub_estimate(
     headers = {"Cache-Control": "no-store"}
     kind = str(kind or "").strip().lower()
     entry_id = str(id or "").strip()
-    if kind not in runninghub_pricing.KINDS or not entry_id:
+    if kind not in runninghub_cost_book.KINDS or not entry_id:
         return JSONResponse(
-            {"success": True, "estimate": runninghub_pricing.empty_estimate()},
+            {"success": True, "estimate": runninghub_cost_book.empty_result()},
             headers=headers,
         )
     if kind == "model":
@@ -20341,7 +20587,15 @@ async def runninghub_estimate(
             qty = float(quantity)
         except (TypeError, ValueError):
             qty = None
-    estimate = runninghub_estimate_for_profile(profile_id, kind, entry_id, qty, res=res)
+    prompt_chars = None
+    if promptChars:
+        try:
+            prompt_chars = max(0, int(float(promptChars)))
+        except (TypeError, ValueError):
+            prompt_chars = None
+    estimate = runninghub_estimate_for_profile(
+        profile_id, kind, entry_id, qty, res=res, prompt_chars=prompt_chars
+    )
     return JSONResponse({
         "success": True,
         "currency": runninghub_profile_currency(profile_id),
@@ -20353,8 +20607,9 @@ async def runninghub_estimate(
 
 @app.get("/api/runninghub/prices")
 async def runninghub_prices_get(request: Request):
+    """管理员价格面板数据：账本里的手工价 + 各端点的实扣样本 + 官网标价概览。"""
     require_admin(request)
-    currency = runninghub_pricing.DEFAULT_CURRENCY
+    currency = runninghub_cost_book.DEFAULT_CURRENCY
     site = "cn"
     try:
         profile = request_api_profile(request, allow_admin_selection=True)
@@ -20362,13 +20617,44 @@ async def runninghub_prices_get(request: Request):
         currency = runninghub_profile_currency(profile_id)
         site = "ai" if currency == "USD" else "cn"
     except HTTPException:
-        pass
+        profile_id = ""
+    book = load_runninghub_cost_book()
+    prefix = f"{profile_id or 'legacy-shared'}::"
+    table = {"models": {}, "apps": {}, "workflows": {}}
+    observed = []
+    for key, entry in (book.get("entries") or {}).items():
+        if not key.startswith(prefix) or not isinstance(entry, dict):
+            continue
+        parts = key.split("::")
+        if len(parts) != 3:
+            continue
+        kind, endpoint = parts[1], parts[2]
+        manual = entry.get("manual")
+        if isinstance(manual, dict):
+            section = {"model": "models", "app": "apps", "workflow": "workflows"}.get(kind)
+            if section:
+                table[section][endpoint] = {
+                    "billing": manual.get("billing") or "per_unit",
+                    "unit_cny": manual.get("unit"),
+                    "currency": manual.get("currency") or currency,
+                    "default_quantity": manual.get("default_quantity") or 1,
+                }
+        summary = runninghub_cost_book.observed_summary((entry.get("observed") or {}).get("samples"))
+        if summary:
+            observed.append({
+                "kind": kind,
+                "endpoint": endpoint,
+                "currency": (entry.get("observed") or {}).get("currency") or currency,
+                **summary,
+            })
     official = load_runninghub_official_prices(site=site)
     return {
         "success": True,
         "currency": currency,
-        # 只回管理员自己维护的那一层，PUT 原样回写才不会把官方价固化成本地数据。
-        "table": load_runninghub_admin_price_table(),
+        "profile_id": profile_id,
+        # 只回管理员自己维护的那一栏，PUT 原样回写不会把实扣或官方价固化成本地数据。
+        "table": table,
+        "observed": observed,
         "official": {
             "count": len(official),
             "site": site,
@@ -20376,9 +20662,9 @@ async def runninghub_prices_get(request: Request):
             "samples": [
                 {
                     "id": key,
-                    "unit_cny": entry.get("unit_cny"),
-                    "currency": entry.get("currency"),
-                    "note": entry.get("note"),
+                    "unit": entry.get("unit"),
+                    "currency": entry.get("currency") or currency,
+                    "price_text": entry.get("price_text"),
                 }
                 for key, entry in list(official.items())[:8]
             ],
@@ -20387,9 +20673,134 @@ async def runninghub_prices_get(request: Request):
 
 @app.put("/api/runninghub/prices")
 async def runninghub_prices_put(payload: RunningHubPriceTableRequest, request: Request):
+    """管理员保存手工价：只改账本的 manual 栏，实扣与官方价原样保留。"""
     require_admin(request)
-    clean = save_runninghub_price_table(payload.table)
-    return {"success": True, "table": clean, "official": {"count": len(load_runninghub_official_prices())}}
+    currency = runninghub_cost_book.DEFAULT_CURRENCY
+    try:
+        profile = request_api_profile(request, allow_admin_selection=True)
+        profile_id = str(profile.get("id") or "").strip().lower()
+        currency = runninghub_profile_currency(profile_id)
+    except HTTPException:
+        profile_id = "legacy-shared"
+    table = payload.table if isinstance(payload.table, dict) else {}
+    errors = []
+    wanted = {}
+    for section, kind in (("models", "model"), ("apps", "app"), ("workflows", "workflow")):
+        entries = table.get(section)
+        if not isinstance(entries, dict):
+            continue
+        for raw_key, row in entries.items():
+            key = str(raw_key or "").strip().strip("/")
+            if not key or not isinstance(row, dict):
+                continue
+            unit = runninghub_cost_book.as_money(row.get("unit_cny") or row.get("manual_cny") or row.get("unit"))
+            if unit is None or unit <= 0:
+                errors.append(f"{key}：单价必须大于 0")
+                continue
+            billing = str(row.get("billing") or ("fixed" if kind != "model" else "per_unit")).lower()
+            if billing not in runninghub_pricing.BILLING_MODES:
+                errors.append(f"{key}：计费方式不合法")
+                continue
+            canonical = runninghub_model_entry_id(key) if kind == "model" else key
+            wanted[(kind, canonical)] = {
+                "unit": unit,
+                "billing": billing,
+                "currency": runninghub_pricing.normalize_currency(row.get("currency") or currency),
+                "default_quantity": runninghub_cost_book.as_money(row.get("default_quantity")) or 1,
+                "note": str(row.get("note") or "")[:120],
+                "updated_at": time.time(),
+            }
+    if errors:
+        raise HTTPException(status_code=400, detail="价格表校验失败：" + "；".join(errors[:8]))
+    with RUNNINGHUB_PRICING_LOCK:
+        book = load_runninghub_cost_book()
+        entries = book.get("entries") or {}
+        prefix = f"{profile_id}::"
+        for key, entry in list(entries.items()):
+            if not key.startswith(prefix):
+                continue
+            parts = key.split("::")
+            if len(parts) != 3:
+                continue
+            if (parts[1], parts[2]) not in wanted:
+                entries[key] = runninghub_cost_book.with_manual(entry, None)
+                if runninghub_cost_book.is_empty(entries[key]):
+                    entries.pop(key, None)
+        for (kind, endpoint), manual in wanted.items():
+            book_key = runninghub_cost_book.cost_key(profile_id, kind, endpoint)
+            entries[book_key] = runninghub_cost_book.with_manual(entries.get(book_key), manual)
+        book["entries"] = entries
+        saved = save_runninghub_cost_book(book)
+    return {"success": True, "table": table, "entry_count": len(saved.get("entries") or {})}
+
+@app.delete("/api/runninghub/prices/observed")
+async def runninghub_prices_clear_observed(request: Request, kind: str = "model", id: str = ""):
+    """清掉某个端点的实扣样本（实扣记错模型时的补救入口），官方价与手工价保留。"""
+    require_admin(request)
+    kind = str(kind or "").strip().lower()
+    endpoint = str(id or "").strip().strip("/")
+    if kind not in runninghub_cost_book.KINDS or not endpoint:
+        raise HTTPException(status_code=400, detail="kind 与 id 必填")
+    try:
+        profile = request_api_profile(request, allow_admin_selection=True)
+        profile_id = str(profile.get("id") or "").strip().lower()
+    except HTTPException:
+        profile_id = "legacy-shared"
+    removed = 0
+    with RUNNINGHUB_PRICING_LOCK:
+        book = load_runninghub_cost_book()
+        entries = book.get("entries") or {}
+        for key in runninghub_price_lookup_keys(kind, endpoint):
+            book_key = runninghub_cost_book.cost_key(profile_id, kind, key)
+            entry = entries.get(book_key)
+            if not isinstance(entry, dict) or not entry.get("observed"):
+                continue
+            cleared = runninghub_cost_book.clear_observed(entry)
+            removed += 1
+            if runninghub_cost_book.is_empty(cleared):
+                entries.pop(book_key, None)
+            else:
+                entries[book_key] = cleared
+        book["entries"] = entries
+        save_runninghub_cost_book(book)
+    return {"success": True, "cleared": removed}
+
+@app.post("/api/runninghub/prices/refresh")
+async def runninghub_prices_refresh(request: Request, site: str = ""):
+    """管理员主动刷新官网标价：把抓取结果写进账本的 official 栏。
+
+    这是官网价唯一的写入口（用户定的规则）。任何一步失败都不改账本里已有的字段。
+    已有实扣或手工价的端点也不受影响——它们本来就优先于官方价。
+    """
+    require_admin(request)
+    target_site = runninghub_pricing.site_key(site) if site else ""
+    if not target_site:
+        try:
+            profile = request_api_profile(request, allow_admin_selection=True)
+            target_site = runninghub_profile_site(str(profile.get("id") or "").strip().lower())
+        except HTTPException:
+            target_site = "cn"
+    official = load_runninghub_official_prices(site=target_site)
+    if not official:
+        raise HTTPException(status_code=503, detail="尚未抓取到官网标价，请先运行 tools/sync_runninghub_official_prices.py")
+    profiles = runninghub_profile_ids()
+    now = time.time()
+    written = 0
+    with RUNNINGHUB_PRICING_LOCK:
+        book = load_runninghub_cost_book()
+        entries = book.get("entries") or {}
+        for endpoint, entry in official.items():
+            if not isinstance(entry, dict) or not entry:
+                continue
+            payload = dict(entry)
+            payload.setdefault("scraped_at", now)
+            for profile_id in profiles:
+                book_key = runninghub_cost_book.cost_key(profile_id, "model", endpoint)
+                entries[book_key] = runninghub_cost_book.with_official(entries.get(book_key), payload)
+                written += 1
+        book["entries"] = entries
+        save_runninghub_cost_book(book)
+    return {"success": True, "site": target_site, "written": written, "models": len(official)}
 
 @app.get("/api/runninghub/query")
 async def runninghub_query(request: Request, taskId: str = "", useWallet: bool = False):
@@ -22242,9 +22653,18 @@ async def run_canvas_psd_task(task_id: str, payload: CanvasPsdRequest, event=Non
         }
         if event:
             result["usage_event_id"] = event["id"]
+            # 事件本身不带上游响应，收尾阶段直接拿轮询到的 result_raw 记账。金额只有
+            # 这一处来源：同步/轮询分支已经用 raw_usage 收过口，绝不能两路都记。
             psd_usage = {"layerCount": len(stored_layers)}
-            psd_usage.update(usage_from_response(result_raw) or {})
+            psd_raw_usage = usage_from_response(result_raw)
+            if psd_raw_usage:
+                psd_usage.update(psd_raw_usage)
             finish_usage_event(event, "succeeded", raw_usage=psd_usage)
+            runninghub_record_endpoint_cost(
+                event, "model", psd_layers.LAYER_DECOMPOSE_MODEL,
+                runninghub_cost_book.money_from_usage(psd_raw_usage),
+                prompt_chars=len(str(payload.prompt or "")),
+            )
         canvas_task_update(task_id, {"status": "succeeded", "result": result, "error": "", "stage": "done"})
         canvas = finalize_bound_canvas_task(task_id, result)
         if canvas:
@@ -22337,6 +22757,7 @@ async def create_canvas_psd_task(payload: CanvasPsdRequest, request: Request):
         "model": psd_layers.LAYER_DECOMPOSE_MODEL,
         "user_id": event["user_id"],
         "usage_event_id": event["id"],
+        "prompt_chars": len(str(payload.prompt or "")),
         "canvas_binding": canvas_binding,
     })
     task = canvas_task_get(task_id)
@@ -24245,7 +24666,13 @@ async def canvas_video(payload: CanvasVideoRequest, request: Request):
     if isinstance(result, dict):
         result["usage_event_id"] = event["id"]
         raw = result.get("raw") if isinstance(result.get("raw"), dict) else {}
-        finish_usage_event(event, "succeeded", raw_usage=usage_from_response(raw))
+        video_usage = usage_from_response(raw)
+        finish_usage_event(event, "succeeded", raw_usage=video_usage)
+        # 视频同样按“本次真实扣费”入账；prompt 字数由前端带到参数快照里。
+        runninghub_record_endpoint_cost(
+            event, "model", payload.model,
+            runninghub_cost_book.money_from_usage(video_usage),
+        )
         request.state.usage_event = None
     return result
 

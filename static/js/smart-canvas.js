@@ -8120,23 +8120,36 @@ function runningHubPriceModelId(source){
     if(current && (!configured || !configured.length || configured.includes(current))) return current;
     return String(configured?.[0] || '').trim();
 }
+function runningHubRunPricePromptChars(node=null){
+    // 实扣样本按提示词长度分档（短/中/长），所以估价要带本次提示词的字数，
+    // 否则长提示词会取到短提示词的样本、被报低。
+    // 提交时的字数口径见 buildPromptRequest()；这里用同一份 DOM 文本推导，
+    // 拿不到 Composer 文本（例如节点自己带提示词）时退回节点已保存的 prompt。
+    const parts = collectPromptParts();
+    const text = originalPromptTextFromParts(parts);
+    if(text) return text.length;
+    const source = node ? smartSettingsForNode(node) : settings;
+    const own = String(source?.prompt || node?.prompt || '').trim();
+    return own ? own.length : 0;
+}
 function runningHubRunPriceSpec(node=null){
     const source = node ? smartSettingsForNode(node) : settings;
     if(!source) return null;
     const res = runningHubPriceResolution(source);
+    const promptChars = runningHubRunPricePromptChars(node);
     if(source.engine === 'runninghub'){
         const ref = selectedRunningHubRef(source);
         if(!ref) return null;
-        return {kind:ref.kind, id:ref.id, quantity:'', multiplier:1, res};
+        return {kind:ref.kind, id:ref.id, quantity:'', multiplier:1, res, promptChars};
     }
     if(isApiLikeEngine(source.engine)){
         if(source.apiKind === 'video' && isRunningHubVideoProvider(source.videoProvider)){
             const duration = Math.max(1, Math.min(60, Number(source.videoDuration) || 5));
-            return {kind:'model', id:runningHubPriceModelId(source), quantity:duration, multiplier:1, res};
+            return {kind:'model', id:runningHubPriceModelId(source), quantity:duration, multiplier:1, res, promptChars};
         }
         if(source.apiKind !== 'video' && isRunningHubVideoProvider(source.provider_id)){
             const count = Math.max(1, Math.min(8, Number(source.count || 1)));
-            return {kind:'model', id:runningHubPriceModelId(source), quantity:'', multiplier:count, res};
+            return {kind:'model', id:runningHubPriceModelId(source), quantity:'', multiplier:count, res, promptChars};
         }
     }
     return null;

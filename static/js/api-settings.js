@@ -4137,13 +4137,81 @@ function renderRhPriceTable(table, currency='CNY'){
         models: table.models || {},
         apps: table.apps || {},
         workflows: table.workflows || {},
-        fallback: table.fallback || {},
         currency: String(currency || rhPriceTableState.currency || 'CNY').toUpperCase() === 'USD' ? 'USD' : 'CNY',
     };
     renderRhPriceModels(rhPriceTableState.models);
     renderRhPriceEntries(rhPriceTableState.apps, rhPriceTableState.workflows);
-    const fallbackEl = document.getElementById('rhPriceFallback');
-    if(fallbackEl) fallbackEl.value = rhPriceTableState.fallback.gpu_minute_cny == null ? '' : rhPriceTableState.fallback.gpu_minute_cny;
+}
+
+function rhPriceMoney(value, currency){
+    const number = Number(value);
+    if(!Number.isFinite(number) || number <= 0) return '';
+    const sign = String(currency || '').toUpperCase() === 'USD' ? '$' : '¥';
+    if(number >= 10) return `${sign}${number.toFixed(1)}`;
+    if(number >= 1) return `${sign}${number.toFixed(2)}`;
+    return `${sign}${number.toFixed(4).replace(/0+$/, '')}`;
+}
+
+// 真实扣费整栏只读：它是账本里最可信的一档，管理员能做的只有“记错了就清空”。
+function renderRhPriceObserved(rows, currency){
+    const wrap = document.getElementById('rhPriceObserved');
+    if(!wrap) return;
+    const list = Array.isArray(rows) ? rows : [];
+    if(!list.length){
+        wrap.innerHTML = '<div class="rh-price-empty">还没有任何真实扣费记录。运行一次生成任务后会自动出现在这里。</div>';
+        return;
+    }
+    wrap.innerHTML = '';
+    list.forEach(item => {
+        const row = document.createElement('div');
+        row.className = 'rh-price-row rh-price-row-observed';
+        const low = rhPriceMoney(item.low, item.currency || currency);
+        const high = rhPriceMoney(item.high, item.currency || currency);
+        const median = rhPriceMoney(item.median, item.currency || currency);
+        const range = low && high && low !== high ? `${low} ~ ${high}` : (median || low || '—');
+        const kindLabel = item.kind === 'workflow' ? '工作流' : (item.kind === 'app' ? '应用' : '模型');
+        row.innerHTML = `
+            <span class="rh-price-observed-key">${escapeHtml(`${kindLabel} · ${item.endpoint || ''}`)}</span>
+            <span class="rh-price-observed-range">${escapeHtml(range)}</span>
+            <span class="rh-price-observed-count">${Number(item.count || 0)} 次</span>
+            <button class="action-btn danger-btn rh-price-del" type="button"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i><span>清空</span></button>`;
+        row.querySelector('button').addEventListener('click', () => clearRhObservedCost(item.kind, item.endpoint));
+        wrap.appendChild(row);
+    });
+    if(window.lucide) lucide.createIcons();
+}
+
+async function clearRhObservedCost(kind, endpoint){
+    if(!endpoint) return;
+    if(!window.confirm(`清空「${endpoint}」的全部真实扣费记录？之后会回退到手工价或官网价。`)) return;
+    try {
+        const res = await fetch(adminApiProfileUrl(`/api/runninghub/prices/observed?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(endpoint)}`), { method: 'DELETE' });
+        const data = await res.json();
+        if(!res.ok || data.success === false){
+            setStatus(data.detail || '清空实测记录失败', 'error');
+            return;
+        }
+        setStatus(`已清空 ${data.cleared || 0} 条实测记录`, 'success');
+        loadRhPriceTable();
+    } catch (e) {
+        setStatus(`清空实测记录失败：${e.message || e}`, 'error');
+    }
+}
+
+// 官网价只在管理员主动点这里时刷新并落盘；失败一个字段都不改。
+async function refreshRhOfficialPrices(){
+    try {
+        const res = await fetch(adminApiProfileUrl('/api/runninghub/prices/refresh'), { method: 'POST' });
+        const data = await res.json();
+        if(!res.ok || data.success === false){
+            setStatus(data.detail || '刷新官网价失败', 'error');
+            return;
+        }
+        setStatus(`已更新 ${data.written || 0} 个模型的官网价`, 'success');
+        loadRhPriceTable();
+    } catch (e) {
+        setStatus(`刷新官网价失败：${e.message || e}`, 'error');
+    }
 }
 
 async function loadRhPriceTable(){
@@ -4156,14 +4224,15 @@ async function loadRhPriceTable(){
         }
         const activeCurrency = String(data.currency || (data.official && data.official.currency) || 'CNY').toUpperCase();
         renderRhPriceTable(data.table || {}, activeCurrency);
+        renderRhPriceObserved(data.observed || [], activeCurrency);
         const official = data.official || {};
         const officialEl = document.getElementById('rhPriceOfficial');
         if(officialEl){
             const count = Number(official.count || 0);
             const siteLabel = activeCurrency === 'USD' ? '国际站 USD' : '国内站 CNY';
             officialEl.textContent = count
-                ? `已内置 ${count} 条 RunningHub 官方标价（${siteLabel}，只读）。在上面填同一端点时以你填的价格为准。`
-                : '尚未导入官方标价，可运行 tools/sync_runninghub_official_prices.py 生成。';
+                ? `已把握 ${count} 条 RunningHub 官网标价（${siteLabel}）。它是最低优先级：任何真实扣费或手工价都会盖过它，只有点“刷新官网价”才会更新。`
+                : '尚未抓取到官网标价，可运行 tools/sync_runninghub_official_prices.py 生成后再点“刷新官网价”。';
         }
     } catch (e) {
         setStatus(`读取价格表失败：${e.message || e}`, 'error');
@@ -4191,10 +4260,9 @@ function collectRhPriceTable(){
         if(!key || manual === '') return;
         (kind === 'apps' ? apps : workflows)[key] = { manual_cny: Number(manual) };
     });
-    const fallback = {};
-    const fallbackValue = rhPriceNumber(document.getElementById('rhPriceFallback')?.value);
-    if(fallbackValue !== '') fallback.gpu_minute_cny = Number(fallbackValue);
-    return { models, apps, workflows, fallback };
+    // GPU 时长兜底已移除：RunningHub 按端点/按次计价，用 GPU 分钟折算只是看起来合理
+    // 的假数字，会把“费用待定”伪装成有价。没有真实依据时如实显示待定。
+    return { models, apps, workflows };
 }
 
 async function saveRhPriceTable(){
