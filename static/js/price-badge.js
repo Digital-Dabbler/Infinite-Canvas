@@ -4,10 +4,11 @@
  * 只在走 RunningHub 平台时出现，其它平台/离线/无配置组一律静默不显示，绝不禁用按钮。
  *
  * 价格只有三档，与后端 runninghub_cost_book 完全一致，读取顺序就是下面这个顺序：
- *   manual   —— 管理员手填价（权重最高，但只覆盖估算）
- *   observed —— 每次任务返回的真实扣费（绝对正确）。按提示词长度分桶取样：
- *               样本 >= 3 显示中位数与四分位区间，更少时显示实测最低~最高值
- *   official —— 官网标价（只在管理员主动刷新时写入，最低优先级）
+ *   observed —— 每次任务返回的真实扣费（绝对正确）。按分辨率档分桶取样；
+ *               样本够多且稳定就收敛成单值，样本少或波动大就给实测区间
+ *   manual   —— 管理员手填价（只作参考，不覆盖实测）
+ *   official —— 官网标价（只在管理员主动刷新时写入，最低优先级；实测长期与它
+ *               不符时会被判定过期，永远以实测为准）
  *   unknown  —— 三者都没有，如实显示"费用待定"，不再用 GPU 时长编一个假数
  *
  * 用法：RHPriceBadge.attach(anchorEl, () => ({kind, id, quantity, res, promptChars}))
@@ -136,26 +137,25 @@
         return `${backendKey(spec)}|${mult}`;
     }
 
-    // 实扣来源的悬浮说明：把"命中多少样本、是不是长度桶、有没有拿别的桶估算"如实说清。
+    // 实扣来源的悬浮说明：把"命中多少样本、稳不稳、有没有拿别的档估算"如实说清。
+    // 后端已经把结论写进 note（实测稳定 / 实测波动 / 实测样本不足），这里只补样本数。
     function observedTip(estimate) {
         const count = Number(estimate.samples || 0);
         const pending = tr("smart.price.pending", "费用待定");
         if (estimate.note) {
-            // 后端已经给出"该长度档还没有实测"这类说明时直接用它，再补样本数。
             return count ? `${estimate.note}（共 ${count} 次实测）` : estimate.note;
         }
-        if (count >= 3) {
-            return trfLite("smart.price.historyTip", count, "基于最近 {n} 次实测扣费的中位数，括号内为实际波动区间");
-        }
         if (count > 0) {
-            return trfLite("smart.price.sparseTip", count, "实测样本较少（{n} 次），仅供参考");
+            return trfLite("smart.price.historyTip", count, "基于最近 {n} 次实测扣费，与实际扣费一致");
         }
         return pending;
     }
 
     // 把估价结果转成 {label, tone, title} 三段：徽标文案、配色、悬浮说明。
-    // multiplier 是本次点击要提交的次数（图片 n 张 / 循环 n 次），只在客户端乘算，
-    // 不发给后端——后端估的是"单次调用"的金额。
+    // multiplier 是本次点击要提交的效果数（图片 n 张 / 循环 n 次）。
+    //
+    // 关键：**只有按单价计价的档位才乘数量**。实扣样本记的是那一次调用的总扣费，
+    // 数量已经包含在金额里，再乘一遍就是多算；官网价是"每张"价，才该乘。
     function describe(estimate, multiplier) {
         const factor = Math.max(1, Number(multiplier || 1));
         const confidence = String(estimate && estimate.confidence || "unknown");
@@ -168,27 +168,45 @@
             };
         }
         const currency = String(estimate.currency || "CNY");
-        const amount = money(Number(estimate.amount || 0) * factor, currency);
+        // 实扣是总价，不随数量放大；手工价/官网价的 unit 是单价，按倍率乘。
+        const scale = estimate.source === "observed" ? 1 : factor;
+        const amount = money(Number(estimate.amount || 0) * scale, currency);
         if (!amount) {
             return { label: tr("smart.price.pending", "费用待定"), tone: "muted", title: "" };
         }
-        const low = money(Number(estimate.low || 0) * factor, currency);
-        const high = money(Number(estimate.high || 0) * factor, currency);
+        const low = money(Number(estimate.low || 0) * scale, currency);
+        const high = money(Number(estimate.high || 0) * scale, currency);
         // 实扣有波动时才展示区间；只有一次样本或官方固定价时就是单值。
         const spread = Boolean(low && high && low !== high);
         let label = spread ? `≈${low}~${high}` : `≈${amount}`;
         let title;
         if (estimate.source === "observed") {
             title = observedTip(estimate);
+            // 实测已能推翻官网价时把两个数都摆出来，用户一眼能看到差在哪。
+            const quoted = estimate.official;
+            if (estimate.officialStale && quoted && Number(quoted.amount || 0) > 0) {
+                const quotedAmount = money(Number(quoted.amount) * factor, currency);
+                if (quotedAmount) {
+                    title += `；官网标价 ${quotedAmount} 与实际不符，已以实测为准`;
+                }
+            }
+            // 有手工价时也一并说明，但手工价不参与取值。
+            const manualRef = estimate.manual;
+            if (manualRef && Number(manualRef.amount || 0) > 0) {
+                const manualAmount = money(Number(manualRef.amount) * factor, currency);
+                if (manualAmount) {
+                    title += `；手工价 ${manualAmount}（仅供参考，不覆盖实测）`;
+                }
+            }
         } else if (estimate.source === "manual") {
             title = tr("smart.price.manualTip", "按管理员录入的单次价格估算");
             // 手工价只覆盖估算：同时有实测扣费时，把实测值也摆在悬浮里，实扣永远不被顶替。
             const seen = estimate.observed;
             if (seen && Number(seen.amount || 0) > 0) {
-                const seenAmount = money(Number(seen.amount) * factor, currency);
+                const seenAmount = money(Number(seen.amount), currency);
                 const seenCount = Number(seen.samples || 0);
                 if (seenAmount) {
-                    title += `；本模型实测约 ${seenAmount}（${seenCount} 次扣费记录）`;
+                    title += `；本模型实测约 ${seenAmount}（${seenCount} 次扣费记录，已是总价）`;
                 }
             }
         } else if (estimate.source === "official") {
@@ -197,7 +215,12 @@
             title = "";
         }
         if (factor > 1) {
+            // 实扣已是总价，数量只用于提示样本是否可比，不能说成"提交 N 次所以乘以 N"。
             title = trfLite("smart.price.multiplierTip", factor, "本次点击提交 {n} 次") + " · " + title;
+            const sampleQty = Number(estimate.quantity || 0);
+            if (estimate.source === "observed" && estimate.quantityUniform && sampleQty > 0 && sampleQty !== factor) {
+                title += `；实测样本是 ${sampleQty} 张/次的总价，本次 ${factor} 张，仅供参考`;
+            }
         }
         if (estimate.rateMissing) {
             title = tr("smart.price.rateMissingTip", "缺少汇率，按原始标价币种显示");

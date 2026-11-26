@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """RunningHub 价格链路测试：模型名匹配 + 官网价清洗 + main.py 账本集成。
 
 全部离线、不触网。账本逻辑本身由 ``test_runninghub_cost_book.py`` 覆盖，
@@ -255,7 +255,8 @@ class EstimateForProfileTests(unittest.TestCase):
         result = main.runninghub_estimate_for_profile("test-group", "model", "x/y", prompt_chars="短" * 10)
         self.assertEqual(result["source"], cb.SOURCE_OBSERVED)
 
-    def test_manual_price_beats_observed_for_estimation_only(self):
+    def test_observed_beats_manual_and_manual_stays_as_reference(self):
+        # 用户定的规则是“永远以实测为准”：手工价不再盖过真实扣费，只留一份参考。
         endpoint = "seedream-v5.5/layer-decomposition"
         main.record_runninghub_observed_cost("test-group", "model", endpoint, 0.068, prompt_chars="短" * 100)
         entry = main.runninghub_cost_entry("test-group", "model", endpoint)
@@ -265,10 +266,10 @@ class EstimateForProfileTests(unittest.TestCase):
         book["entries"][key] = cb.with_manual(book["entries"][key], {"unit": 0.2, "billing": "fixed", "currency": "USD"})
         main.save_runninghub_cost_book(book)
         result = main.runninghub_estimate_for_profile("test-group", "model", endpoint, prompt_chars="短" * 100)
-        self.assertEqual(result["source"], cb.SOURCE_MANUAL)
-        self.assertEqual(result["amount"], 0.2)
-        # 实扣仍在，只作对照，不被覆盖。
-        self.assertEqual(result["observed"]["amount"], 0.068)
+        self.assertEqual(result["source"], cb.SOURCE_OBSERVED)
+        self.assertEqual(result["amount"], 0.068)
+        # 手工价仍在，只作对照，不覆盖实扣。
+        self.assertEqual(result["manual"]["amount"], 0.2)
 
 
 class PromptCharsTests(unittest.TestCase):

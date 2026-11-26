@@ -225,15 +225,17 @@ class ObservedBucketSelectionTests(unittest.TestCase):
         entry = cb.apply_observed(entry, 0.5, "short", 2.0, "USD")
         result = cb.observed_result(entry, bucket="short")
         self.assertEqual((result["low"], result["high"]), (0.3, 0.5))
-        self.assertEqual(result["confidence"], cb.CONFIDENCE_MEDIUM)
+        # 两条样本撑不起“这就是价”的结论，标 low 才诚实。
+        self.assertEqual(result["confidence"], cb.CONFIDENCE_LOW)
 
-    def test_enough_samples_give_interquartile_range(self):
+    def test_unstable_samples_keep_the_range(self):
         entry = None
         for i, amount in enumerate([0.10, 0.12, 0.14, 0.16, 0.18, 0.20]):
             entry = cb.apply_observed(entry, amount, "short", float(i), "USD")
         result = cb.observed_result(entry, bucket="short")
-        self.assertEqual(result["confidence"], cb.CONFIDENCE_HIGH)
-        self.assertGreater(result["p75"] if "p75" in result else result["high"], result["low"])
+        # 0.10~0.20 比值 2.0 > 1.5：波动大，如实给区间而不是收敛成中位数。
+        self.assertEqual(result["confidence"], cb.CONFIDENCE_MEDIUM)
+        self.assertEqual((result["low"], result["high"]), (0.10, 0.20))
         self.assertEqual(result["amount"], 0.15)
 
     def test_blank_bucket_samples_only_serve_as_global_fallback(self):
@@ -248,20 +250,25 @@ class ObservedBucketSelectionTests(unittest.TestCase):
 
 
 class PriorityTests(unittest.TestCase):
-    """手工价 → 实扣 → 官方价 → unknown。"""
+    """实扣 → 手工价 → 官方价 → unknown；用户定的规则是“永远以实测为准”。"""
 
     def _entry(self):
         entry = cb.with_official(None, {"unit": 0.15, "currency": "USD", "billing": "fixed"})
         entry = cb.with_manual(entry, {"unit": 9.9, "currency": "USD", "billing": "fixed"})
         return cb.apply_observed(entry, 0.068, "short", 1.0, "USD")
 
-    def test_manual_wins_but_reports_observed(self):
+    def test_observed_wins_over_manual_and_reports_manual(self):
+        # 跑过之后以实扣为准：手工价不再盖过真实扣费，只留一份参考。
         result = cb.estimate(self._entry(), bucket="short")
+        self.assertEqual(result["source"], cb.SOURCE_OBSERVED)
+        self.assertEqual(result["amount"], 0.068)
+        self.assertEqual(result["manual"]["amount"], 9.9)
+
+    def test_manual_is_used_when_nothing_has_been_run(self):
+        entry = cb.with_manual(None, {"unit": 9.9, "currency": "USD", "billing": "fixed"})
+        result = cb.estimate(entry, bucket="short")
         self.assertEqual(result["source"], cb.SOURCE_MANUAL)
         self.assertEqual(result["amount"], 9.9)
-        # 手工价只覆盖估算：实扣必须原样附在结果里，徽标才能把真话说出来。
-        self.assertEqual(result["observed"]["amount"], 0.068)
-        self.assertEqual(result["observed"]["samples"], 1)
 
     def test_observed_beats_official_once_manual_is_gone(self):
         entry = cb.with_manual(self._entry(), None)
@@ -298,6 +305,112 @@ class PriorityTests(unittest.TestCase):
         self.assertFalse(cb.is_empty(self._entry()))
         entry = cb.with_manual(None, None)
         self.assertTrue(cb.is_empty(entry))
+
+
+class ObservedConvergenceTests(unittest.TestCase):
+    """不管一开始价格怎么定的，跑过几次后以实扣为准自动收敛。"""
+
+    def _entry(self, amounts, bucket="2k"):
+        entry = None
+        for index, amount in enumerate(amounts):
+            entry = cb.apply_observed(entry, amount, bucket, float(index), "USD", f"ev{index}")
+        return entry
+
+    def test_fixed_price_model_converges_to_a_single_number(self):
+        # 定额模型每次都是 0.04：样本够多且稳定，就该报一个数而不是区间。
+        result = cb.estimate(self._entry([0.04, 0.04, 0.04, 0.04]), bucket="2k")
+        self.assertEqual(result["low"], result["high"])
+        self.assertEqual(result["low"], 0.04)
+        self.assertEqual(result["confidence"], cb.CONFIDENCE_HIGH)
+
+    def test_token_priced_model_reports_a_range(self):
+        # token 计价每次都不一样：如实给区间，不假装是固定价。
+        result = cb.estimate(self._entry([0.028, 0.051, 0.059, 0.031]), bucket="2k")
+        self.assertLess(result["low"], result["high"])
+        self.assertEqual(result["confidence"], cb.CONFIDENCE_MEDIUM)
+
+    def test_two_samples_are_not_called_a_conclusion(self):
+        result = cb.estimate(self._entry([0.04, 0.04]), bucket="2k")
+        self.assertEqual(result["confidence"], cb.CONFIDENCE_LOW)
+
+    def test_stable_threshold_is_one_point_five(self):
+        # 0.04/0.06 = 1.5 正好等于阈值，不算稳定（要求严格小于）。
+        self.assertFalse(cb.is_stable({"low": 0.04, "high": 0.06}))
+        self.assertTrue(cb.is_stable({"low": 0.04, "high": 0.059}))
+        self.assertTrue(cb.is_stable({"low": 0.03, "high": 0.03}))
+
+
+class ObservedQuantityTests(unittest.TestCase):
+    """实扣样本是那一次调用的总扣费，不是单价：绝不能被数量再乘一遍。"""
+
+    def _entry(self, amounts, quantity):
+        entry = None
+        for index, amount in enumerate(amounts):
+            entry = cb.apply_observed(entry, amount, "1k", float(index), "USD", f"ev{index}", quantity=quantity)
+        return entry
+
+    def test_sample_keeps_its_quantity(self):
+        entry = cb.apply_observed(None, 0.10, "1k", 1.0, "USD", "ev1", quantity=4)
+        sample = entry["observed"]["samples"][0]
+        self.assertEqual(sample["quantity"], 4)
+
+    def test_uniform_quantity_is_reported(self):
+        # 三张一次总扣 0.10：结果就是 0.10，不能再按张乘。
+        result = cb.estimate(self._entry([0.10, 0.10, 0.10], 4), quantity=4, res="1k", bucket="1k")
+        self.assertEqual(result["amount"], 0.10)
+        self.assertEqual(result["quantity"], 4)
+        self.assertTrue(result["quantityUniform"])
+
+    def test_mixed_quantities_are_flagged(self):
+        # 混了 1 张和 4 张的样本：金额不可比，不能声称就是本次数量的价。
+        entry = None
+        entry = cb.apply_observed(entry, 0.03, "1k", 1.0, "USD", "ev1", quantity=1)
+        entry = cb.apply_observed(entry, 0.10, "1k", 2.0, "USD", "ev2", quantity=4)
+        entry = cb.apply_observed(entry, 0.10, "1k", 3.0, "USD", "ev3", quantity=4)
+        result = cb.estimate(entry, quantity=4, res="1k", bucket="1k")
+        self.assertFalse(result["quantityUniform"])
+
+    def test_quantity_never_changes_the_amount(self):
+        # 同一个模型，选 1 张和选 8 张，实扣估出来的金额必须完全一样。
+        entry = self._entry([0.10, 0.10, 0.10], 4)
+        one = cb.estimate(entry, quantity=1, res="1k", bucket="1k")
+        eight = cb.estimate(entry, quantity=8, res="1k", bucket="1k")
+        self.assertEqual(one["amount"], eight["amount"])
+
+
+class OfficialStaleTests(unittest.TestCase):
+    """实测能推翻官网价时，判定官网价过期，永久以实测为准。"""
+
+    def _entry(self, amounts, official_unit, bucket="2k"):
+        entry = None
+        for index, amount in enumerate(amounts):
+            entry = cb.apply_observed(entry, amount, bucket, float(index), "USD", f"ev{index}")
+        return cb.with_official(entry, {"unit": official_unit, "currency": "USD", "billing": "fixed"})
+
+    def test_stable_observed_far_from_official_marks_it_stale(self):
+        result = cb.estimate(self._entry([0.04, 0.04, 0.04], 0.03), bucket="2k")
+        self.assertEqual(result["source"], cb.SOURCE_OBSERVED)
+        self.assertEqual(result["amount"], 0.04)
+        self.assertTrue(result.get("officialStale"))
+        self.assertEqual(result["official"]["amount"], 0.03)
+
+    def test_matching_official_is_not_stale(self):
+        result = cb.estimate(self._entry([0.04, 0.04, 0.04], 0.04), bucket="2k")
+        self.assertFalse(result.get("officialStale"))
+
+    def test_small_difference_is_not_stale(self):
+        # 10% 以内算汇率/四舍五入噪音，不该把官网价判成错的。
+        result = cb.estimate(self._entry([0.04, 0.04, 0.04], 0.038), bucket="2k")
+        self.assertFalse(result.get("officialStale"))
+
+    def test_volatile_observed_never_overrules_official(self):
+        # 波动大说明按量计费，官网那个单次价只是参考点，不属于“错”。
+        result = cb.estimate(self._entry([0.028, 0.051, 0.059], 0.04), bucket="2k")
+        self.assertFalse(result.get("officialStale"))
+
+    def test_too_few_samples_cannot_overrule_official(self):
+        result = cb.estimate(self._entry([0.04, 0.04], 0.03), bucket="2k")
+        self.assertFalse(result.get("officialStale"))
 
 
 class ManualPriceTests(unittest.TestCase):
@@ -367,11 +480,13 @@ class CurrencyConversionTests(unittest.TestCase):
         self.assertEqual(result["currency"], "CNY")
         self.assertEqual(result["amount"], 7.1)
 
-    def test_converts_nested_observed_of_manual_result(self):
+    def test_converts_nested_reference_of_observed_result(self):
+        # 实扣为准时手工价退成参考字段，换算要把它一起换掉，否则悬浮里两个币种并存。
         entry = cb.with_manual(cb.apply_observed(None, 1.0, "short", 1.0, "USD"), {"unit": 2.0, "currency": "USD", "billing": "fixed"})
         result = cb.convert(cb.estimate(entry, bucket="short"), self.RATES, "CNY")
-        self.assertEqual(result["source"], cb.SOURCE_MANUAL)
-        self.assertEqual(result["observed"]["amount"], 7.1)
+        self.assertEqual(result["source"], cb.SOURCE_OBSERVED)
+        self.assertEqual(result["amount"], 7.1)
+        self.assertEqual(result["manual"]["amount"], 14.2)
 
     def test_missing_rate_keeps_native_currency(self):
         entry = cb.apply_observed(None, 1.0, "short", 1.0, "USD")

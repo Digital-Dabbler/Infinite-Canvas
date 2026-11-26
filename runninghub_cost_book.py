@@ -73,6 +73,14 @@ BUCKET_RULE_VERSION = 2
 # 样本数到多少才认为实测区间可信（与前端文案阈值一起用）。
 OBSERVED_RELIABLE_SAMPLES = 3
 
+# 最高价 / 最低价 小于这个比值就算“每次扣的钱一样”。
+# 定额计费的模型样本会是 0.04/0.04/0.04（比值 1.0），token 计费会散开（如
+# 0.028~0.059，比值 2.1）。用它区分“报价”和“区间”，不需要知道模型属于哪种计费。
+OBSERVED_STABLE_RATIO = 1.5
+
+# 实测与官网价的差额超过这个比例就认为官网价过期（10% 以内算汇率/四舍五入级别的噪音）。
+OFFICIAL_STALE_TOLERANCE = 0.1
+
 SOURCE_OBSERVED = "observed"
 SOURCE_MANUAL = "manual"
 SOURCE_OFFICIAL = "official"
@@ -351,11 +359,15 @@ def prompt_bucket_label(bucket: Any) -> str:
 
 
 def _clean_samples(rows: Any) -> List[Dict[str, Any]]:
-    """把落库的样本行规整成 ``{amount, bucket, at}``；无金额的行丢弃。
+    """把落库的样本行规整成 ``{amount, bucket, at, event_id, quantity}``；无金额的行丢弃。
 
     ``bucket`` 为空表示“这条扣费没记录提示词长度”（旧样本或调用方没传字数），
     一律保留为空、不推断成某一档：读的时候空桶样本只作为“全部样本”兜底，
     不会被当成短提示词样本去给长提示词报价。
+
+    ``quantity`` 是那次调用要了几个结果（图片张数/视频条数）。它只用来判断
+    样本之间是否可比、以及本次选择的数量和样本是否一致，**绝不参与乘法**：
+    ``amount`` 已经是那次调用实际扣掉的总钱数。
     """
     clean: List[Dict[str, Any]] = []
     for row in rows if isinstance(rows, list) else []:
@@ -371,16 +383,24 @@ def _clean_samples(rows: Any) -> List[Dict[str, Any]]:
             at = float(row.get("at") or 0)
         except (TypeError, ValueError):
             at = 0.0
+        try:
+            quantity = int(row.get("quantity") or 0)
+        except (TypeError, ValueError):
+            quantity = 0
         event_id = str(row.get("event_id") or "").strip()
-        clean.append({"amount": amount, "bucket": bucket, "at": at, "event_id": event_id})
+        clean.append({"amount": amount, "bucket": bucket, "at": at, "event_id": event_id,
+                      "quantity": max(0, quantity)})
     return clean
 
 
 def observed_summary(rows: Any, bucket: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """把样本收敛成 ``{count, median, p25, p75, low, high}``；样本不足或该桶为空返回 None。
+    """把样本收敛成 ``{count, median, p25, p75, low, high, quantity, quantityUniform}``。
 
     ``bucket`` 为空时用全部样本。某个桶还没有样本时**不拿别的桶顶替**：那会把
     长提示词的估值报低好几倍，调用方应退回到“全部样本”并如实标注。
+
+    金额是**每次调用的总扣费**，不是单价。同时统计这批样本是在多少个结果下跑出来的：
+    ``quantityUniform`` 为真才敢说“这就是跑这么多次的价”，混了不同数量就只是个参考。
     """
     clean = _clean_samples(rows)
     wanted = str(bucket or "").strip()
@@ -389,6 +409,8 @@ def observed_summary(rows: Any, bucket: Optional[str] = None) -> Optional[Dict[s
     if not clean:
         return None
     ordered = sorted(row["amount"] for row in clean)
+    quantities = [row["quantity"] for row in clean if row["quantity"] > 0]
+    uniform = bool(quantities) and len(set(quantities)) == 1
     return {
         "count": len(ordered),
         "low": ordered[0],
@@ -396,7 +418,27 @@ def observed_summary(rows: Any, bucket: Optional[str] = None) -> Optional[Dict[s
         "median": round(quantile(ordered, 0.5), 6),
         "p25": round(quantile(ordered, 0.25), 6),
         "p75": round(quantile(ordered, 0.75), 6),
+        "quantity": quantities[-1] if uniform else (quantities[-1] if quantities else 0),
+        "quantityUniform": uniform,
     }
+
+
+def is_stable(summary: Optional[Dict[str, Any]]) -> bool:
+    """这组实测样本是否“每次扣的钱基本一样”。
+
+    只看最高/最低的比值，不看方差：样本少时方差没用，而比值对“是不是同一个价”
+    这个判断足够。最低价 <=0（不该出现，扣费为 0 的样本不入账）按不稳定处理。
+    """
+    if not isinstance(summary, dict):
+        return False
+    try:
+        low = float(summary.get("low"))
+        high = float(summary.get("high"))
+    except (TypeError, ValueError):
+        return False
+    if low <= 0 or high <= 0:
+        return False
+    return (high / low) < OBSERVED_STABLE_RATIO
 
 
 def apply_observed(
@@ -406,8 +448,13 @@ def apply_observed(
     observed_at: float,
     currency: Optional[str] = None,
     event_id: Any = None,
+    quantity: Any = None,
 ) -> Optional[Dict[str, Any]]:
     """把一次实扣并入 ``observed`` 栏并返回更新后的行（不改入参）。
+
+    ``amount`` 必须是**那一次调用实际扣掉的总钱数**（上游 returned 的
+    thirdPartyConsumeMoney 之类），不是单价；``quantity`` 只记下那次要了几个
+    结果，供读取时判断样本是否可比，**不参与任何乘法**。
 
     金额 <=0 或非法返回 None，表示不该记录（失败任务没有扣费）。
     配置组切了结算站点（新样本币种与旧样本不同）时清空旧样本，绝不混算。
@@ -432,6 +479,12 @@ def apply_observed(
     event_text = str(event_id or "").strip()
     if event_text:
         sample["event_id"] = event_text
+    try:
+        count = int(quantity or 0)
+    except (TypeError, ValueError):
+        count = 0
+    if count > 0:
+        sample["quantity"] = count
     rows.append(sample)
     if len(rows) > OBSERVED_SAMPLE_CAP:
         rows = rows[-OBSERVED_SAMPLE_CAP:]
@@ -473,7 +526,17 @@ def _has_resolution_bucket(rows: Any) -> bool:
 
 
 def observed_result(entry: Optional[Dict[str, Any]], bucket: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """实扣栏给出的估价；没有样本返回 None 交给下一档。"""
+    """实扣栏给出的估价；没有样本返回 None 交给下一档。
+
+    收敛规则（用户定的兜底策略：不管一开始价格怎么定的，跑过几次后以实扣为准）：
+
+    * 样本 1~2 条：给 min~max 区间，**不假装是统计结论**；
+    * 样本 >=3 条且稳定（最高/最低 < ``OBSERVED_STABLE_RATIO``）：报中位数，标“实测稳定”；
+    * 样本 >=3 条但波动大：给 min~max 区间，标“波动”。
+
+    这样定额模型（样本全是同一个数）会收敛成单值，token 模型（样本散开）会如实
+    给区间——**不需要知道模型属于哪种计费类型**，样本自己会说话。
+    """
     if not isinstance(entry, dict):
         return None
     observed = entry.get("observed")
@@ -494,14 +557,27 @@ def observed_result(entry: Optional[Dict[str, Any]], bucket: Optional[str] = Non
     if summary is None:
         return None
     count = summary["count"]
-    if count >= OBSERVED_RELIABLE_SAMPLES:
-        amount, low, high = summary["median"], summary["p25"], summary["p75"]
+    stable = is_stable(summary)
+    if count >= OBSERVED_RELIABLE_SAMPLES and stable:
+        # 样本够多且离散很小：中位数就是这一档的价，区间收敛成一个点。
+        amount = low = high = summary["median"]
         confidence = CONFIDENCE_HIGH
-    else:
+        note = "实测稳定"
+    elif count >= OBSERVED_RELIABLE_SAMPLES:
+        # 样本够多但每次都不一样（token 计价之类）：如实给区间。
         amount, low, high = summary["median"], summary["low"], summary["high"]
         confidence = CONFIDENCE_MEDIUM
+        note = "实测波动"
+    else:
+        # 样本太少，不能声称中位数是结论；给实测区间并标次数。
+        amount, low, high = summary["median"], summary["low"], summary["high"]
+        confidence = CONFIDENCE_LOW
+        note = "实测样本不足"
     if low == high:
         amount = low
+    if not exact_bucket:
+        note = f"{note}；该档尚无实测，按全部样本估算"
+    # 实扣样本是**那一次调用的总扣费**，不是单价：数量已经在账里了，绝不能再乘一遍。
     return _make_result(
         amount,
         low,
@@ -511,7 +587,10 @@ def observed_result(entry: Optional[Dict[str, Any]], bucket: Optional[str] = Non
         samples=count,
         currency=currency,
         bucket=str(bucket or "") if exact_bucket else "",
-        note="" if exact_bucket else "该长度档尚无实测，按全部样本估算",
+        note=note,
+        # 这批样本是不是同一数量下跑出来的（一致才能说“这就是跑这么多次的价”）。
+        quantity=summary.get("quantity") or 0,
+        quantity_uniform=bool(summary.get("quantityUniform")),
     )
 
 
@@ -684,9 +763,10 @@ def _pick_tier(tiers: Any, res: Any) -> Optional[float]:
 
 
 def _make_result(
-    amount, low, high, confidence, source, samples=0, currency=None, note="", bucket=""
+    amount, low, high, confidence, source, samples=0, currency=None, note="", bucket="",
+    quantity=0, quantity_uniform=False,
 ) -> Dict[str, Any]:
-    return {
+    payload = {
         "amount": None if amount is None else round(float(amount), 4),
         "low": None if low is None else round(float(low), 4),
         "high": None if high is None else round(float(high), 4),
@@ -697,10 +777,48 @@ def _make_result(
         "currency": currency,
         "bucket": bucket,
     }
+    # 只有实扣来源才有"样本是在多少个结果下跑出来的"这一说法。
+    if source == SOURCE_OBSERVED:
+        payload["quantity"] = int(quantity or 0)
+        payload["quantityUniform"] = bool(quantity_uniform)
+    return payload
 
 
 def empty_result() -> Dict[str, Any]:
     return _make_result(None, None, None, CONFIDENCE_UNKNOWN, SOURCE_UNKNOWN)
+
+
+def official_disagrees(observed: Optional[Dict[str, Any]], official: Optional[Dict[str, Any]]) -> bool:
+    """实测样本是否已经足够推翻官网价。
+
+    条件是“样本够多 + 波动小 + 与官网价差得明显”，三个同时满足才算官网价过期：
+
+    * 样本不足时差额可能只是运气，不能据此判定官网价错；
+    * 波动大说明这个模型按量计费，官网那个单次价本来就只是一个参考点，不属于“错”；
+    * 差异不到 ``OFFICIAL_STALE_TOLERANCE`` 属于四舍五入/汇率级别的噪音。
+
+    用户定的规则是“永远以实测为准”，所以判定成立后调用方直接采信实测金额，
+    并在结果里标 ``officialStale``，让设置页能显示“官网价与实际不符”。
+    """
+    if not isinstance(observed, dict) or not isinstance(official, dict):
+        return False
+    try:
+        samples = int(observed.get("samples") or 0)
+    except (TypeError, ValueError):
+        samples = 0
+    if samples < OBSERVED_RELIABLE_SAMPLES:
+        return False
+    if not is_stable(observed):
+        return False
+    measured = as_money(observed.get("amount"))
+    quoted = as_money(official.get("amount"))
+    if measured is None or quoted is None or measured <= 0 or quoted <= 0:
+        return False
+    currency_a = normalize_currency(observed.get("currency"))
+    currency_b = normalize_currency(official.get("currency"))
+    if currency_a and currency_b and currency_a != currency_b:
+        return False
+    return abs(measured - quoted) / quoted > OFFICIAL_STALE_TOLERANCE
 
 
 def estimate(
@@ -709,32 +827,47 @@ def estimate(
     res: Any = None,
     bucket: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """按 手工价 → 实扣 → 官方价 的顺序给出预估；都没有返回 unknown。
+    """按 实扣 → 手工价 → 官方价 的顺序给出预估；都没有返回 unknown。
 
-    手工价排在最前是用户定的“权重最高”；但它只覆盖**估算**——徽标在两者都有时
-    会同时把实扣除价写进悬浮说明，实扣永远不被手工价伪装。
+    实扣排最前是用户定的“永远以实测为准”：不管一开始的价是怎么定的，跑过几次
+    有样本后就以实际扣费为准。手工价只覆盖**估算**——两者都有时徽标会把实扣除价
+    一并写进悬浮说明，实扣永远不被手工价伪装成别的数。
     """
     manual = manual_result(entry, quantity)
     observed = observed_result(entry, bucket=bucket)
     official = official_result(entry, quantity, res)
+    if observed:
+        result = dict(observed)
+        # 实测已能推翻官网价：标出来，设置页据此提示“官网价与实际不符，已采用实测”。
+        if manual:
+            result["manual"] = _reference(manual)
+        if official and official_disagrees(observed, official):
+            result["officialStale"] = True
+            result["official"] = _reference(official)
+        return result
     if manual:
         result = dict(manual)
-        if observed:
-            result["observed"] = {
-                "amount": observed.get("amount"),
-                "low": observed.get("low"),
-                "high": observed.get("high"),
-                "samples": observed.get("samples"),
-                "currency": observed.get("currency"),
-                "bucket": observed.get("bucket") or "",
-                "note": observed.get("note") or "",
-            }
+        if official:
+            result["official"] = _reference(official)
         return result
-    if observed:
-        return observed
     if official:
         return official
     return empty_result()
+
+
+def _reference(result: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """把另一档的价塞进结果的参考字段（只供展示，不参与取值）。"""
+    payload = result if isinstance(result, dict) else {}
+    return {
+        "amount": payload.get("amount"),
+        "low": payload.get("low"),
+        "high": payload.get("high"),
+        "currency": payload.get("currency"),
+        "source": payload.get("source"),
+        "samples": payload.get("samples"),
+        "bucket": payload.get("bucket") or "",
+        "note": payload.get("note") or "",
+    }
 
 
 def convert(result: Optional[Dict[str, Any]], rates: Optional[Dict[str, Any]], target: Any) -> Dict[str, Any]:
@@ -757,14 +890,18 @@ def convert(result: Optional[Dict[str, Any]], rates: Optional[Dict[str, Any]], t
     for field in ("amount", "low", "high"):
         value = as_money(payload.get(field))
         payload[field] = None if value is None else round(value * ratio, 4)
-    observed = payload.get("observed")
-    if isinstance(observed, dict):
-        converted = dict(observed)
+    # 参考字段（另一档的价）也要跟着换，否则悬浮说明里会出现两个币种并存。
+    for key in ("observed", "manual", "official"):
+        nested = payload.get(key)
+        if not isinstance(nested, dict):
+            continue
+        converted = dict(nested)
         for field in ("amount", "low", "high"):
             value = as_money(converted.get(field))
             if value is not None:
                 converted[field] = round(value * ratio, 4)
-        payload["observed"] = converted
+        converted["currency"] = target_currency
+        payload[key] = converted
     payload["currency"] = target_currency
     payload["rate"] = round(ratio, 6)
     return payload

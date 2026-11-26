@@ -16183,13 +16183,15 @@ def runninghub_cost_entry(profile_id, kind, entry_id, book=None):
                 return row
     return None
 
-def record_runninghub_observed_cost(profile_id, kind, entry_id, amount, currency=None, prompt_chars=None, event_id=None, res=None):
+def record_runninghub_observed_cost(profile_id, kind, entry_id, amount, currency=None, prompt_chars=None, event_id=None, res=None, quantity=None):
     """把一次任务实扣记录进账本的 ``observed`` 栏（估价里最可信的一档）。
 
     金额由上游响应的 ``thirdPartyConsumeMoney`` 给出，是绝对正确的真值。``res`` 是
     本次分辨率（1k/2k/4k 或具体像素），RunningHub 标准模型按它计价，所以它是**主**
     分桶维度；``prompt_chars`` 只在拿不到分辨率时才作次级依据。金额 <=0（失败/未扣费）
     直接忽略，不会污染样本。
+    ``quantity`` 是本次要了几个结果，**只用于标注样本可比性，不参与计价**——金额已经是
+    这一次调用的总扣费，按张再乘会直接多算一倍到几倍。
     ``event_id`` 让样本能回溯到用量事件，事后可据此补出提示词长度/分辨率；它同时是一次
     扣费的去重键——同一个用量事件只能进样本一次，否则收口处多路调用会把同一笔钱
     记成两笔，实扣中位数直接翻倍。
@@ -16207,7 +16209,8 @@ def record_runninghub_observed_cost(profile_id, kind, entry_id, amount, currency
         if event_key and runninghub_cost_book.has_event_sample(entry, event_key):
             return
         updated = runninghub_cost_book.apply_observed(
-            entry, amount, bucket, time.time(), currency=resolved_currency, event_id=event_key
+            entry, amount, bucket, time.time(), currency=resolved_currency, event_id=event_key,
+            quantity=quantity,
         )
         if updated is None:
             return
@@ -16381,12 +16384,24 @@ def runninghub_resolution_for_event(event):
     RunningHub 标准模型按 resolution 计费，所以实扣样本必须记下它是哪一档，
     否则 1k 的 0.03 会被拿去报 4k。取不到返回 None，样本会落到“未分桶”，
     只作全局兜底，绝不冒充某一档。
+
+    ``aspect_ratio``（如 ``16:9``）是画幅比例，**不是分辨率**，绝不能参与分桶；
+    ``size`` 只在它是像素尺寸（``1280x720``）或档位写法时才采用，填成比例就跳过。
     """
+    def usable(value):
+        text = str(value or "").strip()
+        if not text:
+            return ""
+        # 比例值（16:9、4:3）不是分辨率档位，跳过继续找下一个字段。
+        if re.fullmatch(r"\d{1,2}\s*[:：]\s*\d{1,2}", text):
+            return ""
+        return text
+
     for holder in (event, (event or {}).get("params")):
         if not isinstance(holder, dict):
             continue
         for key in ("resolution", "res", "size", "requested_size"):
-            value = str(holder.get(key) or "").strip()
+            value = usable(holder.get(key))
             if value:
                 return value
     return None
@@ -16517,12 +16532,34 @@ def runninghub_record_event_cost(event, raw_usage):
     except Exception:
         return
 
-def runninghub_record_endpoint_cost(event, kind, entry_id, amount, prompt_chars=None, res=None):
+def runninghub_quantity_for_event(event):
+    """从用量事件参数里取本次要了几个结果（图片张数 / 视频条数）。
+
+    只用于标注样本是否可比：同一组样本在相同数量下跑出来，才能说"这就是这么多结果的价"。
+    取不到返回 None，样本里就不写数量，读取时按"数量未知"处理。
+    """
+    for holder in (event, (event or {}).get("params")):
+        if not isinstance(holder, dict):
+            continue
+        for key in ("quantity", "count", "n", "num_images"):
+            raw = holder.get(key)
+            if raw in (None, ""):
+                continue
+            try:
+                value = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if value > 0:
+                return value
+    return None
+
+def runninghub_record_endpoint_cost(event, kind, entry_id, amount, prompt_chars=None, res=None, quantity=None):
     """把一次实扣按“实际调用端点”记进账本；拿不到金额或非 RunningHub 事件直接跳过。
 
     这是所有收口路径共用的唯一记账口：标准模型、图层拆分、应用/工作流都从
     这里进来，金额与端点归属只在一处判定，避免各分支各写一套把实扣记错模型。
     ``res`` 是本次分辨率（RunningHub 标准模型按它计价），缺省时从事件参数快照里取。
+    ``quantity`` 是本次要了几个结果，仅用于标注样本可比性，**不参与金额计算**。
     """
     try:
         if not isinstance(event, dict) or not event:
@@ -16547,6 +16584,7 @@ def runninghub_record_endpoint_cost(event, kind, entry_id, amount, prompt_chars=
             ),
             res=res if res is not None else runninghub_resolution_for_event(event),
             event_id=str(event.get("id") or ""),
+            quantity=quantity if quantity is not None else runninghub_quantity_for_event(event),
         )
     except Exception:
         return
@@ -20641,6 +20679,31 @@ async def runninghub_estimate(
         "profile_id": profile_id,
     }, headers=headers)
 
+def _observed_overrules_official(entry, summary, currency, kind, endpoint, site):
+    """这条实扣样本是否已经推翻了对应官网价（供设置页标“官网价与实际不符”）。
+
+    只对标准模型看官网价：工作流/应用按运行时长计费，官网表里本来就没有可比的
+    单次价。取不到官网价时返回 False——没有对照就谈不上“不符”。
+    """
+    if kind != "model":
+        return False
+    try:
+        official = runninghub_official_entry_for(endpoint, site=site)
+    except Exception:
+        return False
+    if not isinstance(official, dict):
+        return False
+    unit = runninghub_cost_book.as_money(official.get("unit"))
+    if not unit or unit <= 0:
+        return False
+    measured = runninghub_cost_book.as_money(summary.get("median"))
+    if measured is None or measured <= 0:
+        return False
+    observed = {"samples": summary.get("count"), "low": summary.get("low"), "high": summary.get("high"),
+                "amount": measured, "currency": currency}
+    quoted = {"amount": unit, "currency": official.get("currency") or currency}
+    return runninghub_cost_book.official_disagrees(observed, quoted)
+
 @app.get("/api/runninghub/prices")
 async def runninghub_prices_get(request: Request):
     """管理员价格面板数据：账本里的手工价 + 各端点的实扣样本 + 官网标价概览。"""
@@ -20677,10 +20740,16 @@ async def runninghub_prices_get(request: Request):
                 }
         summary = runninghub_cost_book.observed_summary((entry.get("observed") or {}).get("samples"))
         if summary:
+            observed_currency = (entry.get("observed") or {}).get("currency") or currency
+            # 实测稳不稳、有没有推翻官网价：设置页据此标出"官网价与实际不符"。
             observed.append({
                 "kind": kind,
                 "endpoint": endpoint,
-                "currency": (entry.get("observed") or {}).get("currency") or currency,
+                "currency": observed_currency,
+                "stable": runninghub_cost_book.is_stable(summary),
+                "officialStale": _observed_overrules_official(
+                    entry, summary, observed_currency, kind, endpoint, site
+                ),
                 **summary,
             })
     official = load_runninghub_official_prices(site=site)
@@ -22504,6 +22573,8 @@ async def create_canvas_image_task(payload: OnlineImageRequest, request: Request
         # 否则收口时拿不到，样本全落进“未分桶”，1k/2k/4k 会混在一起取中位数。
         "resolution": payload.resolution or payload.size,
         "promptChars": len(str(payload.prompt or "")),
+        # 本次要几张：只用于标注实扣样本是否可比，金额本身已是这一次调用的总扣费。
+        "quantity": payload.n,
     })
     request.state.usage_event = event
     upstream_context = upstream_context_for_profile_id(
