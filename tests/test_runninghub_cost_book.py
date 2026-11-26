@@ -249,6 +249,70 @@ class ObservedBucketSelectionTests(unittest.TestCase):
         self.assertEqual(cb.observed_result(entry, bucket="")["samples"], 1)
 
 
+class ResolutionIsolationTests(unittest.TestCase):
+    """1k/2k/4k 各自计价：任何一档都不能借用另一档的样本。
+
+    真实事故：节点上留着的 ``width/height=1024`` 盖掉了 Composer 里选的 ``2k``，
+    估价被算成 1k 档，于是切 1k/2k/4k 金额纹丝不动；另一条路是空分桶被当成
+    “全部样本”，拿 1k 的 0.03 去报 2k。两条都必须被钉死。
+    """
+
+    def _entry(self):
+        entry = None
+        for _ in range(3):
+            entry = cb.apply_observed(entry, 0.03, "1k", 1.0, "USD")
+        for _ in range(3):
+            entry = cb.apply_observed(entry, 0.04, "2k", 2.0, "USD")
+        return entry
+
+    def test_each_resolution_reads_its_own_samples(self):
+        entry = self._entry()
+        self.assertEqual(cb.observed_result(entry, bucket="1k")["amount"], 0.03)
+        self.assertEqual(cb.observed_result(entry, bucket="2k")["amount"], 0.04)
+
+    def test_resolution_without_samples_refuses_other_tiers(self):
+        # 4k 没跑过：绝不能拿 1k/2k 的价顶替，必须交给官网价那一档。
+        self.assertIsNone(cb.observed_result(self._entry(), bucket="4k"))
+
+    def test_empty_bucket_does_not_merge_tiered_samples(self):
+        # 分辨率未知且没有可推断的兜底档：只认未分桶样本，不合并 1k/2k。
+        entry = cb.apply_observed(self._entry(), 0.09, "", 9.0, "USD")
+        result = cb.observed_result(entry, bucket="")
+        self.assertEqual(result["amount"], 0.09)
+        self.assertEqual(result["samples"], 1)
+
+    def test_empty_bucket_uses_inferred_fallback_and_says_so(self):
+        entry = self._entry()
+        result = cb.observed_result(entry, bucket="", fallback_bucket="2k")
+        self.assertEqual(result["amount"], 0.04)
+        self.assertEqual(result["bucket"], "2k")
+        self.assertIn("2K", result["note"])
+
+    def test_estimate_infers_tier_when_only_one_resolution_was_run(self):
+        # 只跑过 1k：分辨率缺失时按 1k 估算，而不是拿未分桶样本或猜 2k。
+        entry = None
+        for _ in range(3):
+            entry = cb.apply_observed(entry, 0.03, "1k", 1.0, "USD")
+        self.assertEqual(cb._infer_bucket("", entry["observed"]["samples"]), "1k")
+        result = cb.estimate(entry, quantity=1, res="", bucket="")
+        self.assertEqual(result["source"], cb.SOURCE_OBSERVED)
+        self.assertEqual(result["amount"], 0.03)
+        self.assertIn("1K", result["note"])
+
+    def test_estimate_does_not_infer_when_several_resolutions_mixed(self):
+        # 1k/2k 都跑过：无从判断本次是哪档，宁可交给官网价，也不能瞎猜。
+        entry = self._entry()
+        self.assertEqual(cb._infer_bucket("", entry["observed"]["samples"]), "")
+        result = cb.estimate(entry, quantity=1, res="", bucket="")
+        self.assertEqual(result["source"], cb.SOURCE_UNKNOWN)
+
+    def test_pixel_label_maps_to_the_same_tier_as_its_shortcut(self):
+        # 2048x2048 与 2k 必须落进同一个桶，两条入口不能算出两个价。
+        self.assertEqual(cb.resolution_bucket("2048x2048"), cb.resolution_bucket("2k"))
+        self.assertEqual(cb.resolution_bucket("1024x1024"), "1k")
+        self.assertEqual(cb.resolution_bucket("4096x4096"), "4k")
+
+
 class PriorityTests(unittest.TestCase):
     """实扣 → 手工价 → 官方价 → unknown；用户定的规则是“永远以实测为准”。"""
 

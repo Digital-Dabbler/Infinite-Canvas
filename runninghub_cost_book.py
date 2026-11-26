@@ -393,18 +393,24 @@ def _clean_samples(rows: Any) -> List[Dict[str, Any]]:
     return clean
 
 
-def observed_summary(rows: Any, bucket: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def observed_summary(
+    rows: Any, bucket: Optional[str] = None, *, single_bucket: bool = False
+) -> Optional[Dict[str, Any]]:
     """把样本收敛成 ``{count, median, p25, p75, low, high, quantity, quantityUniform}``。
 
     ``bucket`` 为空时用全部样本。某个桶还没有样本时**不拿别的桶顶替**：那会把
     长提示词的估值报低好几倍，调用方应退回到“全部样本”并如实标注。
+
+    ``single_bucket=True`` 表示“只看这一个桶，别合并别的桶”；``bucket`` 为空时即为
+    “只看还没分桶的样本”。估价走这个模式（见 :func:`observed_result`），后台展示
+    仍用默认模式看全量走势。
 
     金额是**每次调用的总扣费**，不是单价。同时统计这批样本是在多少个结果下跑出来的：
     ``quantityUniform`` 为真才敢说“这就是跑这么多次的价”，混了不同数量就只是个参考。
     """
     clean = _clean_samples(rows)
     wanted = str(bucket or "").strip()
-    if wanted:
+    if wanted or single_bucket:
         clean = [row for row in clean if row["bucket"] == wanted]
     if not clean:
         return None
@@ -525,7 +531,9 @@ def _has_resolution_bucket(rows: Any) -> bool:
     return False
 
 
-def observed_result(entry: Optional[Dict[str, Any]], bucket: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def observed_result(
+    entry: Optional[Dict[str, Any]], bucket: Optional[str] = None, fallback_bucket: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
     """实扣栏给出的估价；没有样本返回 None 交给下一档。
 
     收敛规则（用户定的兜底策略：不管一开始价格怎么定的，跑过几次后以实扣为准）：
@@ -536,6 +544,11 @@ def observed_result(entry: Optional[Dict[str, Any]], bucket: Optional[str] = Non
 
     这样定额模型（样本全是同一个数）会收敛成单值，token 模型（样本散开）会如实
     给区间——**不需要知道模型属于哪种计费类型**，样本自己会说话。
+
+    ``bucket`` 为空表示“本次调用的分桶键无从得知”，此时不能断言样本属于哪一档：
+    * 给了 ``fallback_bucket``：改为查这一档，并在说明里点明是用它代替；
+    * 没给：只把“也是未分桶”的样本当成可用的全局结论，**绝不合并有档位的样本**
+      ——否则 1k 的价会被拿去报 2k。
     """
     if not isinstance(entry, dict):
         return None
@@ -544,13 +557,19 @@ def observed_result(entry: Optional[Dict[str, Any]], bucket: Optional[str] = Non
         return None
     rows = observed.get("samples")
     currency = normalize_currency(observed.get("currency") or DEFAULT_CURRENCY)
-    summary = observed_summary(rows, bucket=bucket)
+    wanted = str(bucket or "").strip()
+    substituted = ""
+    if not wanted:
+        wanted = str(fallback_bucket or "").strip()
+        if wanted:
+            substituted = wanted
+    summary = observed_summary(rows, bucket=wanted, single_bucket=True)
     exact_bucket = True
-    if summary is None and str(bucket or "").strip() and _has_resolution_bucket(rows):
+    if summary is None and wanted and _has_resolution_bucket(rows):
         # 该分辨率档还没有样本，但别的分辨率档有：**不拿别的分辨率顶替**。
         # 1k 的 0.03 拿去报 4k 会低报一个数量级，宁可退回官网价（调用方下一档）。
         return None
-    if summary is None and str(bucket or "").strip():
+    if summary is None and wanted:
         # 该长度档还没有样本：退回全部样本，但要标注，不能假装精确。
         summary = observed_summary(rows)
         exact_bucket = False
@@ -577,6 +596,8 @@ def observed_result(entry: Optional[Dict[str, Any]], bucket: Optional[str] = Non
         amount = low
     if not exact_bucket:
         note = f"{note}；该档尚无实测，按全部样本估算"
+    if substituted:
+        note = f"{note}；本次分辨率未知，按 {bucket_label(substituted)} 的实测估算"
     # 实扣样本是**那一次调用的总扣费**，不是单价：数量已经在账里了，绝不能再乘一遍。
     return _make_result(
         amount,
@@ -586,7 +607,7 @@ def observed_result(entry: Optional[Dict[str, Any]], bucket: Optional[str] = Non
         SOURCE_OBSERVED,
         samples=count,
         currency=currency,
-        bucket=str(bucket or "") if exact_bucket else "",
+        bucket=str(wanted) if exact_bucket else "",
         note=note,
         # 这批样本是不是同一数量下跑出来的（一致才能说“这就是跑这么多次的价”）。
         quantity=summary.get("quantity") or 0,
@@ -821,6 +842,27 @@ def official_disagrees(observed: Optional[Dict[str, Any]], official: Optional[Di
     return abs(measured - quoted) / quoted > OFFICIAL_STALE_TOLERANCE
 
 
+def _infer_bucket(res: Any, rows: Any) -> str:
+    """本次分辨率没带过来时，从已有样本的分档推断本次属于哪一档。
+
+    Composer 里的分辨率经常还是默认的 ``auto``（新画布的默认值），但样本已经按
+    1k/2k/4k 分好了：这时如果拿“未分桶样本”或“全部样本”去估，用户看到的永远是
+    老价格。规则——只用**唯一确定了某个分辨率**的样本推断（只有 1k 样本就说明跑的是
+    1k）；有多个分辨率并存、或历史上写过比例值（``""`` 桶遗留），就什么都不推，
+    宁可显示官网价，也不能拿 1k 的价去报 2k。
+    """
+    if str(res or "").strip():
+        return ""
+    seen = set()
+    for row in _clean_samples(rows):
+        value = str(row.get("bucket") or "")
+        if value in RESOLUTION_BUCKET_NAMES:
+            seen.add(value)
+    if len(seen) == 1:
+        return next(iter(seen))
+    return ""
+
+
 def estimate(
     entry: Optional[Dict[str, Any]],
     quantity: Any = None,
@@ -834,7 +876,11 @@ def estimate(
     一并写进悬浮说明，实扣永远不被手工价伪装成别的数。
     """
     manual = manual_result(entry, quantity)
-    observed = observed_result(entry, bucket=bucket)
+    fallback = ""
+    if not str(bucket or "").strip():
+        observed_rows = (entry or {}).get("observed") if isinstance(entry, dict) else None
+        fallback = _infer_bucket(res, (observed_rows or {}).get("samples"))
+    observed = observed_result(entry, bucket=bucket, fallback_bucket=fallback)
     official = official_result(entry, quantity, res)
     if observed:
         result = dict(observed)

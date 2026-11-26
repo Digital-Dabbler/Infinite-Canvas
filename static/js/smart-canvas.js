@@ -8089,10 +8089,12 @@ function syncRunButtonState(node=composerActionNode()){
 // 当前 Composer 若走 RunningHub，返回本次调用的估价身份 {kind,id,quantity,multiplier}；否则 null（徽标隐藏）。
 // quantity 是"单次提交"的计费量（视频=时长秒），multiplier 是本次点击要提交的次数（图片张数）。
 function runningHubPriceResolution(source=null){
-    // 预算价用的分辨率标签：优先 Composer 的宽高，其次 "2k"/"1k" 这类档位标签。
-    // 官方分档价按输出像素定价，传对档位才不会高估或低估，所以这里把能拿到的
-    // 尺寸信息一并交给后端，拿不准时传空串、由后端保留区间。
-    // 节点 runSettings 里可能残留空白/历史值，一律当没填，避免盖掉当前 Composer 的选择。
+    // 结算档位优先：resolution 就是这次真正提交给平台的档位（1k/2k/4k），
+    // 分桶与选档都必须按它来。
+    //
+    // 曾经这里优先用 Composer 的宽高，结果 2k 档的节点里残留着 width/height=1024，
+    // 估价被算成 1024x1024 → 1k 档 → 永远显示 1k 的 $0.03，用户切 2k/4k 都不变。
+    // 宽高只是**没有档位时**的兜底（自定义尺寸），而且必须是本次真的会提交的值。
     const src = source || {};
     const pick = (...values) => {
         for(const value of values){
@@ -8102,13 +8104,15 @@ function runningHubPriceResolution(source=null){
         }
         return null;
     };
+    const badge = String(pick(src.resolution, settings?.resolution) || '').trim();
+    // __custom_dimensions__ 是"按自定义宽高提交"的内部标记，本身不是档位。
+    if(badge && badge !== '__custom_dimensions__') return badge;
     const width = Number(pick(src.imageWidth, src.width, settings?.imageWidth, settings?.width));
     const height = Number(pick(src.imageHeight, src.height, settings?.imageHeight, settings?.height));
     if(Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0){
         return `${Math.round(width)}x${Math.round(height)}`;
     }
-    const label = String(pick(src.imageSize, src.size, src.resolution, settings?.imageSize, settings?.resolution) || '').trim();
-    return /^\d+(\.\d+)?x\d+(\.\d+)?$/i.test(label) ? '' : label;
+    return '';
 }
 function runningHubPriceModelId(source){
     // 估价按"模型键"查价：优先取 Composer 当前模型，不在该 provider 清单里时才退回清单首项。
