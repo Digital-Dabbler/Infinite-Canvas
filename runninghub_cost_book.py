@@ -39,8 +39,21 @@ KINDS = {"model", "app", "workflow"}
 # 每个端点最多保留的实扣样本数（FIFO，只存金额 > 0 的记录）。
 OBSERVED_SAMPLE_CAP = 60
 
+# 实扣样本的分桶维度：**分辨率优先**，提示词长度只在没有分辨率信息时兜底。
+#
+# 用户实测确认（2026-11-26）：RunningHub 标准模型按 resolution 计费，官网明码
+# nano-banana-2.1 的 1k=0.03 / 2k=0.04 / 4k=0.1。只按提示词长度分桶会把 1k 和 2k
+# 的扣费混在一个桶里取中位数，于是不论选 1k/2k/4k 都报同一个价——那正是用户报的 bug。
+#
+# 分辨率桶用官网自己的档位名（与 /openapi/v2 的 resolution 枚举一致）。
+# 8k 也单列：画布的图片分辨率选项里有 8k，它的价格与 4k 不是一回事，混进 4k 会把
+# 4k 的中位数抬高一个数量级。``auto`` 单列同理：平台自己挑档位，扣费不属于任何一档，
+# 否则 auto 的扣费会混进某一档把那一档的中位数带偏。
+RESOLUTION_BUCKETS: Tuple[str, ...] = ("1k", "2k", "4k", "8k", "auto")
+RESOLUTION_BUCKET_NAMES = RESOLUTION_BUCKETS
+
 # 提示词长度分桶（B 方案）：少于 500 字 / 500~2000 字 / 多于 2000 字。
-# 边界集中在这里定义，样本落库时把桶名一起写进记录，之后改这里不会让历史样本判错档。
+# 只在调用方拿不到分辨率（例如个别视频/工作流任务）时才作为分桶依据。
 PROMPT_BUCKETS: Tuple[Tuple[str, int], ...] = (
     ("short", 500),
     ("medium", 2000),
@@ -49,6 +62,13 @@ PROMPT_BUCKET_MEDIUM = "medium"
 PROMPT_BUCKET_LARGE = "large"
 # 合法桶名集合（_clean_samples 用它校验落库的桶，非法值一律当“未分桶”）。
 PROMPT_BUCKET_NAMES = tuple(name for name, _ in PROMPT_BUCKETS) + (PROMPT_BUCKET_LARGE,)
+# 两类桶名合起来才是账本里允许出现的值。
+BUCKET_NAMES = RESOLUTION_BUCKET_NAMES + PROMPT_BUCKET_NAMES
+
+# 分桶规则版本。``bucket_runninghub_observed_book()`` 只在账本记录的版本低于它时
+# 才重新归位存量样本——规则升级（例如从“只按提示词长度”改成“按分辨率优先”）后
+# 老账号的旧样本也能补对档位，而不需要用户手工删账本。
+BUCKET_RULE_VERSION = 2
 
 # 样本数到多少才认为实测区间可信（与前端文案阈值一起用）。
 OBSERVED_RELIABLE_SAMPLES = 3
@@ -133,7 +153,7 @@ def empty_book() -> Dict[str, Any]:
 
 # 账本顶层除 entries 外的元信息（迁移标记、更新时间）要原样带下去，
 # 否则每次读盘都会把它们丢掉，迁移与分桶标记就会反复重跑。
-_BOOK_META_KEYS = ("migrated_at", "bucketed_at", "updated_at")
+_BOOK_META_KEYS = ("migrated_at", "bucketed_at", "bucket_rule_version", "updated_at")
 
 
 def normalize_book(raw: Any) -> Dict[str, Any]:
@@ -163,6 +183,10 @@ def normalize_book(raw: Any) -> Dict[str, Any]:
                 kept = dict(observed)
                 kept["samples"] = samples
                 kept["count"] = len(samples)
+                # summary 是 estimate 判断“实扣档是否可用”的唯一依据，必须由样本
+                # 现算而不是信盘上的旧值：写样本的路径不一定重算它，样本被截断或
+                # 币种切换后旧 summary 还会指向已经不存在的样本。
+                kept["summary"] = observed_summary(samples)
                 row["observed"] = kept
             else:
                 row.pop("observed", None)
@@ -229,6 +253,53 @@ def usage_from_response(raw_response: Any) -> Optional[Dict[str, Any]]:
 # --- 提示词分桶 -------------------------------------------------------------
 
 
+def resolution_bucket(res: Any) -> str:
+    """把本次分辨率标签归到 ``1k`` / ``2k`` / ``4k``；认不出返回空串。
+
+    官网档位名就是这三个词（``/openapi/v2`` 的 resolution 枚举）。画布上也可能存
+    具体像素（``2048x2048``）或画幅（``1.5K``），统一按百万像素就近归到三档之一：
+
+    * <= 2.36MP（约 1k 档）→ ``1k``
+    * <= 8MP（约 2k 档）→ ``2k``
+    * 更大 → ``4k``
+
+    边界取在官方档位名的交界处（1k≈1.05MP、2k≈4.19MP、4k≈16.8MP），不靠猜。
+    """
+    text = str(res or "").strip()
+    if not text:
+        return ""
+    lowered = text.lower()
+    # “自动”是平台自己挑档位，单独成桶；它不是“没拿到分辨率”，不能退到提示词桶。
+    if lowered in ("auto", "default", "自动"):
+        return "auto"
+    # 先认显式的 1k/2k/4k/8k 写法（含 "1K"、"1 k"、"resolution: 2k"）。
+    match = re.search(r"(?<![0-9.])([1248])\s*k(?![a-z0-9])", lowered)
+    if match:
+        return f"{match.group(1)}k"
+    megapixels = _res_megapixels(text)
+    if megapixels is None:
+        return ""
+    if megapixels <= 2.36:
+        return "1k"
+    if megapixels <= 8.0:
+        return "2k"
+    if megapixels <= 30.0:
+        return "4k"
+    return "8k"
+
+
+def sample_bucket(res: Any = None, prompt: Any = None) -> str:
+    """决定这次扣费归到哪个桶：分辨率优先，其次提示词长度，都没有返回空串。
+
+    分辨率是 RunningHub 标准模型的真实计价维度，必须在第一优先级——按提示词长度
+    给按分辨率计费的模型分桶，等于把 1k 和 2k 的扣费混在一起取中位数。
+    """
+    by_res = resolution_bucket(res)
+    if by_res:
+        return by_res
+    return prompt_bucket(prompt)
+
+
 def prompt_bucket(prompt: Any) -> str:
     """按提示词长度分桶；空提示词归到 short 桶（真实扣费通常按最小档计）。
 
@@ -251,6 +322,16 @@ def prompt_bucket(prompt: Any) -> str:
         if length < limit:
             return name
     return PROMPT_BUCKET_LARGE
+
+
+def bucket_label(bucket: Any) -> str:
+    """桶的中文说明，给悬浮提示用（分辨率桶与提示词长度桶都能认）。"""
+    name = str(bucket or "").strip()
+    if name == "auto":
+        return "自动分辨率"
+    if name in RESOLUTION_BUCKET_NAMES:
+        return f"{name.upper()} 分辨率"
+    return prompt_bucket_label(name)
 
 
 def prompt_bucket_label(bucket: Any) -> str:
@@ -284,7 +365,7 @@ def _clean_samples(rows: Any) -> List[Dict[str, Any]]:
         if amount is None or amount <= 0:
             continue
         bucket = str(row.get("bucket") or "").strip()
-        if bucket not in PROMPT_BUCKET_NAMES:
+        if bucket not in BUCKET_NAMES:
             bucket = ""
         try:
             at = float(row.get("at") or 0)
@@ -383,6 +464,14 @@ def has_event_sample(entry: Optional[Dict[str, Any]], event_id: Any) -> bool:
     return False
 
 
+def _has_resolution_bucket(rows: Any) -> bool:
+    """样本里是否已经存在“按分辨率分好的”桶（说明这个模型是按分辨率计费的）。"""
+    for row in _clean_samples(rows):
+        if str(row.get("bucket") or "") in RESOLUTION_BUCKET_NAMES:
+            return True
+    return False
+
+
 def observed_result(entry: Optional[Dict[str, Any]], bucket: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """实扣栏给出的估价；没有样本返回 None 交给下一档。"""
     if not isinstance(entry, dict):
@@ -394,6 +483,10 @@ def observed_result(entry: Optional[Dict[str, Any]], bucket: Optional[str] = Non
     currency = normalize_currency(observed.get("currency") or DEFAULT_CURRENCY)
     summary = observed_summary(rows, bucket=bucket)
     exact_bucket = True
+    if summary is None and str(bucket or "").strip() and _has_resolution_bucket(rows):
+        # 该分辨率档还没有样本，但别的分辨率档有：**不拿别的分辨率顶替**。
+        # 1k 的 0.03 拿去报 4k 会低报一个数量级，宁可退回官网价（调用方下一档）。
+        return None
     if summary is None and str(bucket or "").strip():
         # 该长度档还没有样本：退回全部样本，但要标注，不能假装精确。
         summary = observed_summary(rows)
@@ -456,21 +549,27 @@ def official_result(
         return None
     currency = normalize_currency(official.get("currency") or DEFAULT_CURRENCY)
     billing = str(official.get("billing") or "fixed").strip().lower()
+    tiers = official.get("tiers")
+    if not tiers:
+        # 落盘只有档位名的写法（notes = {"1k": 0.03, "2k": 0.04, ...}）时同样要按档收敛，
+        # 否则 1k/2k/4k 会被压成 unit 单一价，任何分辨率都报最低档。
+        notes = official.get("notes")
+        if isinstance(notes, dict) and len(notes) > 1:
+            tiers = notes
+    picked = _pick_tier(tiers, res) if tiers else None
     unit = as_money(official.get("unit"))
-    if unit is None or unit <= 0:
+    if (unit is None or unit <= 0) and picked is None:
         return None
     factor = 1.0 if billing == "fixed" else _quantity(quantity, official.get("default_quantity"))
-    amount = unit * factor
-    low_unit = as_money(official.get("low"))
-    high_unit = as_money(official.get("high"))
-    low = (low_unit * factor) if (low_unit and low_unit > 0) else amount
-    high = (high_unit * factor) if (high_unit and high_unit > 0) else amount
-    tiers = official.get("tiers")
-    if tiers:
-        picked = _pick_tier(tiers, res)
-        if picked is not None:
-            low = high = picked * factor
-            amount = low
+    if picked is not None:
+        # 挑到具体档位：这一档就是本次的价，区间收敛成一个点。
+        amount = low = high = picked * factor
+    else:
+        amount = unit * factor
+        low_unit = as_money(official.get("low"))
+        high_unit = as_money(official.get("high"))
+        low = (low_unit * factor) if (low_unit and low_unit > 0) else amount
+        high = (high_unit * factor) if (high_unit and high_unit > 0) else amount
     if low > high:
         low, high = high, low
     return _make_result(

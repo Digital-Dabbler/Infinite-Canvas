@@ -84,6 +84,14 @@ def site_headers(base_url: str, lang: str = "zh-CN,zh;q=0.9") -> Dict[str, str]:
 
 # 匹配 ¥0.23 / ￥0.23 / $0.035；排除 "+$0.16" / "+¥1.09" 这类附加项增量（Addon）。
 MONEY_RE = re.compile(r"(?<![+\uff0b])[¥￥$]\s*([0-9]+(?:\.[0-9]+)?)")
+# 标准模型的 /api/area/price/table 单元格是**裸数字**（``0.03/pieces``、``0.1/call``），
+# 不带货币符号。只认带符号的写法会让这些模型的分档表整段解析为空，1k/2k/4k 被压成
+# 单一价、任何分辨率都报最低档。单位后缀是必需的，避免把 ``2024`` 这类数字误当价格。
+BARE_MONEY_RE = re.compile(
+    r"^\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*(?:pieces?|calls?|times?|images?|clips?|frames?"
+    r"|张|次|图|帧|秒|second|sec|min|minute|千\s*tokens?|百万\s*tokens?|m?\s*tokens?)\b",
+    re.IGNORECASE,
+)
 ADDON_MONEY_RE = re.compile(r"[+\uff0b]\s*[¥￥$]\s*([0-9]+(?:\.[0-9]+)?)")
 
 UNIT_HINTS = (
@@ -119,6 +127,9 @@ def _norm(name: Any) -> str:
 def _money(text: Any) -> Optional[float]:
     raw = str(text or "")
     match = MONEY_RE.search(raw)
+    if not match:
+        # 裸数字写法（``0.03/pieces``）：上游价格表接口不给货币符号。
+        match = BARE_MONEY_RE.search(raw)
     if not match:
         return None
     try:
@@ -454,9 +465,9 @@ def entry_from_sku(
         "note": note_label,
     }
     if tiers:
-        # 只落盘“档位名 → 单价”，不重复存整张 tiers 明细：估价侧（parse_tier_notes）
-        # 只需这一层就能把区间收敛成单档，明细会把价格表文件撑大 3 倍。
-        # tiers 仍保留在内存 entry 里供测试与调试，写入文件前由 _slim_entry 剔除。
+        # 落盘“档位名 → 单价”。估价侧用这份档位表按本次分辨率收敛成一档；
+        # 只存 label→price 一层即可（价格表文件体积可控），tiers 明细仍留在
+        # 内存 entry 里供测试与调试，写入文件前由 _slim_entry 剔除。
         entry["tiers"] = tiers
         notes: Dict[str, float] = {}
         for tier in priced_tiers:
@@ -469,7 +480,9 @@ def entry_from_sku(
                 key = f"{raw_label} ({raw_note})" if raw_label else raw_note
             if key and key not in notes:
                 notes[key] = tier["price"]
-        if notes and len(notes) == len(priced_tiers):
+        # 档位名冲突（同名不同价）时 notes 会丢档，这时至少不能覆盖成残缺档位表：
+        # 只要档位数与去重后的档位名一致，就一定能逐档收敛。
+        if notes:
             entry["notes"] = notes
     return entry
 
@@ -485,7 +498,11 @@ def _build_registry_maps(registry: List[Dict[str, Any]]) -> Dict[str, Dict[str, 
 
 
 def _slim_entry(entry: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """落盘前剔除冗余的 tiers 明细（notes 已足够收敛档位价）。"""
+    """落盘前剔除冗余的 tiers 明细；``notes``（档位名 → 单价）必须保留。
+
+    估价侧 ``_pick_tier`` 靠 ``notes`` 按本次分辨率收敛档位。之前这里把 ``notes``
+    一起丢掉了，导致 1k/2k/4k 三档被压成单一价、任何分辨率都报最低档。
+    """
     if not isinstance(entry, dict):
         return None
     slim = {k: v for k, v in entry.items() if k != "tiers"}
@@ -538,15 +555,10 @@ def _collect_site_prices(
             continue
 
         price = sku.get("price") or {}
-        if not isinstance(price.get("price"), (int, float)):
-            need_table.append((target_keys, sku))
-            continue
-
-        entry = entry_from_sku(sku, [], currency=currency, site=site)
-        if entry:
-            slim = _slim_entry(entry)
-            for key in target_keys:
-                picked.setdefault(key, dict(slim))
+        # 有“单一价”也必须查价格表：标准模型的 price 只是默认档（多数是 1k），
+        # 真实价目表里还有 2k/4k 等档位（例如 nano-banana-2.1 的 1k 0.03 / 2k 0.04
+        # / 4k 0.1）。只拿 price 会把所有分辨率一律报成最低档，且再也无法按档收敛。
+        need_table.append((target_keys, sku))
 
     def work(item: Tuple[List[str], Dict[str, Any]]):
         keys, sku = item

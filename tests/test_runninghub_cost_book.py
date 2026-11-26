@@ -91,6 +91,65 @@ class PromptBucketTests(unittest.TestCase):
         self.assertTrue(cb.prompt_bucket_label("large"))
 
 
+class ResolutionBucketTests(unittest.TestCase):
+    """分辨率优先分桶——修的就是“1k/2k/4k 价格都一样”那个 bug。"""
+
+    def test_labels_map_to_official_tiers(self):
+        self.assertEqual(cb.resolution_bucket("1k"), "1k")
+        self.assertEqual(cb.resolution_bucket("2K"), "2k")
+        self.assertEqual(cb.resolution_bucket("4k"), "4k")
+        self.assertEqual(cb.resolution_bucket("8k"), "8k")
+
+    def test_pixel_sizes_map_to_the_nearest_tier(self):
+        self.assertEqual(cb.resolution_bucket("1024x1024"), "1k")
+        self.assertEqual(cb.resolution_bucket("1280x720"), "1k")
+        self.assertEqual(cb.resolution_bucket("2048x2048"), "2k")
+        self.assertEqual(cb.resolution_bucket("4096x4096"), "4k")
+        self.assertEqual(cb.resolution_bucket("7680x4320"), "8k")
+
+    def test_auto_is_its_own_bucket(self):
+        # 自动档由平台决定分辨率，扣费不属于任何一档；不能退化成提示词桶。
+        self.assertEqual(cb.resolution_bucket("auto"), "auto")
+        self.assertEqual(cb.resolution_bucket(" Auto "), "auto")
+        self.assertEqual(cb.sample_bucket("auto", 10), "auto")
+
+    def test_unreadable_labels_fall_back_to_prompt_length(self):
+        self.assertEqual(cb.resolution_bucket("__custom_dimensions__"), "")
+        self.assertEqual(cb.resolution_bucket("adaptive"), "")
+        self.assertEqual(cb.sample_bucket("__custom_dimensions__", 10), "short")
+        self.assertEqual(cb.sample_bucket(None, 1200), "medium")
+
+    def test_resolution_wins_over_prompt_length(self):
+        self.assertEqual(cb.sample_bucket("2k", 10), "2k")
+        self.assertEqual(cb.sample_bucket("2048x2048", 3000), "2k")
+
+    def test_samples_in_different_resolutions_do_not_share_a_median(self):
+        # 官网 1k=$0.03、2k=$0.04；两个档位各自取自己的中位数，不能混算成 0.03。
+        entry = None
+        for _ in range(3):
+            entry = cb.apply_observed(entry, 0.03, cb.sample_bucket("1k", 20), 1.0, "USD")
+        for _ in range(2):
+            entry = cb.apply_observed(entry, 0.04, cb.sample_bucket("2k", 20), 2.0, "USD")
+        one_k = cb.observed_result(entry, bucket="1k")
+        two_k = cb.observed_result(entry, bucket="2k")
+        self.assertAlmostEqual(one_k["amount"], 0.03)
+        self.assertAlmostEqual(two_k["amount"], 0.04)
+
+    def test_resolution_without_samples_does_not_borrow_another_tier(self):
+        # 只跑过 1k 时问 4k，必须说“没有”而不是拿 1k 的 0.03 顶替（会低报一个数量级）。
+        entry = None
+        for _ in range(3):
+            entry = cb.apply_observed(entry, 0.03, "1k", 1.0, "USD")
+        self.assertIsNone(cb.observed_result(entry, bucket="4k"))
+
+    def test_estimate_falls_back_to_the_official_tier(self):
+        entry = {"observed": {"samples": [{"amount": 0.03, "bucket": "1k", "at": 1.0}], "count": 1},
+                 "official": {"tiers": {"1k": 0.03, "2k": 0.04, "4k": 0.1}, "currency": "USD"}}
+        four_k = cb.estimate(entry, res="4k", bucket="4k")
+        self.assertEqual(four_k["source"], cb.SOURCE_OFFICIAL)
+        self.assertAlmostEqual(four_k["amount"], 0.1)
+
+
 class ObservedSampleTests(unittest.TestCase):
     def test_apply_appends_and_recomputes_percentiles(self):
         entry = cb.apply_observed(None, 0.068, "medium", 1000.0, "USD", event_id="ev-1")

@@ -15991,17 +15991,21 @@ def save_runninghub_cost_book(book):
     return payload
 
 def bucket_runninghub_observed_book():
-    """按事件参数给账本里没分桶的实扣样本补上提示词长度桶，只做一次且幂等。
+    """按事件参数给账本里没分桶的实扣样本补上分辨率桶（没有分辨率才用提示词长度）。
 
-    早期写入路径只记金额、没记提示词字数（或无事件参数），这些样本落在 ``bucket``
-    为空的位置，读的时候会被当作“任意长度”一起统计。能查到字数的按真实长度归位；
-    查不到的就留在空桶，继续只用于“全部样本”兜底，绝不猜成某一档。
+    早期写入路径只记金额、没记分辨率与提示词字数，这些样本落在 ``bucket`` 为空的
+    位置，读的时候会被当作“任意档位”一起统计——1k 的 0.03 与 2k 的 0.04 混在一个
+    中位数里，于是不论选哪档都报同一个价。能查到分辨率的按真实档位归位；只有字数
+    的按长度归位；两样都查不到的就留在空桶，继续只用于“全部样本”兜底，绝不猜。
+    账本里记 ``bucket_rule_version``：规则升级后（如改成按分辨率优先）版本低于
+    ``BUCKET_RULE_VERSION`` 会重跑一次，让旧样本补对档位，不需要用户手工删账本。
     """
     with RUNNINGHUB_PRICING_LOCK:
         book = load_runninghub_cost_book()
-        if book.get("bucketed_at"):
+        if int(book.get("bucket_rule_version") or 0) >= runninghub_cost_book.BUCKET_RULE_VERSION:
             return
-        chars_by_event = {}
+        # event_id -> (分辨率, 提示词字数)；缺哪项就是 None。
+        shape_by_event = {}
         try:
             for event in usage_events() or []:
                 if not isinstance(event, dict):
@@ -16014,10 +16018,13 @@ def bucket_runninghub_observed_book():
                 try:
                     chars = int(chars)
                 except (TypeError, ValueError):
+                    chars = None
+                res = runninghub_resolution_for_event(event)
+                if chars is None and not res:
                     continue
-                chars_by_event[event_id] = chars
+                shape_by_event[event_id] = (res, chars)
         except Exception:
-            chars_by_event = {}
+            shape_by_event = {}
         changed = False
         for row in book["entries"].values():
             observed = row.get("observed") if isinstance(row, dict) else None
@@ -16033,17 +16040,20 @@ def bucket_runninghub_observed_book():
                 if str(sample.get("bucket") or "").strip():
                     next_samples.append(sample)
                     continue
-                chars = chars_by_event.get(str(sample.get("event_id") or "").strip())
-                if chars is None:
-                    # 查不到字数：留在空桶，只参与“全部样本”兜底，不猜档位。
+                res, chars = shape_by_event.get(str(sample.get("event_id") or "").strip()) or (None, None)
+                bucket = runninghub_cost_book.sample_bucket(res, chars)
+                if not bucket:
+                    # 分辨率和字数都查不到：留在空桶，只参与“全部样本”兜底，不猜档位。
                     next_samples.append(sample)
                     continue
-                next_samples.append({**sample, "bucket": runninghub_cost_book.prompt_bucket(chars), "bucketed": True})
+                next_samples.append({**sample, "bucket": bucket, "bucketed": True})
                 changed = True
             observed["samples"] = next_samples
         book["bucketed_at"] = time.time()
+        book["bucket_rule_version"] = runninghub_cost_book.BUCKET_RULE_VERSION
         payload = runninghub_cost_book.normalize_book(book)
-        payload["bucketed_at"] = book["bucketed_at"]
+        for meta in ("bucketed_at", "bucket_rule_version"):
+            payload[meta] = book[meta]
         _write_json_file(RUNNINGHUB_COST_BOOK_FILE, payload)
         RUNNINGHUB_ESTIMATE_CACHE.clear()
 
@@ -16173,13 +16183,14 @@ def runninghub_cost_entry(profile_id, kind, entry_id, book=None):
                 return row
     return None
 
-def record_runninghub_observed_cost(profile_id, kind, entry_id, amount, currency=None, prompt_chars=None, event_id=None):
+def record_runninghub_observed_cost(profile_id, kind, entry_id, amount, currency=None, prompt_chars=None, event_id=None, res=None):
     """把一次任务实扣记录进账本的 ``observed`` 栏（估价里最可信的一档）。
 
-    金额由上游响应的 ``thirdPartyConsumeMoney`` 给出，是绝对正确的真值；提示词
-    长度只用来决定落哪个桶（B 方案），让“提示词长短”这种系统性差异不会把估值
-    区间拉成一团。金额 <=0（失败/未扣费）直接忽略，不会污染样本。
-    ``event_id`` 让样本能回溯到用量事件，事后可据此补出提示词长度；它同时是一次
+    金额由上游响应的 ``thirdPartyConsumeMoney`` 给出，是绝对正确的真值。``res`` 是
+    本次分辨率（1k/2k/4k 或具体像素），RunningHub 标准模型按它计价，所以它是**主**
+    分桶维度；``prompt_chars`` 只在拿不到分辨率时才作次级依据。金额 <=0（失败/未扣费）
+    直接忽略，不会污染样本。
+    ``event_id`` 让样本能回溯到用量事件，事后可据此补出提示词长度/分辨率；它同时是一次
     扣费的去重键——同一个用量事件只能进样本一次，否则收口处多路调用会把同一笔钱
     记成两笔，实扣中位数直接翻倍。
     """
@@ -16187,7 +16198,7 @@ def record_runninghub_observed_cost(profile_id, kind, entry_id, amount, currency
     if not kind or not endpoint:
         return
     resolved_currency = currency or runninghub_profile_currency(profile_id)
-    bucket = runninghub_cost_book.prompt_bucket(prompt_chars) if prompt_chars is not None else ""
+    bucket = runninghub_cost_book.sample_bucket(res, prompt_chars)
     key = runninghub_cost_book.cost_key(profile_id, kind, endpoint)
     event_key = str(event_id or "").strip()
     with RUNNINGHUB_PRICING_LOCK:
@@ -16279,12 +16290,13 @@ def runninghub_estimate_for_profile(profile_id, kind, entry_id, quantity=None, r
     """按 手工价 → 实扣 → 官方价 给出预估；都没有时如实返回“费用待定”。
 
     ``entry_id`` 是画布上的模型/应用/工作流标识，内部会展开成官网 SKU 写法与端点名
-    逐个查账本；``res`` 是画布尺寸/分辨率标签，用于在官网分档价里挑档；``prompt_chars``
-    是本次提示词字数，用来选实扣样本的长度桶（B 方案）。
+    逐个查账本；``res`` 是分辨率（1k/2k/4k 或具体像素），RunningHub 标准模型按它计价，
+    所以它决定读哪个实扣桶、也决定挑官网哪一档；``prompt_chars`` 只在拿不到分辨率时
+    才作为次级分桶依据。
     """
     currency = runninghub_profile_currency(profile_id)
     site = "ai" if str(currency).upper() == "USD" else "cn"
-    bucket = runninghub_cost_book.prompt_bucket(prompt_chars)
+    bucket = runninghub_cost_book.sample_bucket(res, prompt_chars)
     cache_key = f"{profile_id}|{kind}|{entry_id}|{quantity}|{res or ''}|{bucket}|{currency}"
     now = time.monotonic()
     with RUNNINGHUB_PRICING_LOCK:
@@ -16295,11 +16307,17 @@ def runninghub_estimate_for_profile(profile_id, kind, entry_id, quantity=None, r
     # 而普通 Lock 不可重入，实扣落盘后紧接着估价就会自己把自己锁死。
     book = load_runninghub_cost_book()
     entry = runninghub_cost_entry(profile_id, kind, entry_id, book=book)
-    if entry is None and kind == "model":
-        # 账本里还没有这个模型：官网上有价就直接拿那一档兜底，让首次使用也有预估。
-        entry = {"official": runninghub_official_entry_for(entry_id, site=site)}
-        if not entry["official"]:
-            entry = None
+    if entry is None:
+        entry = {}
+    entry = dict(entry)
+    if kind == "model" and not entry.get("official"):
+        # 补上官网标价作为**只读兜底**，不写盘：某个分辨率档还没有实测样本时
+        # （例如只跑过 1k/2k，现在要跑 4k），要能退到官网那一档，而不是显示待定。
+        official = runninghub_official_entry_for(entry_id, site=site)
+        if official:
+            entry["official"] = official
+    if not entry:
+        entry = None
     result = runninghub_cost_book.estimate(
         entry, quantity=quantity, res=res, bucket=bucket
     )
@@ -16356,6 +16374,22 @@ def runninghub_response_usage(raw_response):
 def runninghub_money_from_usage(raw_usage):
     """上游 usage → 本次真实扣费金额（标准模型读 thirdPartyConsumeMoney）。"""
     return runninghub_cost_book.money_from_usage(raw_usage)
+
+def runninghub_resolution_for_event(event):
+    """从用量事件的参数快照里取本次分辨率（``1k``/``2k``/``4k`` 或具体像素）。
+
+    RunningHub 标准模型按 resolution 计费，所以实扣样本必须记下它是哪一档，
+    否则 1k 的 0.03 会被拿去报 4k。取不到返回 None，样本会落到“未分桶”，
+    只作全局兜底，绝不冒充某一档。
+    """
+    for holder in (event, (event or {}).get("params")):
+        if not isinstance(holder, dict):
+            continue
+        for key in ("resolution", "res", "size", "requested_size"):
+            value = str(holder.get(key) or "").strip()
+            if value:
+                return value
+    return None
 
 def runninghub_prompt_chars_for_event(event):
     """从用量事件的参数快照里取本次提示词字数，用于选实扣样本的长度桶。
@@ -16483,11 +16517,12 @@ def runninghub_record_event_cost(event, raw_usage):
     except Exception:
         return
 
-def runninghub_record_endpoint_cost(event, kind, entry_id, amount, prompt_chars=None):
+def runninghub_record_endpoint_cost(event, kind, entry_id, amount, prompt_chars=None, res=None):
     """把一次实扣按“实际调用端点”记进账本；拿不到金额或非 RunningHub 事件直接跳过。
 
     这是所有收口路径共用的唯一记账口：标准模型、图层拆分、应用/工作流都从
     这里进来，金额与端点归属只在一处判定，避免各分支各写一套把实扣记错模型。
+    ``res`` 是本次分辨率（RunningHub 标准模型按它计价），缺省时从事件参数快照里取。
     """
     try:
         if not isinstance(event, dict) or not event:
@@ -16510,6 +16545,7 @@ def runninghub_record_endpoint_cost(event, kind, entry_id, amount, prompt_chars=
                 prompt_chars if prompt_chars is not None
                 else runninghub_prompt_chars_for_event(event)
             ),
+            res=res if res is not None else runninghub_resolution_for_event(event),
             event_id=str(event.get("id") or ""),
         )
     except Exception:
@@ -22458,7 +22494,17 @@ async def run_canvas_image_task(task_id: str, payload: OnlineImageRequest, event
 async def create_canvas_image_task(payload: OnlineImageRequest, request: Request):
     # Validate any optional canvas target before opening a billable usage event.
     canvas_binding = require_canvas_task_editor(payload, request)
-    event = begin_usage_event(request, "image", payload.provider_id, payload.model, {"size": payload.size, "quality": payload.quality, "count": payload.n, "entry": "canvas"})
+    event = begin_usage_event(request, "image", payload.provider_id, payload.model, {
+        "size": payload.size,
+        "quality": payload.quality,
+        "count": payload.n,
+        "entry": "canvas",
+        # 实扣样本按分辨率分桶（RunningHub 标准模型按 resolution 计价），
+        # 提示词字数只在拿不到分辨率时作次级依据。这两项必须在建账时就落进事件，
+        # 否则收口时拿不到，样本全落进“未分桶”，1k/2k/4k 会混在一起取中位数。
+        "resolution": payload.resolution or payload.size,
+        "promptChars": len(str(payload.prompt or "")),
+    })
     request.state.usage_event = event
     upstream_context = upstream_context_for_profile_id(
         event.get("api_profile_id", ""),
@@ -22734,7 +22780,8 @@ async def create_canvas_psd_task(payload: CanvasPsdRequest, request: Request):
         "image",
         "runninghub",
         psd_layers.LAYER_DECOMPOSE_MODEL,
-        {"resolution": resolution, "count": max_images, "entry": "canvas-psd"},
+        {"resolution": resolution, "count": max_images, "entry": "canvas-psd",
+         "promptChars": len(str(payload.prompt or ""))},
     )
     request.state.usage_event = event
     upstream_context = upstream_context_for_profile_id(
