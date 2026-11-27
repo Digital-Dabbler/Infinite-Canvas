@@ -38,6 +38,7 @@ Infinite Canvas 是一个局域网、多用户、本地优先的 AI 创作工作
 | `tools/chrome-local-asset-importer/` | Chrome Manifest V3 本地素材采集扩展。 |
 | `tools/photoshop-asset-connector/` | Photoshop 24+ UXP 素材面板；全局 `DX` 命名空间，脚本加载顺序以 `index.html` 为准。 |
 | `tools/photoshop-canvas-bridge/` | Photoshop 与智能画布之间的桥接客户端。 |
+| `tools/launcher/` | 本地启动器：控制台只做遥控（Python 标准库 HTTP，127.0.0.1:47925 起），服务进程仍是 `main.py`；双击入口为根目录 `启动器.bat`。 |
 | `workflows/` | 内置 ComfyUI API 工作流与相邻 `.config.json` 字段映射；用户工作流放在 `workflows/custom/`。 |
 | `data/` | JSON 运行时状态。除任务明确要求外，不得将用户数据、会话、审计、生成任务或本机配置纳入提交。 |
 | `assets/`、`output/` | 上传、素材、生成结果和媒体缓存。均为运行时文件。 |
@@ -57,7 +58,7 @@ Infinite Canvas 是一个局域网、多用户、本地优先的 AI 创作工作
 .\python\python.exe main.py
 ```
 
-普通用户入口为 `run.bat`；它会启动服务、打开浏览器并在退出时 `pause`，自动化调试不要调用它。依赖安装必须对同一个解释器使用 `-m pip`：
+普通用户入口为 `run.bat`；它会启动服务、打开浏览器并在退出时 `pause`，自动化调试不要调用它。也可以双击 `启动器.bat`：它只打开本机控制台面板（`tools/launcher/`），真正的服务进程仍由面板拉起或被其托管，关掉面板不会停服务。依赖安装必须对同一个解释器使用 `-m pip`：
 
 ```powershell
 .\python\python.exe -m pip install -r requirements.txt

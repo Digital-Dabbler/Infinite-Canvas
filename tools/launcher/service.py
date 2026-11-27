@@ -1,0 +1,683 @@
+"""Infinite Canvas 服务托管。
+
+这个文件只管"服务"这一侧：拉起 / 停止 ``main.py``、记录真实状态。
+控制台（``console.py``）是遥控器：它调用这里的函数后立即返回，
+面板关掉不会影响服务；开机自启的 VBS 也是直接执行本文件的 ``--ensure``。
+
+设计约定（与 ``tools/daily-restart`` 保持一致）：
+
+* 只用 Python 标准库，不引入任何依赖 —— 本项目没有 Node，也没有 venv。
+* 不使用 WMI / ``tasklist`` / ``taskkill``：本机上它们会卡住 60~120 秒
+  （见 ``tools/daily-restart/restart-server.ps1`` 的注释）。查 PID 用
+  ``netstat -ano -p tcp``，结束进程用 ``ctypes`` 的 ``TerminateProcess``，
+  两者都是毫秒级。
+* 结束进程前必须确认那确实是本项目的服务：进程镜像在本项目目录内，
+  且 ``http://127.0.0.1:<port>/`` 返回的是本项目的登录跳转（或登录后的
+  首页），或者状态文件记录的正是这个 PID。绝不因为"端口被占"就杀进程。
+
+手动使用（排查时）：::
+
+    .\\python\\python.exe tools\\launcher\\service.py --status
+    .\\python\\python.exe tools\\launcher\\service.py --start
+    .\\python\\python.exe tools\\launcher\\service.py --stop
+"""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes
+import datetime
+import http.client
+import json
+import os
+import subprocess
+import sys
+import time
+
+# ---------------------------------------------------------------- 路径与常量
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+LAUNCHER_DIR = os.path.join(BASE_DIR, "tools", "launcher")
+LOG_DIR = os.environ.get("IC_LAUNCHER_DIR") or os.path.join(BASE_DIR, "logs", "launcher")
+SERVICE_LOG = os.path.join(LOG_DIR, "service.log")
+SERVICE_STATE = os.path.join(LOG_DIR, "service.json")
+CONSOLE_LOG = os.path.join(LOG_DIR, "console.log")
+CONSOLE_STATE = os.path.join(LOG_DIR, "console.json")
+CONSOLE_PORT_FILE = os.path.join(LOG_DIR, "console-port.txt")
+VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
+
+AUTOSTART_NAME = "无限画布服务.vbs"
+SERVICE_PORT = int(os.environ.get("IC_SERVICE_PORT") or 3000)
+SERVICE_URL = "http://127.0.0.1:%d/" % SERVICE_PORT
+
+CONSOLE_HOST = "127.0.0.1"
+CONSOLE_PORTS = [int(os.environ["IC_CONSOLE_PORT"])] if os.environ.get("IC_CONSOLE_PORT") else list(range(47925, 47935))
+CSRF_HEADER = "x-ic-console"
+
+READY_TIMEOUT = 240.0  # 首次启动要跑迁移和静态版本同步，留足时间
+STOP_TIMEOUT = 15.0
+
+PROCESS_TERMINATE = 0x0001
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+SYNCHRONIZE = 0x00100000
+STILL_ACTIVE = 259
+DETACHED_PROCESS = 0x00000008
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+
+_LOG_NAME = "service.log"
+
+
+def log(message: str, name: str = "") -> None:
+    """写一行带时间戳的日志；同时尽量打印到控制台。"""
+    path = os.path.join(LOG_DIR, name or _LOG_NAME)
+    line = "%s %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), message)
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(path, "a", encoding="utf-8", errors="replace") as handle:
+            handle.write(line + "\n")
+    except OSError:
+        pass
+    try:
+        print(line, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+def tail_lines(path: str, limit: int = 200, max_bytes: int = 96 * 1024) -> list[str]:
+    """读文件末尾若干行；文件不存在或读不了时返回空列表。"""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as handle:
+            if size > max_bytes:
+                handle.seek(size - max_bytes)
+                handle.readline()  # 丢掉被截断的半行
+            raw = handle.read()
+    except OSError:
+        return []
+    text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines[-limit:]
+
+
+def log_dir_rel(path: str) -> str:
+    """把绝对路径转成相对项目根目录的写法，供面板展示。"""
+    try:
+        return os.path.relpath(path, BASE_DIR).replace("\\", "/")
+    except ValueError:
+        return path
+
+
+# ------------------------------------------------------------------ 状态文件
+
+
+def _atomic_write(path: str, text: str, encoding: str = "utf-8") -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding=encoding, newline="\n") as handle:
+        handle.write(text)
+    os.replace(tmp, path)
+
+
+def read_json(path: str, default=None):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path: str, data) -> None:
+    _atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def read_service_state() -> dict:
+    data = read_json(SERVICE_STATE, {}) or {}
+    return data if isinstance(data, dict) else {}
+
+
+def _update_state(**changes) -> dict:
+    state = read_service_state()
+    state.update(changes)
+    state["updatedAt"] = _iso_now()
+    try:
+        write_json(SERVICE_STATE, state)
+    except OSError:
+        pass
+    return state
+
+
+def _iso_now() -> str:
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _iso_from_epoch(epoch: float | None) -> str:
+    if not epoch:
+        return ""
+    return datetime.datetime.fromtimestamp(epoch).astimezone().isoformat(timespec="seconds")
+
+
+def read_version() -> str:
+    try:
+        with open(VERSION_FILE, "r", encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
+# ---------------------------------------------------------------- 进程与端口
+
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True) if os.name == "nt" else None
+
+
+def _open_process(pid: int, access: int):
+    if not _kernel32 or not pid:
+        return None
+    handle = _kernel32.OpenProcess(access, False, int(pid))
+    return handle or None
+
+
+def _close_handle(handle) -> None:
+    if handle and _kernel32:
+        _kernel32.CloseHandle(handle)
+
+
+def process_alive(pid: int) -> bool:
+    handle = _open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)
+    if not handle:
+        return False
+    try:
+        code = ctypes.wintypes.DWORD(0)
+        if not _kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == STILL_ACTIVE
+    finally:
+        _close_handle(handle)
+
+
+def process_image_path(pid: int) -> str:
+    """返回进程可执行文件的完整路径；进程不存在或无权访问时返回空串。"""
+    handle = _open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)
+    if not handle:
+        return ""
+    try:
+        size = ctypes.wintypes.DWORD(32768)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        if not _kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            return ""
+        return buffer.value
+    finally:
+        _close_handle(handle)
+
+
+def process_start_epoch(pid: int) -> float:
+    """用 GetProcessTimes 取进程创建时间；失败返回 0（不碰 WMI）。"""
+    handle = _open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)
+    if not handle:
+        return 0.0
+    try:
+        created = ctypes.wintypes.FILETIME()
+        exited = ctypes.wintypes.FILETIME()
+        kernel = ctypes.wintypes.FILETIME()
+        user = ctypes.wintypes.FILETIME()
+        if not _kernel32.GetProcessTimes(
+            handle,
+            ctypes.byref(created),
+            ctypes.byref(exited),
+            ctypes.byref(kernel),
+            ctypes.byref(user),
+        ):
+            return 0.0
+        ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime
+        if not ticks:
+            return 0.0
+        return ticks / 10_000_000.0 - 11644473600.0  # 1601-01-01 → Unix 纪元
+    finally:
+        _close_handle(handle)
+
+
+def terminate_process(pid: int, exit_code: int = 0) -> bool:
+    handle = _open_process(pid, PROCESS_TERMINATE | SYNCHRONIZE)
+    if not handle:
+        return False
+    try:
+        return bool(_kernel32.TerminateProcess(handle, int(exit_code)))
+    finally:
+        _close_handle(handle)
+
+
+def _wait_exit(pid: int, timeout: float) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if not process_alive(pid):
+            return True
+        time.sleep(0.15)
+    return not process_alive(pid)
+
+
+def listening_pids(port: int) -> list[int]:
+    """用 netstat 反查"正在监听"该端口的 PID（本机禁用 tasklist/WMI）。
+
+    只认 ``LISTENING`` 行：``TIME_WAIT`` 的残留连接同样会显示端口号，
+    但它们的 PID 是 0，拿来做"端口是否被占用"会误判（曾把已停止的服务
+    报告成"仍被占用"）。同时匹配 ``0.0.0.0:3000``、``[::]:3000`` 和
+    ``192.168.x.x:3000``。
+    """
+    try:
+        result = subprocess.run(
+            ["netstat", "-ano", "-p", "tcp"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return _parse_netstat(result.stdout or "", port)
+
+
+def _parse_netstat(text: str, port: int) -> list[int]:
+    """从 ``netstat -ano`` 文本里挑出监听 ``port`` 的 PID。
+
+    单独拆出来是为了能用固定文本做回归：``TIME_WAIT`` 行的 PID 是 0，
+    ``SYN_SENT`` 行是客户端，两者都不算"端口被占用"。
+    """
+    pids: list[int] = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        if parts[3].upper() not in ("LISTENING", "LISTEN"):
+            continue
+        local = parts[1]
+        if ":" not in local:
+            continue
+        if local.rsplit(":", 1)[-1] != str(port):
+            continue
+        if not parts[-1].isdigit():
+            continue
+        pid = int(parts[-1])
+        if pid and pid not in pids:
+            pids.append(pid)
+    return pids
+
+
+def port_listening(port: int) -> bool:
+    return bool(listening_pids(port))
+
+
+def is_project_image(path: str) -> bool:
+    """可执行文件是否在项目目录内。"""
+    if not path:
+        return False
+    norm = os.path.normcase(os.path.abspath(path))
+    base = os.path.normcase(os.path.abspath(BASE_DIR))
+    return norm.startswith(base + os.sep)
+
+
+def is_project_process(pid: int) -> bool:
+    return is_project_image(process_image_path(pid))
+
+
+def project_python(*, windowed: bool = False) -> str:
+    """优先用内置解释器，其次退回 PATH 上的 python。"""
+    candidates = []
+    if windowed:
+        candidates.append(os.path.join(BASE_DIR, "python", "pythonw.exe"))
+    candidates.append(os.path.join(BASE_DIR, "python", "python.exe"))
+    for candidate in candidates:
+        if os.path.exists(candidate):
+            return candidate
+    return "pythonw.exe" if windowed else "python.exe"
+
+
+# ------------------------------------------------------------ HTTP 服务签名
+
+
+def probe_app(port: int = 0, timeout: float = 1.5) -> dict:
+    """无 Cookie 访问首页，用返回特征判断"是不是无限画布"。"""
+    port = port or SERVICE_PORT
+    try:
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+        try:
+            connection.request("GET", "/", headers={"User-Agent": "infinite-canvas-launcher"})
+            response = connection.getresponse()
+            body = response.read(4096).decode("utf-8", "replace")
+            return {
+                "ok": True,
+                "status": response.status,
+                "location": response.getheader("Location") or "",
+                "body": body,
+                "error": "",
+            }
+        finally:
+            connection.close()
+    except (OSError, http.client.HTTPException) as exc:
+        return {"ok": False, "status": 0, "location": "", "body": "", "error": "%s: %s" % (type(exc).__name__, exc)}
+
+
+def looks_like_infinite_canvas(probe: dict) -> bool:
+    """未登录时 / 会 307 到 static/login.html；登录态或其它入口返回首页标题。"""
+    if not probe or not probe.get("ok"):
+        return False
+    status = int(probe.get("status") or 0)
+    location = (probe.get("location") or "").lower()
+    body = (probe.get("body") or "").lower()
+    if status in (301, 302, 303, 307, 308) and "login" in location:
+        return True
+    if status == 200 and ("infinite canvas" in body or "无限画布" in body):
+        return True
+    return False
+
+
+def _app_is_ours(port: int = 0) -> bool:
+    return looks_like_infinite_canvas(probe_app(port))
+
+
+# ------------------------------------------------------------------ 服务状态
+
+
+def service_status(port: int = 0) -> dict:
+    """完整状态：面板和测试都只依赖这个返回值。"""
+    port = port or SERVICE_PORT
+    state = read_service_state()
+    pids = listening_pids(port)
+    probe = probe_app(port) if pids else {"ok": False, "status": 0, "location": "", "body": "", "error": "没有进程监听该端口"}
+    ours = [pid for pid in pids if is_project_process(pid)]
+    signature = looks_like_infinite_canvas(probe)
+    running = bool(ours) and signature
+    pid = ours[0] if running and ours else (pids[0] if pids else 0)
+    started = process_start_epoch(pid) if running and pid else 0.0
+    recorded_pid = int(state.get("pid") or 0)
+    external = bool(running and recorded_pid != pid)
+    if running:
+        status = "running"
+    elif pids:
+        status = "blocked"  # 端口被占用，但不是本项目的服务
+    elif state.get("pending"):
+        status = "starting"
+    else:
+        status = "stopped"
+    return {
+        "status": status,
+        "running": running,
+        "pid": pid,
+        "port": port,
+        "url": "http://127.0.0.1:%d/" % port,
+        "startedAt": _iso_from_epoch(started) if started else (state.get("startedAt") or "" if running else ""),
+        "external": external,
+        "portBusy": bool(pids),
+        "probe": {"status": probe.get("status"), "location": probe.get("location"), "error": probe.get("error")},
+        "image": process_image_path(pid) if pid else "",
+        "state": state,
+        "logPath": log_dir_rel(SERVICE_LOG),
+        "lastError": state.get("lastError") or "",
+        "version": read_version(),
+    }
+
+
+def _wait_ready(port: int, process: subprocess.Popen | None, timeout: float) -> tuple[bool, str]:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if port_listening(port) and _app_is_ours(port):
+            return True, ""
+        if process is not None and process.poll() is not None:
+            tail = tail_lines(SERVICE_LOG, 12)
+            detail = "；".join(tail[-4:]) if tail else "进程已退出，但没有日志"
+            return False, "服务启动后立即退出：%s" % detail
+        time.sleep(0.4)
+    return False, "等待 %d 秒后仍未就绪，请查看 %s" % (int(timeout), log_dir_rel(SERVICE_LOG))
+
+
+def _check_can_start(port: int) -> tuple[bool, str]:
+    pids = listening_pids(port)
+    if not pids:
+        return True, ""
+    if _app_is_ours(port):
+        return False, "服务已经在运行"
+    images = [process_image_path(pid) for pid in pids]
+    return False, "端口 %d 被其它程序占用（PID %s，%s），出于安全没有启动或终止" % (
+        port,
+        ",".join(str(pid) for pid in pids),
+        "；".join(image or "未知路径" for image in images),
+    )
+
+
+def start_service(port: int = 0) -> dict:
+    port = port or SERVICE_PORT
+    can, reason = _check_can_start(port)
+    if not can:
+        already = _app_is_ours(port)
+        if already:
+            return {"ok": True, "alreadyRunning": True, "status": service_status(port)}
+        return {"ok": False, "error": reason, "status": service_status(port)}
+
+    log("启动服务：port=%d" % port)
+    _update_state(pending=True, lastError="", lastStart=_iso_now(), startedAt="", pid=0)
+    python = project_python(windowed=True)
+    if not os.path.exists(os.path.join(BASE_DIR, "main.py")):
+        _update_state(pending=False, lastError="找不到 main.py")
+        return {"ok": False, "error": "找不到 main.py：%s" % BASE_DIR}
+
+    flags = 0
+    if os.name == "nt":
+        flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        log_fd = os.open(SERVICE_LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+        try:
+            process = subprocess.Popen(
+                [python, os.path.join(BASE_DIR, "main.py")],
+                cwd=BASE_DIR,
+                stdin=subprocess.DEVNULL,
+                stdout=log_fd,
+                stderr=subprocess.STDOUT,
+                creationflags=flags,
+                close_fds=True,
+            )
+        finally:
+            os.close(log_fd)
+    except OSError as exc:
+        message = "无法启动服务进程：%s" % exc
+        log(message)
+        _update_state(pending=False, lastError=message)
+        return {"ok": False, "error": message, "status": service_status(port)}
+
+    ok, detail = _wait_ready(port, process, READY_TIMEOUT)
+    if not ok:
+        log("启动失败：%s" % detail)
+        _update_state(pending=False, lastError=detail, pid=process.pid)
+        return {"ok": False, "error": detail, "pid": process.pid, "status": service_status(port)}
+
+    started = _iso_from_epoch(process_start_epoch(process.pid)) or _iso_now()
+    _update_state(pending=False, pid=process.pid, startedAt=started, lastError="", running=True)
+    log("服务已就绪：pid=%d port=%d" % (process.pid, port))
+    return {"ok": True, "alreadyRunning": False, "pid": process.pid, "status": service_status(port)}
+
+
+def stop_service(port: int = 0, timeout: float = STOP_TIMEOUT) -> dict:
+    port = port or SERVICE_PORT
+    pids = listening_pids(port)
+    if not pids:
+        _update_state(running=False, pid=0, startedAt="")
+        return {"ok": True, "alreadyStopped": True, "status": service_status(port)}
+
+    state = read_service_state()
+    recorded = int(state.get("pid") or 0)
+    signature = _app_is_ours(port)
+    trusted = [pid for pid in pids if is_project_process(pid)]
+    if not signature and recorded not in pids:
+        images = [process_image_path(pid) for pid in pids]
+        message = "端口 %d 上不是无限画布服务（PID %s，%s），出于安全没有终止" % (
+            port,
+            ",".join(str(pid) for pid in pids),
+            "；".join(image or "未知路径" for image in images),
+        )
+        log(message)
+        _update_state(lastError=message)
+        return {"ok": False, "error": message, "status": service_status(port)}
+
+    if not trusted:
+        images = [process_image_path(pid) for pid in pids]
+        message = "监听 %d 的进程不在项目目录内（%s），拒绝终止" % (port, "；".join(images))
+        log(message)
+        _update_state(lastError=message)
+        return {"ok": False, "error": message, "status": service_status(port)}
+
+    stopped = []
+    for pid in trusted:
+        log("终止服务进程：pid=%d image=%s" % (pid, process_image_path(pid)))
+        if terminate_process(pid) and _wait_exit(pid, timeout):
+            stopped.append(pid)
+    if not _wait_port_free(port, timeout):
+        message = "已请求终止（PID %s），端口 %d 仍被占用" % (",".join(str(p) for p in trusted), port)
+        _update_state(lastError=message, pid=0, running=False, startedAt="")
+        return {"ok": False, "error": message, "stopped": stopped, "status": service_status(port)}
+
+    _update_state(running=False, pid=0, startedAt="", lastStop=_iso_now(), pending=False)
+    if stopped:
+        log("服务已停止（PID %s）" % ",".join(str(pid) for pid in stopped))
+    else:
+        log("服务已停止")
+    return {"ok": True, "stopped": stopped, "status": service_status(port)}
+
+
+def _wait_port_free(port: int, timeout: float) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if not port_listening(port):
+            return True
+        time.sleep(0.2)
+    return not port_listening(port)
+
+
+def restart_service(port: int = 0) -> dict:
+    port = port or SERVICE_PORT
+    stopped = stop_service(port)
+    if not stopped.get("ok"):
+        return {"ok": False, "error": stopped.get("error") or "停止失败，未重启", "status": service_status(port)}
+    return start_service(port)
+
+
+# -------------------------------------------------------------------- 自启动
+
+
+def startup_dir() -> str:
+    override = os.environ.get("IC_STARTUP_DIR")
+    if override:
+        return override
+    appdata = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
+    return os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs", "Startup")
+
+
+def autostart_path(directory: str = "") -> str:
+    return os.path.join(directory or startup_dir(), AUTOSTART_NAME)
+
+
+def autostart_info(directory: str = "") -> dict:
+    path = autostart_path(directory)
+    return {"enabled": os.path.exists(path), "path": path, "name": AUTOSTART_NAME}
+
+
+def _autostart_script(directory: str = "") -> str:
+    repo = BASE_DIR
+    pythonw = project_python(windowed=True)
+    service_script = os.path.join(LAUNCHER_DIR, "service.py")
+    return (
+        "' Infinite Canvas service -- started silently at Windows logon.\r\n"
+        "' Generated by tools\\launcher\\service.py; delete this file to disable.\r\n"
+        "Option Explicit\r\n"
+        "Dim shell, q, repo, pythonw, script\r\n"
+        "Set shell = CreateObject(\"WScript.Shell\")\r\n"
+        "q = Chr(34)\r\n"
+        "repo = \"%s\"\r\n"
+        "pythonw = \"%s\"\r\n"
+        "script = \"%s\"\r\n"
+        "WScript.Sleep 15000\r\n"
+        "If Not CreateObject(\"Scripting.FileSystemObject\").FileExists(script) Then WScript.Quit 0\r\n"
+        "shell.CurrentDirectory = repo\r\n"
+        "shell.Run q & pythonw & q & \" \" & q & script & q & \" --ensure\", 0, False\r\n" % (repo, pythonw, service_script)
+    )
+
+
+def set_autostart(enabled: bool, directory: str = "") -> dict:
+    path = autostart_path(directory)
+    if enabled:
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            # VBS 里全是 ASCII 路径与关键字，用 ANSI 写盘最稳（wscript 不需要 BOM）。
+            _atomic_write(path, _autostart_script(directory), encoding="ascii")
+        except (OSError, UnicodeEncodeError) as exc:
+            message = "写入开机自启失败：%s" % exc
+            log(message)
+            return {"ok": False, "error": message, "autostart": autostart_info(directory)}
+        log("已开启开机自启：%s" % path)
+    else:
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError as exc:
+            message = "关闭开机自启失败：%s" % exc
+            log(message)
+            return {"ok": False, "error": message, "autostart": autostart_info(directory)}
+        log("已关闭开机自启")
+    return {"ok": True, "autostart": autostart_info(directory)}
+
+
+def ensure_started(port: int = 0) -> dict:
+    """开机自启入口：已在跑就什么都不做（不覆盖外部实例的启动时间）。"""
+    port = port or SERVICE_PORT
+    status = service_status(port)
+    if status["running"]:
+        log("开机自启：服务已在运行，跳过（pid=%s）" % status["pid"])
+        return {"ok": True, "alreadyRunning": True, "status": status}
+    result = start_service(port)
+    if not result.get("ok"):
+        log("开机自启失败：%s" % result.get("error"))
+    return result
+
+
+def lan_urls(port: int = 0) -> list[str]:
+    """局域网访问地址（main.py 绑定 0.0.0.0，这里只做展示）。"""
+    port = port or SERVICE_PORT
+    addresses: list[str] = []
+    try:
+        import socket
+
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            address = info[4][0]
+            if address.startswith(("127.", "169.254.")) or address in addresses:
+                continue
+            addresses.append(address)
+    except OSError:
+        pass
+    return ["http://%s:%d/" % (address, port) for address in addresses]
+
+
+def main(argv: list[str]) -> int:
+    action = "--ensure"
+    for arg in argv[1:]:
+        if arg.startswith("--"):
+            action = arg
+    handlers = {
+        "--status": lambda: service_status(),
+        "--start": lambda: start_service(),
+        "--stop": lambda: stop_service(),
+        "--restart": lambda: restart_service(),
+        "--ensure": lambda: ensure_started(),
+    }
+    handler = handlers.get(action)
+    if handler is None:
+        print(__doc__)
+        return 2
+    result = handler()
+    if action == "--status":
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result.get("running") else 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

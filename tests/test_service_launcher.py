@@ -1,0 +1,391 @@
+"""启动器（tools/launcher）的回归测试。
+
+覆盖四件事：
+
+1. 双击入口与 VBS 是纯 ASCII，路径全部运行时推导（不写死盘符）。
+2. 台账/自启逻辑只写调用方给的目录，绝不碰真实启动文件夹。
+3. 端口被其它程序占用时既不抢占也不终止（本机曾因 taskkill 卡死 60~120 秒）。
+4. 控制台真实起一个进程：健康检查、状态、CSRF 拦截、退出都能跑通。
+"""
+
+import ast
+import http.client
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(TESTS_DIR)
+LAUNCHER_DIR = os.path.join(ROOT, "tools", "launcher")
+
+# 测试期间把状态/日志/自启全部重定向到临时目录，避免污染本机真实启动项。
+_TEST_DIR = tempfile.mkdtemp(prefix="ic-launcher-test-")
+os.environ["IC_LAUNCHER_DIR"] = os.path.join(_TEST_DIR, "logs")
+os.environ["IC_STARTUP_DIR"] = os.path.join(_TEST_DIR, "startup")
+
+sys.path.insert(0, LAUNCHER_DIR)
+import service  # noqa: E402
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def read_file(name: str) -> str:
+    with open(os.path.join(LAUNCHER_DIR, name), "r", encoding="utf-8") as handle:
+        return handle.read()
+
+
+def read_bytes(path: str) -> bytes:
+    with open(path, "rb") as handle:
+        return handle.read()
+
+
+class _ForeignHandler(BaseHTTPRequestHandler):
+    """一个"不是无限画布"的 HTTP 服务，模拟端口被别的程序占用。"""
+
+    def do_GET(self):  # noqa: N802
+        body = b"<html><title>Some Other App</title><h1>hello</h1></html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, fmt, *args):
+        return
+
+
+def start_foreign_server():
+    port = free_port()
+    server = ThreadingHTTPServer(("127.0.0.1", port), _ForeignHandler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    return server, port
+
+
+def http_request(port: int, path: str, method: str = "GET", body: dict | None = None, headers: dict | None = None):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        payload = None if body is None else json.dumps(body).encode("utf-8")
+        merged = dict(headers or {})
+        if payload is not None:
+            merged.setdefault("Content-Type", "application/json")
+        connection.request(method, path, body=payload, headers=merged)
+        response = connection.getresponse()
+        raw = response.read()
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            data = {"raw": raw.decode("utf-8", "replace")}
+        return response.status, data
+    finally:
+        connection.close()
+
+
+def wait_http(port: int, path: str, timeout: float = 20.0) -> dict:
+    deadline = time.time() + timeout
+    last = ""
+    while time.time() < deadline:
+        try:
+            status, data = http_request(port, path)
+            if status == 200:
+                return data
+            last = "HTTP %d" % status
+        except OSError as exc:
+            last = str(exc)
+        time.sleep(0.15)
+    raise AssertionError("等待 http://127.0.0.1:%d%s 超时：%s" % (port, path, last))
+
+
+class EntryTests(unittest.TestCase):
+    def test_entry_bat_is_ascii_and_opens_vbs(self):
+        path = os.path.join(ROOT, "启动器.bat")
+        raw = read_bytes(path)
+        text = raw.decode("ascii")
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), "批处理不能带 UTF-8 BOM")
+        self.assertIn("wscript.exe", text)
+        self.assertIn(r"tools\launcher\open-console.vbs", text)
+
+    def test_open_console_vbs_is_ascii_and_derives_repo_at_runtime(self):
+        text = read_bytes(os.path.join(LAUNCHER_DIR, "open-console.vbs")).decode("ascii")
+        self.assertIn("GetParentFolderName", text)
+        self.assertIn(r"console-port.txt", text)
+        self.assertIn("api/health", text)
+        self.assertIn("ShellExecute", text)
+        self.assertNotIn("C:\\AI", text, "VBS 不能写死本机路径")
+
+    def test_console_html_calls_every_endpoint(self):
+        text = read_file("console.html")
+        for endpoint in (
+            "/api/status",
+            "/api/logs",
+            "/api/service/start",
+            "/api/service/stop",
+            "/api/service/restart",
+            "/api/autostart",
+            "/api/console/quit",
+        ):
+            self.assertIn(endpoint, text)
+        self.assertIn("x-ic-console", text)
+        self.assertIn("启动器", text)
+
+    def test_console_binds_loopback_only(self):
+        source = read_file("console.py")
+        self.assertIn('service.CONSOLE_HOST', source)
+        self.assertNotIn("0.0.0.0", source)
+        self.assertIn("47925", read_file("service.py"))
+
+    def test_modules_only_use_stdlib(self):
+        allowed = {
+            "__future__",
+            "ast",
+            "ctypes",
+            "ctypes.wintypes",
+            "datetime",
+            "http",
+            "http.client",
+            "http.server",
+            "json",
+            "os",
+            "service",
+            "socket",
+            "subprocess",
+            "sys",
+            "threading",
+            "time",
+            "urllib",
+            "urllib.parse",
+        }
+        for name in ("service.py", "console.py"):
+            tree = ast.parse(read_file(name))
+            found = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    found.update(alias.name for alias in node.names)
+                elif isinstance(node, ast.ImportFrom):
+                    found.add(node.module or "")
+            unknown = {item for item in found if item.split(".")[0] not in {a.split(".")[0] for a in allowed}}
+            self.assertFalse(unknown, "%s 引入了第三方依赖：%s" % (name, unknown))
+
+
+class NetstatParseTests(unittest.TestCase):
+    SAMPLE = """
+Active Connections
+
+  Proto  Local Address          Foreign Address        State           PID
+  TCP    0.0.0.0:3000           0.0.0.0:0              LISTENING       4242
+  TCP    192.168.6.28:3000      192.168.6.28:6417      ESTABLISHED     4242
+  TCP    192.168.6.28:3000      192.168.6.28:4879      TIME_WAIT       0
+  TCP    192.168.6.28:14537     192.168.6.28:3000      SYN_SENT        3768
+  TCP    [::]:3000              [::]:0                 LISTENING       4242
+  TCP    0.0.0.0:3001           0.0.0.0:0              LISTENING       9999
+"""
+
+    def test_only_listening_rows_count(self):
+        self.assertEqual(service._parse_netstat(self.SAMPLE, 3000), [4242])
+        self.assertEqual(service._parse_netstat(self.SAMPLE, 3001), [9999])
+        # TIME_WAIT 残留（PID 0）与 SYN_SENT 客户端都不算占用
+        self.assertEqual(service._parse_netstat(self.SAMPLE, 14537), [])
+
+
+class SignatureTests(unittest.TestCase):
+    def test_login_redirect_counts_as_ours(self):
+        probe = {"ok": True, "status": 307, "location": "/static/login.html", "body": ""}
+        self.assertTrue(service.looks_like_infinite_canvas(probe))
+
+    def test_page_title_counts_as_ours(self):
+        probe = {"ok": True, "status": 200, "location": "", "body": "<title>Infinite Canvas</title>"}
+        self.assertTrue(service.looks_like_infinite_canvas(probe))
+
+    def test_other_app_is_not_ours(self):
+        probe = {"ok": True, "status": 200, "location": "", "body": "<title>ComfyUI</title>"}
+        self.assertFalse(service.looks_like_infinite_canvas(probe))
+        self.assertFalse(service.looks_like_infinite_canvas({"ok": False}))
+
+    def test_project_image_detection(self):
+        self.assertTrue(service.is_project_image(os.path.join(ROOT, "python", "python.exe")))
+        self.assertFalse(service.is_project_image(r"C:\Windows\System32\cmd.exe"))
+        self.assertFalse(service.is_project_image(""))
+
+
+class AsyncStateTests(unittest.TestCase):
+    def test_tail_lines_reads_tail(self):
+        path = os.path.join(_TEST_DIR, "tail.log")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("a\nb\nc\n")
+        self.assertEqual(service.tail_lines(path, limit=2), ["b", "c"])
+        self.assertEqual(service.tail_lines(os.path.join(_TEST_DIR, "missing.log")), [])
+
+    def test_autostart_writes_and_removes_ascii_vbs(self):
+        directory = os.path.join(_TEST_DIR, "startup-case")
+        os.makedirs(directory, exist_ok=True)
+        result = service.set_autostart(True, directory=directory)
+        self.assertTrue(result["ok"], result)
+        path = os.path.join(directory, service.AUTOSTART_NAME)
+        self.assertTrue(os.path.exists(path))
+        text = read_bytes(path).decode("ascii")
+        self.assertIn("service.py", text)
+        self.assertIn("--ensure", text)
+        self.assertIn("pythonw", text)
+        self.assertIn("WScript.Sleep", text)
+        self.assertTrue(service.autostart_info(directory)["enabled"])
+        service.set_autostart(False, directory=directory)
+        self.assertFalse(os.path.exists(path))
+        self.assertFalse(service.autostart_info(directory)["enabled"])
+
+
+class ForeignPortTests(unittest.TestCase):
+    def setUp(self):
+        self.server, self.port = start_foreign_server()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def test_status_reports_blocked_without_claiming_it(self):
+        status = service.service_status(self.port)
+        self.assertFalse(status["running"])
+        self.assertTrue(status["portBusy"])
+        self.assertEqual(status["status"], "blocked")
+
+    def test_start_refuses_foreign_port(self):
+        result = service.start_service(self.port)
+        self.assertFalse(result["ok"])
+        self.assertIn("占用", result["error"])
+        # 仍然活着
+        self.assertEqual(http_request(self.port, "/")[0], 200)
+
+    def test_stop_refuses_foreign_port(self):
+        result = service.stop_service(self.port, timeout=1.0)
+        self.assertFalse(result["ok"])
+        self.assertIn("没有终止", result["error"])
+        self.assertEqual(http_request(self.port, "/")[0], 200)
+
+
+class ConsoleProcessTests(unittest.TestCase):
+    """真的起一个 console.py 子进程，验证面板背后的接口。"""
+
+    def setUp(self):
+        self.console_port = free_port()
+        self.service_port = free_port()
+        self.state_dir = os.path.join(_TEST_DIR, "console-state")
+        self.startup_dir = os.path.join(_TEST_DIR, "console-startup")
+        os.makedirs(self.state_dir, exist_ok=True)
+        os.makedirs(self.startup_dir, exist_ok=True)
+        env = dict(os.environ)
+        env.update(
+            {
+                "IC_CONSOLE_PORT": str(self.console_port),
+                "IC_SERVICE_PORT": str(self.service_port),
+                "IC_LAUNCHER_DIR": self.state_dir,
+                "IC_STARTUP_DIR": self.startup_dir,
+            }
+        )
+        self.process = subprocess.Popen(
+            [sys.executable, os.path.join(LAUNCHER_DIR, "console.py")],
+            cwd=ROOT,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+
+    def _stop_console(self):
+        process = getattr(self, "process", None)
+        if process is None:
+            return
+        if process.poll() is None:
+            process.kill()
+        try:
+            process.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        self.process = None
+
+    def tearDown(self):
+        self._stop_console()
+
+    def test_health_status_csrf_and_quit(self):
+        health = wait_http(self.console_port, "/api/health")
+        self.assertTrue(health["console"])
+        self.assertEqual(health["port"], self.console_port)
+
+        status, data = http_request(self.console_port, "/api/status")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["service"]["port"], self.service_port)
+        self.assertFalse(data["service"]["running"])
+        self.assertEqual(data["console"]["port"], self.console_port)
+        self.assertIn("autostart", data)
+        self.assertIsInstance(data["lan"], list)
+
+        status, data = http_request(self.console_port, "/api/logs?tail=10")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+
+        # 没有 CSRF 头的写操作必须被拒绝
+        status, data = http_request(self.console_port, "/api/service/stop", method="POST", body={})
+        self.assertEqual(status, 403)
+        self.assertIn("x-ic-console", data["error"])
+
+        # 带头的空停止是安全的：没有监听者就直接返回 alreadyStopped
+        status, data = http_request(
+            self.console_port,
+            "/api/service/stop",
+            method="POST",
+            body={},
+            headers={"x-ic-console": "1"},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+
+        status, data = http_request(
+            self.console_port,
+            "/api/console/quit",
+            method="POST",
+            body={},
+            headers={"x-ic-console": "1"},
+        )
+        self.assertEqual(status, 200)
+        self.process.wait(timeout=10)
+        self.assertEqual(self.process.returncode, 0)
+
+    def test_console_refuses_occupied_port(self):
+        self._stop_console()  # 先关掉本用例起的控制台，占用同一个端口
+        self.server, occupied = start_foreign_server()
+        try:
+            env = dict(os.environ)
+            env.update({"IC_CONSOLE_PORT": str(occupied), "IC_LAUNCHER_DIR": self.state_dir})
+            process = subprocess.run(
+                [sys.executable, os.path.join(LAUNCHER_DIR, "console.py")],
+                cwd=ROOT,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=30,
+            )
+            self.assertNotEqual(process.returncode, 0)
+            payload = json.loads(process.stdout.decode("utf-8", "replace").strip().splitlines()[-1])
+            self.assertFalse(payload["ok"])
+        finally:
+            self.server.shutdown()
+            self.server.server_close()
+
+
+def tearDownModule():
+    shutil.rmtree(_TEST_DIR, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
