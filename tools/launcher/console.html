@@ -144,6 +144,8 @@ button.danger:hover:not(:disabled) { background: var(--danger-dim); }
 .switch-text { min-width: 0; }
 .switch-text strong { display: block; font-size: 13.5px; font-weight: 600; }
 .switch-text small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; word-break: break-all; }
+  .switch-text button { margin-top: 8px; padding: 5px 10px; font-size: 12px; }
+  .switch-text button[hidden] { display: none; }
 
 .tabs { display: flex; gap: 6px; margin-bottom: 10px; }
 .tab {
@@ -212,6 +214,7 @@ footer button { font-size: 12px; padding: 6px 11px; font-weight: 500; }
       <div class="switch-text">
         <strong id="autostartText">读取中…</strong>
         <small id="autostartPath"></small>
+        <button id="autostartManual" class="ghost tiny" hidden>复制手动开启命令</button>
       </div>
     </div>
   </section>
@@ -242,7 +245,7 @@ footer button { font-size: 12px; padding: 6px 11px; font-weight: 500; }
   "use strict";
 
   var CSRF_HEADER = "x-ic-console";
-  var state = { data: null, logName: "service", busy: false, autostartError: "" };
+  var state = { data: null, logName: "service", busy: false, autostartError: "", manualCommand: "" };
 
   function $(id) { return document.getElementById(id); }
 
@@ -323,8 +326,16 @@ footer button { font-size: 12px; padding: 6px 11px; font-weight: 500; }
     var autostart = data.autostart || {};
     $("autostart").disabled = state.busy;
     $("autostart").checked = !!autostart.enabled;
-    $("autostartText").textContent = autostart.enabled ? "已开启：登录 Windows 后静默启动服务" : "未开启";
+    $("autostartText").textContent = autostart.enabled
+      ? (autostart.mechanism === "run"
+        ? "已开启：登录 Windows 后静默启动服务（注册表 Run）"
+        : autostart.mechanism === "shortcut"
+          ? "已开启：登录 Windows 后静默启动服务（启动快捷方式）"
+          : "已开启：登录 Windows 后静默启动服务")
+      : "未开启";
     $("autostartPath").textContent = state.autostartError || autostart.path || "";
+    state.manualCommand = autostart.manualCommand || "";
+    $("autostartManual").hidden = !state.autostartError || !state.manualCommand;
 
     var consoleInfo = data.console || {};
     $("consoleInfo").textContent = "控制台 PID " + (consoleInfo.pid || "—") + " · 端口 " + (consoleInfo.port || "—");
@@ -438,6 +449,17 @@ footer button { font-size: 12px; padding: 6px 11px; font-weight: 500; }
       showAlert(state.autostartError);
       refresh();
     });
+  });
+
+  $("autostartManual").addEventListener("click", function () {
+    var command = state.manualCommand || "";
+    if (!command) { return; }
+    var done = function () { showAlert("命令已复制。在 PowerShell 里粘贴执行一次，然后点刷新状态。"); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(command).then(done, function () { window.prompt("复制下面的命令", command); });
+    } else {
+      window.prompt("复制下面的命令", command);
+    }
   });
 
   Array.prototype.forEach.call(document.querySelectorAll(".tab"), function (tab) {

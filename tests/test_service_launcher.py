@@ -1,4 +1,4 @@
-"""启动器（tools/launcher）的回归测试。
+﻿"""启动器（tools/launcher）的回归测试。
 
 覆盖四件事：
 
@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -31,6 +32,9 @@ LAUNCHER_DIR = os.path.join(ROOT, "tools", "launcher")
 _TEST_DIR = tempfile.mkdtemp(prefix="ic-launcher-test-")
 os.environ["IC_LAUNCHER_DIR"] = os.path.join(_TEST_DIR, "logs")
 os.environ["IC_STARTUP_DIR"] = os.path.join(_TEST_DIR, "startup")
+# 注册表回退也指向测试专用键，绝不碰真实的 HKCU Run。
+_RUN_KEY = r"Software\InfiniteCanvasLauncherTest\Run"
+os.environ["IC_AUTOSTART_RUN_KEY"] = _RUN_KEY
 
 sys.path.insert(0, LAUNCHER_DIR)
 import service  # noqa: E402
@@ -193,6 +197,7 @@ class EntryTests(unittest.TestCase):
             "time",
             "urllib",
             "urllib.parse",
+            "winreg",
         }
         for name in ("service.py", "console.py"):
             tree = ast.parse(read_file(name))
@@ -269,6 +274,53 @@ class AsyncStateTests(unittest.TestCase):
         self.assertTrue(service.autostart_info(directory)["enabled"])
         service.set_autostart(False, directory=directory)
         self.assertFalse(os.path.exists(path))
+        self.assertFalse(service.autostart_info(directory)["enabled"])
+
+    def test_autostart_falls_back_to_registry(self):
+        """启动文件夹被拦时退回 HKCU Run：通道可以变，开关必须真的打开。
+
+        注册表用替身验证逻辑（真实 HKCU 在某些沙箱里不可写，不能拿环境当断言）。
+        """
+        blocker = os.path.join(_TEST_DIR, "blocker-file")
+        with open(blocker, "w", encoding="ascii") as handle:
+            handle.write("not a directory")
+        blocked_dir = os.path.join(blocker, "startup")
+        stored = []
+
+        with unittest.mock.patch.object(service, "_write_run_value", lambda command: stored.append(command)), \
+                unittest.mock.patch.object(service, "_read_run_value", lambda: stored[-1] if stored else ""), \
+                unittest.mock.patch.object(service, "_delete_run_value", lambda: bool(stored.clear()) or False):
+            result = service.set_autostart(True, directory=blocked_dir)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["autostart"]["mechanism"], "run")
+            self.assertTrue(result["autostart"]["enabled"])
+            self.assertTrue(stored and "--ensure" in stored[-1])
+            self.assertIn("pythonw", stored[-1].lower())
+
+            result = service.set_autostart(False, directory=blocked_dir)
+            self.assertTrue(result["ok"], result)
+            self.assertFalse(result["autostart"]["enabled"])
+            self.assertEqual(stored, [])
+
+    def test_manual_command_and_shortcut_detection(self):
+        """两条通道都被拦时给用户的手动命令：生成启动快捷方式，且能被识别/关闭清理。"""
+        directory = os.path.join(_TEST_DIR, "startup-lnk")
+        os.makedirs(directory, exist_ok=True)
+        command = service.manual_command(directory)
+        self.assertIn("CreateShortcut", command)
+        self.assertIn("--ensure", command)
+        self.assertIn("pythonw", command.lower())
+
+        lnk = service.shortcut_path(directory)
+        with open(lnk, "w", encoding="ascii") as handle:  # 只验证识别与清理，不真跑 COM
+            handle.write("stub")
+        info = service.autostart_info(directory)
+        self.assertTrue(info["enabled"])
+        self.assertEqual(info["mechanism"], "shortcut")
+
+        result = service.set_autostart(False, directory=directory)
+        self.assertTrue(result["ok"], result)
+        self.assertFalse(os.path.exists(lnk))
         self.assertFalse(service.autostart_info(directory)["enabled"])
 
     def test_emit_survives_missing_stdout(self):

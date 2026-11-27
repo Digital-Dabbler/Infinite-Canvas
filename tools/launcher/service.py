@@ -624,9 +624,100 @@ def autostart_path(directory: str = "") -> str:
     return os.path.join(directory or startup_dir(), AUTOSTART_NAME)
 
 
+def shortcut_path(directory: str = "") -> str:
+    return os.path.join(directory or startup_dir(), "无限画布服务.lnk")
+
+
+def manual_command(directory: str = "") -> str:
+    """两条通道都被拦时，让用户自己手动执行的一条命令（在 PowerShell 里跑）。"""
+    target = shortcut_path(directory)
+    return (
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');"
+        "$s.TargetPath='%s';$s.Arguments='\"%s\" --ensure';"
+        "$s.WorkingDirectory='%s';$s.WindowStyle=7;$s.Save()"
+        % (
+            target,
+            project_python(windowed=True),
+            os.path.join(LAUNCHER_DIR, "service.py"),
+            BASE_DIR,
+        )
+    )
+
+
+# HKCU\Software\Microsoft\Windows\CurrentVersion\Run 是启动文件夹之外的第二条标准通道：
+# 某些安全软件只拦“往启动文件夹写脚本”，却放行 Run 键，两条都试才不至于一个开关永远打不开。
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = "InfiniteCanvasService"
+
+
+def _run_key_path() -> str:
+    return os.environ.get("IC_AUTOSTART_RUN_KEY") or RUN_KEY
+
+
+def _run_command() -> str:
+    return '"%s" "%s" --ensure' % (project_python(windowed=True), os.path.join(LAUNCHER_DIR, "service.py"))
+
+
+def _read_run_value() -> str:
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _run_key_path(), 0, winreg.KEY_QUERY_VALUE) as key:
+            value, _ = winreg.QueryValueEx(key, RUN_NAME)
+            return str(value)
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        # 状态查询会被面板每 2.5 秒调一次，读不到就静默当没配置，别刷屏。
+        return ""
+
+
+def _write_run_value(command: str) -> None:
+    import winreg
+
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _run_key_path(), 0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, RUN_NAME, 0, winreg.REG_SZ, command)
+
+
+def _delete_run_value() -> bool:
+    import winreg
+
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, _run_key_path(), 0, winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE
+        ) as key:
+            winreg.DeleteValue(key, RUN_NAME)
+            return True
+    except FileNotFoundError:
+        return False
+
+
 def autostart_info(directory: str = "") -> dict:
     path = autostart_path(directory)
-    return {"enabled": os.path.exists(path), "path": path, "name": AUTOSTART_NAME}
+    startup_enabled = os.path.exists(path)
+    shortcut_enabled = os.path.exists(shortcut_path(directory))
+    run_value = _read_run_value()
+    if startup_enabled:
+        mechanism = "startup"
+    elif shortcut_enabled:
+        mechanism = "shortcut"
+    elif run_value:
+        mechanism = "run"
+    else:
+        mechanism = ""
+    if mechanism == "run":
+        shown = "HKCU\\%s\\%s" % (_run_key_path(), RUN_NAME)
+    elif mechanism == "shortcut":
+        shown = shortcut_path(directory)
+    else:
+        shown = path
+    return {
+        "enabled": startup_enabled or shortcut_enabled or bool(run_value),
+        "path": shown,
+        "name": AUTOSTART_NAME,
+        "mechanism": mechanism,
+        "manualCommand": manual_command(directory),
+    }
 
 
 def _autostart_script(directory: str = "") -> str:
@@ -652,31 +743,73 @@ def _autostart_script(directory: str = "") -> str:
 
 def set_autostart(enabled: bool, directory: str = "") -> dict:
     path = autostart_path(directory)
-    if enabled:
+
+    if not enabled:
+        problems = []
+        for label, target in (("启动脚本", path), ("启动快捷方式", shortcut_path(directory))):
+            try:
+                if os.path.exists(target):
+                    os.remove(target)
+            except OSError as exc:
+                problems.append("删除%s失败：%s" % (label, exc))
         try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            # VBS 里全是 ASCII 路径与关键字，用 ANSI 写盘最稳（wscript 不需要 BOM）。
-            _atomic_write(path, _autostart_script(directory), encoding="ascii")
-        except PermissionError:
-            # 最恼人的一种：开关点了又自己弹回去，用户看不出为什么。
-            message = "启动文件夹不可写（可能被杀毒软件或权限策略拦截）：%s" % path
+            if _delete_run_value():
+                log("已删除注册表自启项")
+        except OSError as exc:
+            # 读不到/删不了但没有残留时不算失败：权限受限更要只看最终状态。
+            if _read_run_value():
+                problems.append("删除注册表自启项失败：%s" % exc)
+        if problems:
+            message = "关闭开机自启失败：%s" % "；".join(problems)
             log(message)
             return {"ok": False, "error": message, "autostart": autostart_info(directory)}
-        except (OSError, UnicodeEncodeError) as exc:
-            message = "写入开机自启失败：%s" % exc
-            log(message)
-            return {"ok": False, "error": message, "autostart": autostart_info(directory)}
-        log("已开启开机自启：%s" % path)
-    else:
+        log("已关闭开机自启")
+        return {"ok": True, "autostart": autostart_info(directory)}
+
+    startup_error = ""
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        # 直接写目标文件，不搞「临时文件 + 改名」：安全软件对启动文件夹里的中间文件
+        # 更敏感，多一步就多一种被拦的可能，而这个文件本身就几行。
+        with open(path, "w", encoding="ascii", newline="") as handle:
+            handle.write(_autostart_script(directory))
+    except (OSError, UnicodeEncodeError) as exc:
+        startup_error = "%s: %s" % (type(exc).__name__, exc)
+        log("启动文件夹写入失败：%s" % startup_error)
+
+    if not startup_error:
+        # 启动文件夹成功时清掉可能残留的 Run 项，避免登录时被拉起两次。
+        try:
+            _delete_run_value()
+        except OSError as exc:
+            log("清理残留注册表自启项失败：%s" % exc)
+        log("已开启开机自启（启动文件夹）：%s" % path)
+        return {"ok": True, "autostart": autostart_info(directory)}
+
+    run_error = ""
+    try:
+        _write_run_value(_run_command())
+    except OSError as exc:
+        run_error = "%s: %s" % (type(exc).__name__, exc)
+        log("注册表自启项写入失败：%s" % run_error)
+
+    if not run_error:
         try:
             if os.path.exists(path):
                 os.remove(path)
         except OSError as exc:
-            message = "关闭开机自启失败：%s" % exc
-            log(message)
-            return {"ok": False, "error": message, "autostart": autostart_info(directory)}
-        log("已关闭开机自启")
-    return {"ok": True, "autostart": autostart_info(directory)}
+            log("清理残留启动脚本失败：%s" % exc)
+        log("已开启开机自启（注册表 Run）：HKCU\\%s" % _run_key_path())
+        return {"ok": True, "autostart": autostart_info(directory)}
+
+    message = (
+        "两条自启通道都被系统拒绝：启动文件夹（%s）、注册表 Run 键（%s）。"
+        "通常是安全软件或权限策略拦截；允许 pythonw.exe 写入后重试，"
+        "或者用资源管理器双击 启动器.vbs 打开本面板再点一次。"
+        % (startup_error, run_error)
+    )
+    log(message)
+    return {"ok": False, "error": message, "autostart": autostart_info(directory)}
 
 
 def ensure_started(port: int = 0) -> dict:
