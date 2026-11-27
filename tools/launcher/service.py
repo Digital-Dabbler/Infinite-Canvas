@@ -858,7 +858,8 @@ def autostart_info(directory: str = "") -> dict:
     return {
         "enabled": startup_enabled or shortcut_enabled or bool(run_value),
         "path": shown,
-        "name": AUTOSTART_NAME,
+        # 名称必须跟着实际生效的那条通道走，否则面板会显示“vbs”而实际是 lnk。
+        "name": os.path.basename(shown) if mechanism else AUTOSTART_NAME,
         "mechanism": mechanism,
         "manualCommand": manual_command(directory),
     }

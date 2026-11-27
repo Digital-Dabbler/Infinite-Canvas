@@ -363,6 +363,8 @@ class AsyncStateTests(unittest.TestCase):
         info = service.autostart_info(directory)
         self.assertTrue(info["enabled"])
         self.assertEqual(info["mechanism"], "shortcut")
+        self.assertEqual(info["name"], "无限画布服务.lnk")
+        self.assertTrue(info["path"].endswith("无限画布服务.lnk"))
 
         result = service.set_autostart(False, directory=directory)
         self.assertTrue(result["ok"], result)
