@@ -16004,7 +16004,7 @@ def bucket_runninghub_observed_book():
         book = load_runninghub_cost_book()
         if int(book.get("bucket_rule_version") or 0) >= runninghub_cost_book.BUCKET_RULE_VERSION:
             return
-        # event_id -> (分辨率, 提示词字数)；缺哪项就是 None。
+        # event_id -> (分辨率, 提示词字数, 张数)；缺哪项就是 None。
         shape_by_event = {}
         try:
             for event in usage_events() or []:
@@ -16020,9 +16020,8 @@ def bucket_runninghub_observed_book():
                 except (TypeError, ValueError):
                     chars = None
                 res = runninghub_resolution_for_event(event)
-                if chars is None and not res:
-                    continue
-                shape_by_event[event_id] = (res, chars)
+                # 早期样本只存了总价、没存张数：单价折算要用它，只能从事件参数回填。
+                shape_by_event[event_id] = (res, chars, runninghub_quantity_for_event(event))
         except Exception:
             shape_by_event = {}
         changed = False
@@ -16037,10 +16036,15 @@ def bucket_runninghub_observed_book():
             for sample in samples:
                 if not isinstance(sample, dict):
                     continue
+                event_id = str(sample.get("event_id") or "").strip()
+                res, chars, quantity = shape_by_event.get(event_id) or (None, None, None)
+                # 张数缺失时先回填，再决定分桶——两件事互不依赖，不能因为桶已存在就跳过。
+                if int(sample.get("quantity") or 0) <= 0 and quantity:
+                    sample = {**sample, "quantity": int(quantity)}
+                    changed = True
                 if str(sample.get("bucket") or "").strip():
                     next_samples.append(sample)
                     continue
-                res, chars = shape_by_event.get(str(sample.get("event_id") or "").strip()) or (None, None)
                 bucket = runninghub_cost_book.sample_bucket(res, chars)
                 if not bucket:
                     # 分辨率和字数都查不到：留在空桶，只参与“全部样本”兜底，不猜档位。
@@ -16533,20 +16537,22 @@ def runninghub_record_event_cost(event, raw_usage):
         return
 
 def runninghub_quantity_for_event(event):
-    """从用量事件参数里取本次要了几个结果（图片张数 / 视频条数）。
+    """从用量事件参数里取本次"几个计价单位"（图片张数 / 视频秒数）。
 
-    只用于标注样本是否可比：同一组样本在相同数量下跑出来，才能说"这就是这么多结果的价"。
-    取不到返回 None，样本里就不写数量，读取时按"数量未知"处理。
+    实扣样本按**单价**收敛（总价 / 数量），所以这个数不能缺：缺了就只能标"数量未知"，
+    用户把张数或时长改大时估价没法跟着变。视频的计价单位是秒，事件里记在 ``duration``，
+    也必须一起认。
+    取不到返回 None，样本里就不写数量，读取时按"数量未知"处理（不瞎乘）。
     """
     for holder in (event, (event or {}).get("params")):
         if not isinstance(holder, dict):
             continue
-        for key in ("quantity", "count", "n", "num_images"):
+        for key in ("quantity", "count", "n", "num_images", "duration", "seconds"):
             raw = holder.get(key)
             if raw in (None, ""):
                 continue
             try:
-                value = int(raw)
+                value = int(float(raw))
             except (TypeError, ValueError):
                 continue
             if value > 0:

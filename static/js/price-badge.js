@@ -154,8 +154,9 @@
     // 把估价结果转成 {label, tone, title} 三段：徽标文案、配色、悬浮说明。
     // multiplier 是本次点击要提交的效果数（图片 n 张 / 循环 n 次）。
     //
-    // 关键：**只有按单价计价的档位才乘数量**。实扣样本记的是那一次调用的总扣费，
-    // 数量已经包含在金额里，再乘一遍就是多算；官网价是"每张"价，才该乘。
+    // 数量一律由**后端**乘：估价请求已经把 quantity 带过去了，后端返回的就是"这次
+    // 这么多个结果"的总价（实扣按单价 × 数量、官网价与手工价本身就是单价）。
+    // 前端再乘一次就会多算，所以这里不再有任何客户端倍率计算——只把数量写进提示。
     function describe(estimate, multiplier) {
         const factor = Math.max(1, Number(multiplier || 1));
         const confidence = String(estimate && estimate.confidence || "unknown");
@@ -168,14 +169,13 @@
             };
         }
         const currency = String(estimate.currency || "CNY");
-        // 实扣是总价，不随数量放大；手工价/官网价的 unit 是单价，按倍率乘。
-        const scale = estimate.source === "observed" ? 1 : factor;
-        const amount = money(Number(estimate.amount || 0) * scale, currency);
+        // 后端已按本次数量算好总价，所有档位都直接展示，不再乘倍率。
+        const amount = money(Number(estimate.amount || 0), currency);
         if (!amount) {
             return { label: tr("smart.price.pending", "费用待定"), tone: "muted", title: "" };
         }
-        const low = money(Number(estimate.low || 0) * scale, currency);
-        const high = money(Number(estimate.high || 0) * scale, currency);
+        const low = money(Number(estimate.low || 0), currency);
+        const high = money(Number(estimate.high || 0), currency);
         // 实扣有波动时才展示区间；只有一次样本或官方固定价时就是单值。
         const spread = Boolean(low && high && low !== high);
         let label = spread ? `≈${low}~${high}` : `≈${amount}`;
@@ -185,7 +185,7 @@
             // 实测已能推翻官网价时把两个数都摆出来，用户一眼能看到差在哪。
             const quoted = estimate.official;
             if (estimate.officialStale && quoted && Number(quoted.amount || 0) > 0) {
-                const quotedAmount = money(Number(quoted.amount) * factor, currency);
+                const quotedAmount = money(Number(quoted.amount), currency);
                 if (quotedAmount) {
                     title += `；官网标价 ${quotedAmount} 与实际不符，已以实测为准`;
                 }
@@ -193,7 +193,7 @@
             // 有手工价时也一并说明，但手工价不参与取值。
             const manualRef = estimate.manual;
             if (manualRef && Number(manualRef.amount || 0) > 0) {
-                const manualAmount = money(Number(manualRef.amount) * factor, currency);
+                const manualAmount = money(Number(manualRef.amount), currency);
                 if (manualAmount) {
                     title += `；手工价 ${manualAmount}（仅供参考，不覆盖实测）`;
                 }
@@ -206,7 +206,7 @@
                 const seenAmount = money(Number(seen.amount), currency);
                 const seenCount = Number(seen.samples || 0);
                 if (seenAmount) {
-                    title += `；本模型实测约 ${seenAmount}（${seenCount} 次扣费记录，已是总价）`;
+                    title += `；本模型实测约 ${seenAmount}（${seenCount} 次扣费记录）`;
                 }
             }
         } else if (estimate.source === "official") {
@@ -215,11 +215,12 @@
             title = "";
         }
         if (factor > 1) {
-            // 实扣已是总价，数量只用于提示样本是否可比，不能说成"提交 N 次所以乘以 N"。
             title = trfLite("smart.price.multiplierTip", factor, "本次点击提交 {n} 次") + " · " + title;
-            const sampleQty = Number(estimate.quantity || 0);
-            if (estimate.source === "observed" && estimate.quantityUniform && sampleQty > 0 && sampleQty !== factor) {
-                title += `；实测样本是 ${sampleQty} 张/次的总价，本次 ${factor} 张，仅供参考`;
+            // 单价 × 数量的推导讲清楚，用户能核对为什么是这个数。
+            const unit = Number(estimate.unitAmount || 0);
+            if (estimate.source === "observed" && unit > 0) {
+                const unitText = money(unit, currency);
+                if (unitText) title += `；按实测单价 ${unitText} × ${factor} 张`;
             }
         }
         if (estimate.rateMissing) {

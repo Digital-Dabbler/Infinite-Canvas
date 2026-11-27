@@ -4165,12 +4165,16 @@ function renderRhPriceObserved(rows, currency){
     list.forEach(item => {
         const row = document.createElement('div');
         row.className = 'rh-price-row rh-price-row-observed';
+        // low/high/median 都是**单价**（那几次实际扣费折算到每个结果的价格）：
+        // 不同次提交的张数可能不同，混着看总价会误判成"波动"，单价才对得上官网的按张报价。
         const low = rhPriceMoney(item.low, item.currency || currency);
         const high = rhPriceMoney(item.high, item.currency || currency);
         const median = rhPriceMoney(item.median, item.currency || currency);
         // 稳不稳决定显示单值还是区间：波动大就如实给范围，收敛了才报一个数。
         const range = item.stable ? (median || low || '—')
             : (low && high && low !== high ? `${low} ~ ${high}` : (median || low || '—'));
+        const unitTag = item.unitKnown ? '<span class="rh-price-unit">/张</span>'
+            : '<span class="rh-price-unit" title="早期样本没有记录张数，无法折算单价">/次</span>';
         const kindLabel = item.kind === 'workflow' ? '工作流' : (item.kind === 'app' ? '应用' : '模型');
         // 实测已推翻官网价时明确标出来，管理员才知道这个模型不该再按官网价看。
         const staleTag = item.officialStale
@@ -4178,7 +4182,7 @@ function renderRhPriceObserved(rows, currency){
             : '';
         row.innerHTML = `
             <span class="rh-price-observed-key">${escapeHtml(`${kindLabel} · ${item.endpoint || ''}`)}</span>
-            <span class="rh-price-observed-range">${escapeHtml(range)}${staleTag}</span>
+            <span class="rh-price-observed-range">${escapeHtml(range)}${unitTag}${staleTag}</span>
             <span class="rh-price-observed-count">${Number(item.count || 0)} 次</span>
             <button class="action-btn danger-btn rh-price-del" type="button"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i><span>清空</span></button>`;
         row.querySelector('button').addEventListener('click', () => clearRhObservedCost(item.kind, item.endpoint));

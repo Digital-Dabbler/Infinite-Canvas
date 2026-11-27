@@ -8104,9 +8104,16 @@ function runningHubPriceResolution(source=null){
         }
         return null;
     };
-    const badge = String(pick(src.resolution, settings?.resolution) || '').trim();
+    const badge = String(
+        src.apiKind === 'video'
+            ? pick(src.videoResolution, settings?.videoResolution)
+            : pick(src.resolution, settings?.resolution)
+    ).trim();
     // __custom_dimensions__ 是"按自定义宽高提交"的内部标记，本身不是档位。
     if(badge && badge !== '__custom_dimensions__') return badge;
+    // 视频的宽高字段也不参与：视频按 videoResolution 档位计价，画面比例（videoAspect）
+    // 只是画幅、不是分辨率，两者都不能拿来拼像素。
+    if(src.apiKind === 'video') return '';
     const width = Number(pick(src.imageWidth, src.width, settings?.imageWidth, settings?.width));
     const height = Number(pick(src.imageHeight, src.height, settings?.imageHeight, settings?.height));
     if(Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0){
@@ -8153,7 +8160,9 @@ function runningHubRunPriceSpec(node=null){
         }
         if(source.apiKind !== 'video' && isRunningHubVideoProvider(source.provider_id)){
             const count = Math.max(1, Math.min(8, Number(source.count || 1)));
-            return {kind:'model', id:runningHubPriceModelId(source), quantity:'', multiplier:count, res, promptChars};
+            // 张数必须交给后端：实扣样本是按单价收敛的，后端要用它把单价乘回总价。
+            // 只在客户端乘会让"加张数"看着没反应（后端仍按 1 张的样本报价）。
+            return {kind:'model', id:runningHubPriceModelId(source), quantity:String(count), multiplier:count, res, promptChars};
         }
     }
     return null;

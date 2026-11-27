@@ -49,7 +49,8 @@ OBSERVED_SAMPLE_CAP = 60
 # 8k 也单列：画布的图片分辨率选项里有 8k，它的价格与 4k 不是一回事，混进 4k 会把
 # 4k 的中位数抬高一个数量级。``auto`` 单列同理：平台自己挑档位，扣费不属于任何一档，
 # 否则 auto 的扣费会混进某一档把那一档的中位数带偏。
-RESOLUTION_BUCKETS: Tuple[str, ...] = ("1k", "2k", "4k", "8k", "auto")
+VIDEO_RESOLUTION_BUCKETS: Tuple[str, ...] = ("480p", "720p", "1080p", "1440p", "2160p")
+RESOLUTION_BUCKETS: Tuple[str, ...] = ("1k", "2k", "4k", "8k", "auto") + VIDEO_RESOLUTION_BUCKETS
 RESOLUTION_BUCKET_NAMES = RESOLUTION_BUCKETS
 
 # 提示词长度分桶（B 方案）：少于 500 字 / 500~2000 字 / 多于 2000 字。
@@ -68,7 +69,7 @@ BUCKET_NAMES = RESOLUTION_BUCKET_NAMES + PROMPT_BUCKET_NAMES
 # 分桶规则版本。``bucket_runninghub_observed_book()`` 只在账本记录的版本低于它时
 # 才重新归位存量样本——规则升级（例如从“只按提示词长度”改成“按分辨率优先”）后
 # 老账号的旧样本也能补对档位，而不需要用户手工删账本。
-BUCKET_RULE_VERSION = 2
+BUCKET_RULE_VERSION = 3
 
 # 样本数到多少才认为实测区间可信（与前端文案阈值一起用）。
 OBSERVED_RELIABLE_SAMPLES = 3
@@ -284,6 +285,11 @@ def resolution_bucket(res: Any) -> str:
     match = re.search(r"(?<![0-9.])([1248])\s*k(?![a-z0-9])", lowered)
     if match:
         return f"{match.group(1)}k"
+    # 视频用 720p/1080p 这种短边写法，**不能**折成 1k/2k：720p 与 1080p 都会落进
+    # 同一档，实测样本混在一起取中位数，改分辨率金额就不动了。单独成桶。
+    short_side = _SHORT_SIDE_RE.search(text)
+    if short_side:
+        return f"{short_side.group(1)}p"
     megapixels = _res_megapixels(text)
     if megapixels is None:
         return ""
@@ -337,6 +343,8 @@ def bucket_label(bucket: Any) -> str:
     name = str(bucket or "").strip()
     if name == "auto":
         return "自动分辨率"
+    if name in VIDEO_RESOLUTION_BUCKETS:
+        return f"{name.upper()} 分辨率"
     if name in RESOLUTION_BUCKET_NAMES:
         return f"{name.upper()} 分辨率"
     return prompt_bucket_label(name)
@@ -396,7 +404,7 @@ def _clean_samples(rows: Any) -> List[Dict[str, Any]]:
 def observed_summary(
     rows: Any, bucket: Optional[str] = None, *, single_bucket: bool = False
 ) -> Optional[Dict[str, Any]]:
-    """把样本收敛成 ``{count, median, p25, p75, low, high, quantity, quantityUniform}``。
+    """把样本收敛成单价统计 ``{count, median, low, high, quantity, quantityUniform, unitKnown}``。
 
     ``bucket`` 为空时用全部样本。某个桶还没有样本时**不拿别的桶顶替**：那会把
     长提示词的估值报低好几倍，调用方应退回到“全部样本”并如实标注。
@@ -405,8 +413,13 @@ def observed_summary(
     “只看还没分桶的样本”。估价走这个模式（见 :func:`observed_result`），后台展示
     仍用默认模式看全量走势。
 
-    金额是**每次调用的总扣费**，不是单价。同时统计这批样本是在多少个结果下跑出来的：
-    ``quantityUniform`` 为真才敢说“这就是跑这么多次的价”，混了不同数量就只是个参考。
+    **返回的金额是单价，不是那一次的总价。** 样本里存的是那次调用实际扣掉的总钱数
+    （``amount``）和那次要了几个（``quantity``），这里统一折算成单价再统计——否则
+    “跑 1 张 $0.04”和“跑 4 张 $0.16”会被当成两个不同的价而判成波动，而把它们混进
+    同一个中位数又会让加张数时金额不动。折算后两者都是 $0.04/张，报价时再乘回去。
+
+    数量未知的历史样本（``quantity`` 为 0）不参与单价统计，只能通过
+    ``quantityUnknown`` 报告出来，由调用方决定是否只按单次使用。
     """
     clean = _clean_samples(rows)
     wanted = str(bucket or "").strip()
@@ -414,9 +427,30 @@ def observed_summary(
         clean = [row for row in clean if row["bucket"] == wanted]
     if not clean:
         return None
-    ordered = sorted(row["amount"] for row in clean)
-    quantities = [row["quantity"] for row in clean if row["quantity"] > 0]
+    # 有数量的样本折成单价；没有数量的样本单独统计，不能混进单价序列。
+    unit_rows = [row for row in clean if row["quantity"] > 0]
+    unknown_rows = [row for row in clean if row["quantity"] <= 0]
+    ordered = sorted(row["amount"] / row["quantity"] for row in unit_rows)
+    quantities = [row["quantity"] for row in unit_rows]
     uniform = bool(quantities) and len(set(quantities)) == 1
+    if not ordered:
+        return {
+            "count": 0,
+            "low": None,
+            "high": None,
+            "median": None,
+            "p25": None,
+            "p75": None,
+            "quantity": 0,
+            "quantityUniform": False,
+            "unitKnown": False,
+            "quantityUnknown": len(unknown_rows),
+            "unknownLow": min((row["amount"] for row in unknown_rows), default=None),
+            "unknownHigh": max((row["amount"] for row in unknown_rows), default=None),
+            "unknownMedian": None if not unknown_rows else round(
+                quantile(sorted(row["amount"] for row in unknown_rows), 0.5), 6
+            ),
+        }
     return {
         "count": len(ordered),
         "low": ordered[0],
@@ -424,8 +458,15 @@ def observed_summary(
         "median": round(quantile(ordered, 0.5), 6),
         "p25": round(quantile(ordered, 0.25), 6),
         "p75": round(quantile(ordered, 0.75), 6),
-        "quantity": quantities[-1] if uniform else (quantities[-1] if quantities else 0),
+        "quantity": quantities[-1] if quantities else 0,
         "quantityUniform": uniform,
+        "unitKnown": True,
+        "quantityUnknown": len(unknown_rows),
+        "unknownLow": min((row["amount"] for row in unknown_rows), default=None),
+        "unknownHigh": max((row["amount"] for row in unknown_rows), default=None),
+        "unknownMedian": None if not unknown_rows else round(
+            quantile(sorted(row["amount"] for row in unknown_rows), 0.5), 6
+        ),
     }
 
 
@@ -532,7 +573,10 @@ def _has_resolution_bucket(rows: Any) -> bool:
 
 
 def observed_result(
-    entry: Optional[Dict[str, Any]], bucket: Optional[str] = None, fallback_bucket: Optional[str] = None
+    entry: Optional[Dict[str, Any]],
+    bucket: Optional[str] = None,
+    fallback_bucket: Optional[str] = None,
+    quantity: Any = None,
 ) -> Optional[Dict[str, Any]]:
     """实扣栏给出的估价；没有样本返回 None 交给下一档。
 
@@ -544,6 +588,9 @@ def observed_result(
 
     这样定额模型（样本全是同一个数）会收敛成单值，token 模型（样本散开）会如实
     给区间——**不需要知道模型属于哪种计费类型**，样本自己会说话。
+
+    金额口径：样本折成**单价**统计（见 :func:`observed_summary`），这里再乘本次要的
+    ``quantity``。所以“跑 1 张 $0.04”之后把张数改成 4，报出来是 $0.16，而不是死守 $0.04。
 
     ``bucket`` 为空表示“本次调用的分桶键无从得知”，此时不能断言样本属于哪一档：
     * 给了 ``fallback_bucket``：改为查这一档，并在说明里点明是用它代替；
@@ -575,30 +622,61 @@ def observed_result(
         exact_bucket = False
     if summary is None:
         return None
+    requested = _requested_quantity(quantity)
     count = summary["count"]
+    note = ""
+    unit_known = bool(summary.get("unitKnown"))
+    if not unit_known:
+        # 历史样本没记数量：说不出单价，只能在"本次也是 1 个"时按总额用。
+        if requested > 1:
+            return None
+        amount = summary.get("unknownMedian")
+        low = summary.get("unknownLow")
+        high = summary.get("unknownHigh")
+        if amount is None:
+            return None
+        unknown_note = "实测样本没有记录张数，按单次总价参考"
+        if not exact_bucket:
+            unknown_note = f"{unknown_note}；该档尚无实测，按全部样本估算"
+        if substituted:
+            unknown_note = f"{unknown_note}；本次分辨率未知，按 {bucket_label(substituted)} 的实测估算"
+        return _make_result(
+            amount, low, high, CONFIDENCE_LOW, SOURCE_OBSERVED,
+            samples=int(summary.get("quantityUnknown") or 0),
+            currency=currency,
+            bucket=str(wanted) if exact_bucket else "",
+            note=unknown_note,
+            quantity=requested,
+            quantity_uniform=True,
+        )
     stable = is_stable(summary)
     if count >= OBSERVED_RELIABLE_SAMPLES and stable:
-        # 样本够多且离散很小：中位数就是这一档的价，区间收敛成一个点。
-        amount = low = high = summary["median"]
+        # 样本够多且单价离散很小：中位数就是这一档的单价，区间收敛成一个点。
+        unit = summary["median"]
+        unit_low = unit_high = unit
         confidence = CONFIDENCE_HIGH
         note = "实测稳定"
     elif count >= OBSERVED_RELIABLE_SAMPLES:
-        # 样本够多但每次都不一样（token 计价之类）：如实给区间。
-        amount, low, high = summary["median"], summary["low"], summary["high"]
+        # 样本够多但单价仍不一样（token 计价之类）：如实给区间。
+        unit, unit_low, unit_high = summary["median"], summary["low"], summary["high"]
         confidence = CONFIDENCE_MEDIUM
         note = "实测波动"
     else:
         # 样本太少，不能声称中位数是结论；给实测区间并标次数。
-        amount, low, high = summary["median"], summary["low"], summary["high"]
+        unit, unit_low, unit_high = summary["median"], summary["low"], summary["high"]
         confidence = CONFIDENCE_LOW
         note = "实测样本不足"
+    amount = unit * requested
+    low = unit_low * requested
+    high = unit_high * requested
     if low == high:
         amount = low
+    if requested > 1:
+        note = f"{note}（单价 × {requested} 张）"
     if not exact_bucket:
         note = f"{note}；该档尚无实测，按全部样本估算"
     if substituted:
         note = f"{note}；本次分辨率未知，按 {bucket_label(substituted)} 的实测估算"
-    # 实扣样本是**那一次调用的总扣费**，不是单价：数量已经在账里了，绝不能再乘一遍。
     return _make_result(
         amount,
         low,
@@ -609,10 +687,19 @@ def observed_result(
         currency=currency,
         bucket=str(wanted) if exact_bucket else "",
         note=note,
-        # 这批样本是不是同一数量下跑出来的（一致才能说“这就是跑这么多次的价”）。
-        quantity=summary.get("quantity") or 0,
+        quantity=requested,
         quantity_uniform=bool(summary.get("quantityUniform")),
+        unit_amount=unit,
     )
+
+
+def _requested_quantity(quantity: Any) -> int:
+    """本次要几个结果；缺省按 1。用于把实测单价乘回总价。"""
+    try:
+        value = int(float(quantity))
+    except (TypeError, ValueError):
+        return 1
+    return value if value > 0 else 1
 
 
 # --- 手工价与官方价 ---------------------------------------------------------
@@ -656,14 +743,18 @@ def official_result(
         notes = official.get("notes")
         if isinstance(notes, dict) and len(notes) > 1:
             tiers = notes
-    picked = _pick_tier(tiers, res) if tiers else None
+    picked_detail = _pick_tier_detail(tiers, res, quantity) if tiers else None
+    picked = picked_detail[0] if picked_detail else None
+    # 档位名里已经写明时长（如 "720p · 8"）：这一档的价就是那段时长的总价，
+    # 再乘一次数量会把 5 秒的 0.38 报成 25 秒的钱。
+    picked_has_quantity = bool(picked_detail and picked_detail[1])
     unit = as_money(official.get("unit"))
     if (unit is None or unit <= 0) and picked is None:
         return None
-    factor = 1.0 if billing == "fixed" else _quantity(quantity, official.get("default_quantity"))
+    factor = 0.0 if picked_has_quantity else (1.0 if billing == "fixed" else _quantity(quantity, official.get("default_quantity")))
     if picked is not None:
         # 挑到具体档位：这一档就是本次的价，区间收敛成一个点。
-        amount = low = high = picked * factor
+        amount = low = high = picked if picked_has_quantity else picked * factor
     else:
         amount = unit * factor
         low_unit = as_money(official.get("low"))
@@ -694,6 +785,9 @@ _MEGAPIXEL_RE = re.compile(r"(\d+(?:\.\d+)?)\s*万?\s*(?:像素|px|pixel)", re.I
 # 官方档位名里最常见的写法是 "≤2.36MP" / ">2.36MP"，单独认一个 MP 单位。
 _MP_UNIT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:MP|Mpx|megapixels?)\b", re.IGNORECASE)
 _DIMENSIONS_RE = re.compile(r"(\d{3,5})\s*[x×*]\s*(\d{3,5})", re.IGNORECASE)
+# 视频官方档位用 "720p/1080p" 这种**短边**写法；不认它就会把整档价格算不出来。
+_SHORT_SIDE_RE = re.compile(r"(?<![0-9])(480|540|720|1080|1440|2160)\s*[pP](?![a-zA-Z0-9])")
+_SHORT_SIDE_16_9 = {"480": 854.0, "540": 960.0, "720": 1280.0, "1080": 1920.0, "1440": 2560.0, "2160": 3840.0}
 
 
 def _res_megapixels(res: Any) -> Optional[float]:
@@ -707,6 +801,12 @@ def _res_megapixels(res: Any) -> Optional[float]:
     match = _DIMENSIONS_RE.search(text)
     if match:
         return (float(match.group(1)) * float(match.group(2))) / 1_000_000.0
+    match = _SHORT_SIDE_RE.search(text)
+    if match:
+        # 720p/1080p 只给了短边，按 16:9 还原成像素数，和 "1280x720" 落到同一档。
+        short = _SHORT_SIDE_16_9.get(match.group(1))
+        if short:
+            return (short * short * 9.0 / 16.0) / 1_000_000.0
     match = _MEGAPIXEL_RE.search(text)
     if match:
         value = float(match.group(1))
@@ -760,24 +860,136 @@ def _tier_rows(tiers: Any) -> List[Tuple[float, float]]:
     return rows
 
 
-def _pick_tier(tiers: Any, res: Any) -> Optional[float]:
-    """在带边界的档位里按本次分辨率挑一档。
+_TIER_SECONDS_RE = re.compile(r"(?<![0-9.])(\d{1,3})(?![0-9.%])")
+_TIER_SEPARATORS = ("·", "・", "•", "|", "/")
 
-    档位按边界升序排列，取第一个“边界 >= 本次像素数”的档；像素数超过所有档时用最后一档。
-    档位名里的数字就是各档的分界值（``≤2.36MP`` / ``>2.36MP``），不做任何猜测。
-    解析不出分辨率返回 None，调用方保留低~高区间，不猜。
+
+def _tier_seconds(label: Any) -> Optional[int]:
+    """档位名里带的“时长/数量”数字，例如 ``720p · 8`` 的 8。
+
+    官网对视频是**按 分辨率 × 时长**报价的（``720p · 5`` = 0.38、``720p · 10`` = 0.75），
+    只按分辨率挑档会把 15 秒的价报成 5 秒的价。这里把第二段纯数字认成时长。
+    """
+    text = str(label or "").strip()
+    if not text:
+        return None
+    for sep in _TIER_SEPARATORS:
+        if sep in text:
+            head, _, tail = text.partition(sep)
+            break
+    else:
+        return None
+    candidate = tail.strip()
+    # 后面还可能跟着单位（"5s"/"5 秒"），取第一段数字即可；带 % 的是折扣不是时长。
+    if "%" in candidate:
+        return None
+    match = _TIER_SECONDS_RE.search(candidate)
+    if not match:
+        return None
+    try:
+        value = int(match.group(1))
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def _pick_tier_detail(tiers: Any, res: Any, quantity: Any = None) -> Optional[Tuple[float, bool]]:
+    """挑档，返回 ``(单价, 该价是否已经把数量算进去了)``；挑不出返回 None。
+
+    两种档位写法必须分别对待：
+
+    * **边界写法**（``≤2.36MP`` / ``>2.36MP``）：取“第一个边界 >= 本次像素”的档，
+      价格是每张的单价，调用方要再乘数量。
+    * **枚举写法**（``720p · 8`` / ``1k`` / ``4k``）：档位名里已经把分辨率和时长写死，
+      这一档的价格就是**跑这么长时间的总价**，调用方绝不能再乘一次时长，否则
+      5 秒 $0.38 会被报成 25 秒的钱。
+
+    分辨率和时长都对不上时返回 None——宁可交给官网的低~高区间，也不猜一个数。
     """
     megapixels = _res_megapixels(res)
-    if megapixels is None:
-        return None
     parsed = _tier_rows(tiers)
     if not parsed:
         return None
-    parsed.sort()
-    for limit, price in parsed:
-        if megapixels <= limit:
-            return price
-    return parsed[-1][1]
+    labels = list(tiers.keys()) if isinstance(tiers, dict) else []
+    boundary_style = any(("≤" in str(x) or ">" in str(x) or "<" in str(x)) for x in labels)
+    if boundary_style:
+        if megapixels is None:
+            return None
+        parsed.sort()
+        for limit, price in parsed:
+            if megapixels <= limit:
+                return (price, False)
+        return (parsed[-1][1], False)
+    # 枚举写法：逐档对齐分辨率与时长。
+    wanted_seconds = None
+    try:
+        value = int(float(quantity))
+        wanted_seconds = value if value > 0 else None
+    except (TypeError, ValueError):
+        wanted_seconds = None
+    entries = []
+    for label, price in (tiers.items() if isinstance(tiers, dict) else []):
+        money = as_money(price)
+        if money is None or money <= 0:
+            continue
+        entries.append({
+            "mp": _res_megapixels(label),
+            "seconds": _tier_seconds(label),
+            "price": money,
+        })
+    if not entries:
+        return None
+    # 先按时长过滤：档位写了秒数就必须对上，没写秒数的档位留着兜底。
+    with_seconds = [item for item in entries if item["seconds"] is not None]
+    if wanted_seconds is not None and with_seconds:
+        matched = [item for item in entries if item["seconds"] == wanted_seconds]
+        if matched:
+            entries = matched
+        else:
+            plain = [item for item in entries if item["seconds"] is None]
+            if not plain:
+                return None
+            entries = plain
+    elif with_seconds and wanted_seconds is None:
+        # 时长都不知道，条目又按秒分档：只有各档同价才敢报。
+        prices = {item["price"] for item in entries}
+        if len(prices) != 1:
+            return None
+        return (next(iter(prices)), True)
+    # 再按分辨率过滤：取最接近本次像素的档，差太远就不认。
+    if megapixels is not None:
+        with_res = [item for item in entries if item["mp"] is not None]
+        if with_res:
+            best = min(abs(item["mp"] - megapixels) for item in with_res)
+            tolerance = max(best * 0.35, 0.25)
+            near = [item for item in with_res if abs(item["mp"] - megapixels) <= tolerance]
+            if near:
+                entries = near
+            else:
+                # 超出官网档位范围：高于最高档按最高档算（不可能更便宜），
+                # 低于最低档按最低档算；夹在中间却对不上，说明档位口径不同，不猜。
+                top = max(item["mp"] for item in with_res)
+                bottom = min(item["mp"] for item in with_res)
+                if megapixels >= top:
+                    entries = [item for item in with_res if item["mp"] == top]
+                elif megapixels <= bottom:
+                    entries = [item for item in with_res if item["mp"] == bottom]
+                else:
+                    return None
+        else:
+            entries = with_res
+    prices = {item["price"] for item in entries}
+    if len(prices) != 1:
+        return None
+    # 挑中的档位如果带秒数，价格已经是那段时长的总价，调用方不能再乘。
+    encodes_quantity = any(item["seconds"] is not None for item in entries)
+    return (next(iter(prices)), encodes_quantity)
+
+
+def _pick_tier(tiers: Any, res: Any, quantity: Any = None) -> Optional[float]:
+    """兼容旧调用：只要单价。"""
+    detail = _pick_tier_detail(tiers, res, quantity)
+    return detail[0] if detail else None
 
 
 # --- 对外结果 ---------------------------------------------------------------
@@ -785,7 +997,7 @@ def _pick_tier(tiers: Any, res: Any) -> Optional[float]:
 
 def _make_result(
     amount, low, high, confidence, source, samples=0, currency=None, note="", bucket="",
-    quantity=0, quantity_uniform=False,
+    quantity=0, quantity_uniform=False, unit_amount=None,
 ) -> Dict[str, Any]:
     payload = {
         "amount": None if amount is None else round(float(amount), 4),
@@ -802,6 +1014,9 @@ def _make_result(
     if source == SOURCE_OBSERVED:
         payload["quantity"] = int(quantity or 0)
         payload["quantityUniform"] = bool(quantity_uniform)
+        # 单价：金额已经是"单价 × 本次数量"的总价，页面要说明单张多少钱时用它。
+        if unit_amount is not None:
+            payload["unitAmount"] = round(float(unit_amount), 4)
     return payload
 
 
@@ -880,7 +1095,7 @@ def estimate(
     if not str(bucket or "").strip():
         observed_rows = (entry or {}).get("observed") if isinstance(entry, dict) else None
         fallback = _infer_bucket(res, (observed_rows or {}).get("samples"))
-    observed = observed_result(entry, bucket=bucket, fallback_bucket=fallback)
+    observed = observed_result(entry, bucket=bucket, fallback_bucket=fallback, quantity=quantity)
     official = official_result(entry, quantity, res)
     if observed:
         result = dict(observed)

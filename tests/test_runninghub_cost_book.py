@@ -198,7 +198,7 @@ class ObservedBucketSelectionTests(unittest.TestCase):
         entry = None
         for i, amount in enumerate([0.02, 0.021, 0.022, 0.06, 0.062, 0.064]):
             bucket = "short" if i < 3 else "large"
-            entry = cb.apply_observed(entry, amount, bucket, float(i), "USD")
+            entry = cb.apply_observed(entry, amount, bucket, float(i), "USD", quantity=1)
         return entry
 
     def test_each_bucket_uses_its_own_samples(self):
@@ -231,7 +231,7 @@ class ObservedBucketSelectionTests(unittest.TestCase):
     def test_unstable_samples_keep_the_range(self):
         entry = None
         for i, amount in enumerate([0.10, 0.12, 0.14, 0.16, 0.18, 0.20]):
-            entry = cb.apply_observed(entry, amount, "short", float(i), "USD")
+            entry = cb.apply_observed(entry, amount, "short", float(i), "USD", quantity=1)
         result = cb.observed_result(entry, bucket="short")
         # 0.10~0.20 比值 2.0 > 1.5：波动大，如实给区间而不是收敛成中位数。
         self.assertEqual(result["confidence"], cb.CONFIDENCE_MEDIUM)
@@ -377,7 +377,7 @@ class ObservedConvergenceTests(unittest.TestCase):
     def _entry(self, amounts, bucket="2k"):
         entry = None
         for index, amount in enumerate(amounts):
-            entry = cb.apply_observed(entry, amount, bucket, float(index), "USD", f"ev{index}")
+            entry = cb.apply_observed(entry, amount, bucket, float(index), "USD", f"ev{index}", quantity=1)
         return entry
 
     def test_fixed_price_model_converges_to_a_single_number(self):
@@ -419,14 +419,15 @@ class ObservedQuantityTests(unittest.TestCase):
         self.assertEqual(sample["quantity"], 4)
 
     def test_uniform_quantity_is_reported(self):
-        # 三张一次总扣 0.10：结果就是 0.10，不能再按张乘。
+        # 四张一次总扣 0.10：单价 0.025，本次也是 4 张，所以总价仍是 0.10。
         result = cb.estimate(self._entry([0.10, 0.10, 0.10], 4), quantity=4, res="1k", bucket="1k")
         self.assertEqual(result["amount"], 0.10)
         self.assertEqual(result["quantity"], 4)
+        self.assertEqual(result["unitAmount"], 0.025)
         self.assertTrue(result["quantityUniform"])
 
     def test_mixed_quantities_are_flagged(self):
-        # 混了 1 张和 4 张的样本：金额不可比，不能声称就是本次数量的价。
+        # 混了 1 张和 4 张的样本：单价可比（0.03 / 0.025），但数量不一致要标出来。
         entry = None
         entry = cb.apply_observed(entry, 0.03, "1k", 1.0, "USD", "ev1", quantity=1)
         entry = cb.apply_observed(entry, 0.10, "1k", 2.0, "USD", "ev2", quantity=4)
@@ -434,12 +435,22 @@ class ObservedQuantityTests(unittest.TestCase):
         result = cb.estimate(entry, quantity=4, res="1k", bucket="1k")
         self.assertFalse(result["quantityUniform"])
 
-    def test_quantity_never_changes_the_amount(self):
-        # 同一个模型，选 1 张和选 8 张，实扣估出来的金额必须完全一样。
+    def test_quantity_scales_the_total_from_the_unit_price(self):
+        # 单价 0.025 已经实测出来：选几张就报几张的钱，加张数必须跟着变。
         entry = self._entry([0.10, 0.10, 0.10], 4)
         one = cb.estimate(entry, quantity=1, res="1k", bucket="1k")
         eight = cb.estimate(entry, quantity=8, res="1k", bucket="1k")
-        self.assertEqual(one["amount"], eight["amount"])
+        self.assertEqual(one["amount"], 0.025)
+        self.assertEqual(eight["amount"], 0.2)
+        self.assertEqual(one["unitAmount"], eight["unitAmount"])
+
+    def test_unknown_quantity_is_declined_when_asking_for_several(self):
+        # 历史样本没记张数：说不出单价，用户要 4 张时只能交给下一档，不能瞎乘。
+        entry = cb.apply_observed(None, 0.04, "1k", 1.0, "USD", "ev1")
+        self.assertIsNone(cb.observed_result(entry, bucket="1k", quantity=4))
+        single = cb.observed_result(entry, bucket="1k", quantity=1)
+        self.assertEqual(single["amount"], 0.04)
+        self.assertIn("没有记录张数", single["note"])
 
 
 class OfficialStaleTests(unittest.TestCase):
@@ -448,7 +459,7 @@ class OfficialStaleTests(unittest.TestCase):
     def _entry(self, amounts, official_unit, bucket="2k"):
         entry = None
         for index, amount in enumerate(amounts):
-            entry = cb.apply_observed(entry, amount, bucket, float(index), "USD", f"ev{index}")
+            entry = cb.apply_observed(entry, amount, bucket, float(index), "USD", f"ev{index}", quantity=1)
         return cb.with_official(entry, {"unit": official_unit, "currency": "USD", "billing": "fixed"})
 
     def test_stable_observed_far_from_official_marks_it_stale(self):
@@ -520,6 +531,62 @@ class OfficialPriceTests(unittest.TestCase):
         tiers = {"1.5K": 0.02, "2K": 0.035, "3K": 0.079}
         entry = cb.with_official(None, {"unit": 0.02, "tiers": tiers, "currency": "USD", "billing": "fixed"})
         self.assertEqual(cb.official_result(entry, res="4K")["amount"], 0.079)
+
+class DurationTierTests(unittest.TestCase):
+    """视频档位是「分辨率 × 时长」：两维都要响应，且不能把时长乘两遍。
+
+    真实事故：官网 ``alibaba/wan-2.6/image-to-video`` 的档位是
+    ``{"720p · 5": 0.38, "720p · 10": 0.75, "1080p · 5": 0.63, ...}``，旧实现只按分辨率
+    挑档——5 秒和 15 秒报同一个价，用户改时长金额毫不动。
+    """
+
+    TIERS = {
+        "720p · 5": 0.38, "720p · 10": 0.75, "720p · 15": 1.13,
+        "1080p · 5": 0.63, "1080p · 10": 1.25, "1080p · 15": 1.88,
+    }
+
+    def _entry(self):
+        return cb.with_official(None, {
+            "tiers": dict(self.TIERS), "currency": "USD", "billing": "per_unit",
+        })
+
+    def test_duration_changes_the_quote(self):
+        entry = self._entry()
+        self.assertEqual(cb.official_result(entry, quantity=5, res="720p")["amount"], 0.38)
+        self.assertEqual(cb.official_result(entry, quantity=10, res="720p")["amount"], 0.75)
+        self.assertEqual(cb.official_result(entry, quantity=15, res="720p")["amount"], 1.13)
+
+    def test_resolution_and_duration_both_apply(self):
+        entry = self._entry()
+        self.assertEqual(cb.official_result(entry, quantity=10, res="720p")["amount"], 0.75)
+        self.assertEqual(cb.official_result(entry, quantity=10, res="1080p")["amount"], 1.25)
+
+    def test_duration_is_not_multiplied_again(self):
+        # 5 秒档的 0.38 已经是那段时长的总价：再乘 5 会变成 1.90。
+        entry = self._entry()
+        result = cb.official_result(entry, quantity=5, res="720p")
+        self.assertEqual(result["amount"], 0.38)
+        self.assertNotEqual(result["amount"], 0.38 * 5)
+
+    def test_unknown_duration_does_not_guess(self):
+        # 时长不明、各档价又不同：不能说死一个数，交给低~高区间。
+        entry = self._entry()
+        result = cb.official_result(entry, res="720p")
+        self.assertIsNone(result)
+
+    def test_unknown_duration_uses_the_price_when_all_tiers_agree(self):
+        entry = cb.with_official(None, {
+            "tiers": {"720p · 5": 0.38, "720p · 10": 0.38}, "currency": "USD", "billing": "per_unit",
+        })
+        self.assertEqual(cb.official_result(entry, res="720p")["amount"], 0.38)
+
+    def test_short_side_labels_parse_as_resolution(self):
+        # 720p / 1080p 只给短边，必须能折成像素，否则整档挑不出来。
+        self.assertAlmostEqual(cb._res_megapixels("720p"), 0.9216, places=3)
+        self.assertAlmostEqual(cb._res_megapixels("1080p"), 2.0736, places=3)
+        self.assertEqual(cb._tier_seconds("720p · 10"), 10)
+        self.assertIsNone(cb._tier_seconds("720p"))
+
 
     def test_unknown_resolution_does_not_guess_a_tier(self):
         tiers = {"≤2.36MP": 0.13, ">2.36MP": 0.52}
