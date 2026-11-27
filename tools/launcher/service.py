@@ -273,6 +273,13 @@ def _wait_exit(pid: int, timeout: float) -> bool:
 
 
 def _netstat_text() -> str:
+    """列出 TCP 端点。
+
+    ``CREATE_NO_WINDOW`` 不是可选项：启动器本身由 pythonw 运行、没有控制台，
+    每次调用 helper 都会给它单独分配一个控制台窗口。面板每 2.5 秒轮询一次
+    状态，用户看到的就是"黑窗口一闪就消失"的连续闪烁。
+    """
+    flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
     try:
         result = subprocess.run(
             ["netstat", "-ano", "-p", "tcp"],
@@ -280,6 +287,8 @@ def _netstat_text() -> str:
             text=True,
             errors="replace",
             timeout=20,
+            stdin=subprocess.DEVNULL,
+            creationflags=flags,
         )
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -648,6 +657,11 @@ def set_autostart(enabled: bool, directory: str = "") -> dict:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             # VBS 里全是 ASCII 路径与关键字，用 ANSI 写盘最稳（wscript 不需要 BOM）。
             _atomic_write(path, _autostart_script(directory), encoding="ascii")
+        except PermissionError:
+            # 最恼人的一种：开关点了又自己弹回去，用户看不出为什么。
+            message = "启动文件夹不可写（可能被杀毒软件或权限策略拦截）：%s" % path
+            log(message)
+            return {"ok": False, "error": message, "autostart": autostart_info(directory)}
         except (OSError, UnicodeEncodeError) as exc:
             message = "写入开机自启失败：%s" % exc
             log(message)

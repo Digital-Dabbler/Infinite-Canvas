@@ -110,28 +110,39 @@ def wait_http(port: int, path: str, timeout: float = 20.0) -> dict:
 
 
 class EntryTests(unittest.TestCase):
-    def test_entry_bat_is_ascii_and_opens_vbs(self):
-        path = os.path.join(ROOT, "启动器.bat")
-        raw = read_bytes(path)
+    def test_entry_vbs_is_ascii_and_derives_repo_at_runtime(self):
+        raw = read_bytes(os.path.join(ROOT, "启动器.vbs"))
         text = raw.decode("ascii")
-        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), "批处理不能带 UTF-8 BOM")
-        self.assertIn("wscript.exe", text)
-        self.assertIn(r"tools\launcher\open-console.vbs", text)
-
-    def test_open_console_vbs_is_ascii_and_derives_repo_at_runtime(self):
-        text = read_bytes(os.path.join(LAUNCHER_DIR, "open-console.vbs")).decode("ascii")
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), "VBS 不能带 BOM")
         self.assertIn("GetParentFolderName", text)
         self.assertIn(r"console-port.txt", text)
         self.assertIn("api/health", text)
         self.assertIn("ShellExecute", text)
         self.assertNotIn("C:\\AI", text, "VBS 不能写死本机路径")
 
-    def test_vbs_starts_console_without_slow_shell_run(self):
+    def test_entry_starts_console_without_slow_shell_run(self):
         """WScript.Shell.Run 在本机会把子进程拖住约 3 秒（实测，窗口样式无关），
         双击入口会看起来像卡死；必须用 Exec 启动 pythonw。"""
-        text = read_bytes(os.path.join(LAUNCHER_DIR, "open-console.vbs")).decode("ascii")
+        text = read_bytes(os.path.join(ROOT, "启动器.vbs")).decode("ascii")
         self.assertIn("shell.Exec(", text)
         self.assertNotIn("shell.Run", text)
+
+    def test_no_batch_entry(self):
+        """cmd.exe 一定会给 .bat 分配控制台窗口，双击时黑框一闪就是它。
+        入口只能是 .vbs（wscript 无窗口），不允许再出现批处理入口。"""
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "启动器.bat")))
+        entries = [name for name in os.listdir(ROOT) if name.lower().endswith(".bat")]
+        for name in entries:
+            text = read_bytes(os.path.join(ROOT, name)).decode("ascii", "replace")
+            self.assertNotIn("console.py", text, "%s 不应直接拉起控制台" % name)
+
+    def test_helper_console_windows_are_hidden(self):
+        """pythonw 没有控制台，netstat 子进程会各自获得一个新窗口；面板每 2.5
+        秒轮询一次状态，用户看到的就是连续闪一下的黑框。必须带
+        CREATE_NO_WINDOW。"""
+        source = read_file("service.py")
+        self.assertIn("CREATE_NO_WINDOW", source)
+        self.assertIn("creationflags=flags", source)
 
     def test_console_start_path_does_not_tcp_probe_ports(self):
         """连一个没人监听的 loopback 端口要约 2 秒才被拒绝：启动路径必须先
@@ -386,6 +397,33 @@ class ConsoleProcessTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.process.wait(timeout=10)
         self.assertEqual(self.process.returncode, 0)
+
+    def test_autostart_needs_explicit_boolean(self):
+        """缺字段不能当成"关闭"：否则一次坏请求就会把用户的开关悄悄关掉。"""
+        wait_http(self.console_port, "/api/health")
+        headers = {"x-ic-console": "1"}
+
+        status, data = http_request(self.console_port, "/api/autostart", method="POST", body={}, headers=headers)
+        self.assertEqual(status, 400)
+        self.assertIn("enabled", data["error"])
+
+        status, data = http_request(
+            self.console_port, "/api/autostart", method="POST", body={"enabled": True}, headers=headers
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["autostart"]["enabled"])
+        target = os.path.join(self.startup_dir, data["autostart"]["name"])
+        self.assertTrue(os.path.exists(target), "开关打开后应写入启动文件夹")
+        with open(target, encoding="ascii") as handle:
+            script = handle.read()
+        self.assertIn("--ensure", script)
+        self.assertNotIn("console.py", script, "自启只拉服务，不应顺带拉起面板")
+
+        status, data = http_request(
+            self.console_port, "/api/autostart", method="POST", body={"enabled": False}, headers=headers
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(os.path.exists(target))
 
     def test_second_console_heals_port_file(self):
         """面板已在跑时再来一次：只自愈端口文件，不抢端口、不重复监听。"""

@@ -242,7 +242,7 @@ footer button { font-size: 12px; padding: 6px 11px; font-weight: 500; }
   "use strict";
 
   var CSRF_HEADER = "x-ic-console";
-  var state = { data: null, logName: "service", busy: false };
+  var state = { data: null, logName: "service", busy: false, autostartError: "" };
 
   function $(id) { return document.getElementById(id); }
 
@@ -324,7 +324,7 @@ footer button { font-size: 12px; padding: 6px 11px; font-weight: 500; }
     $("autostart").disabled = state.busy;
     $("autostart").checked = !!autostart.enabled;
     $("autostartText").textContent = autostart.enabled ? "已开启：登录 Windows 后静默启动服务" : "未开启";
-    $("autostartPath").textContent = autostart.path || "";
+    $("autostartPath").textContent = state.autostartError || autostart.path || "";
 
     var consoleInfo = data.console || {};
     $("consoleInfo").textContent = "控制台 PID " + (consoleInfo.pid || "—") + " · 端口 " + (consoleInfo.port || "—");
@@ -426,11 +426,16 @@ footer button { font-size: 12px; padding: 6px 11px; font-weight: 500; }
     setBusy(true);
     api("/api/autostart", { method: "POST", body: { enabled: enabled } }).then(function (data) {
       setBusy(false);
-      if (!data.ok) { showAlert(data.error || "设置开机自启失败"); }
+      // 失败时开关会回到真实状态（文件确实没写成）。错误必须挂在开关下面：
+      // render() 每 2.5 秒跑一次，只留在顶部横幅里会被下一次 render 覆盖的顺序
+      // 影响，看起来像"点了开机自启，马上又自己关掉"。
+      if (!data.ok) { state.autostartError = data.error || "设置开机自启失败"; showAlert(state.autostartError); }
+      else { state.autostartError = ""; }
       return refresh();
     }).catch(function (error) {
       setBusy(false);
-      showAlert("设置开机自启失败：" + (error && error.message ? error.message : error));
+      state.autostartError = "设置开机自启失败：" + (error && error.message ? error.message : error);
+      showAlert(state.autostartError);
       refresh();
     });
   });
@@ -459,7 +464,7 @@ footer button { font-size: 12px; padding: 6px 11px; font-weight: 500; }
     if (!window.confirm("退出控制台？服务会继续在后台运行。")) { return; }
     api("/api/console/quit", { method: "POST" }).then(function () {
       document.body.innerHTML = '<div class="wrap"><section class="card"><h2>控制台已退出</h2>'
-        + '<p>无限画布服务仍在后台运行。需要再次打开面板时，双击项目根目录的 <code>启动器.bat</code>。</p>'
+        + '<p>无限画布服务仍在后台运行。需要再次打开面板时，双击项目根目录的 <code>启动器.vbs</code>。</p>'
         + "</section></div>";
     });
   });

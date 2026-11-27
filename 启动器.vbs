@@ -1,33 +1,34 @@
 ' Infinite Canvas launcher -- opens the console panel in the default browser.
 '
-' The console is a local remote control only. Starting or stopping the service
-' happens in main.py's own process; closing the browser does not stop it.
-'
-' Usage: double-click the launcher .bat in the project root, or run this file
-' with wscript.exe. This file is intentionally plain ASCII.
+' Double-click this file. wscript runs it without any console, so no black window
+' flashes; the console is a local remote control only, and closing the browser does
+' not stop the service. This file is intentionally plain ASCII.
 '
 ' Why it never probes a port before starting: on this machine a TCP connect to a
-' closed loopback port waits about two seconds before it is refused. Probing the
-' port file first would make a failed panel look like a frozen double-click, so
-' the script just (re)starts console.py -- it detects a running instance, heals
-' the port file and exits (0.3s) -- and then waits for the port file to appear.
+' closed loopback port waits about two seconds before it is refused. Reading the
+' port file plus one health request keeps the hot path at ~0.2s, while a failed
+' panel would otherwise look like a frozen double-click.
+'
+' Why the .bat is gone: cmd.exe always allocates a console window for a batch file,
+' which is the flash users saw. A .vbs entry starts pythonw directly and shows
+' nothing at all.
 
 Option Explicit
 
-Dim fso, shell, launcherDir, repo, portFile, scriptPath
+Dim fso, shell, repo, launcherDir, portFile, scriptPath
 Dim port, pythonw, i, launcher
 
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
 
-launcherDir = fso.GetParentFolderName(WScript.ScriptFullName)
-repo = fso.GetParentFolderName(fso.GetParentFolderName(launcherDir))
+repo = fso.GetParentFolderName(WScript.ScriptFullName)
+launcherDir = repo & "\tools\launcher"
 portFile = repo & "\logs\launcher\console-port.txt"
 scriptPath = launcherDir & "\console.py"
 
 ' Hot path: the panel is already running and the port file is accurate, so open it
-' without spawning anything (0.2s). The one health request only happens when a
-' port file exists; with no file there is nothing to wait two seconds for.
+' without spawning anything. The single health request only happens when a port
+' file exists; a stale file costs one request, not a two second connect timeout.
 port = ReadPort(portFile)
 If port > 0 Then
     If Not HttpOk("http://127.0.0.1:" & port & "/api/health") Then port = 0

@@ -234,7 +234,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif path == "/api/service/restart":
                 self._json(service.restart_service())
             elif path == "/api/autostart":
-                enabled = bool(body.get("enabled"))
+                # 缺字段就当成"关闭"会把用户的开关悄悄关掉，必须显式拒绝。
+                enabled = body.get("enabled")
+                if not isinstance(enabled, bool):
+                    self._error("/api/autostart 需要 enabled 布尔值", 400)
+                    return
                 result = service.set_autostart(enabled)
                 payload = _console_payload()
                 payload["ok"] = bool(result.get("ok"))
