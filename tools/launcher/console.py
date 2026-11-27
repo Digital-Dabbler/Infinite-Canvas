@@ -20,7 +20,6 @@ from __future__ import annotations
 import http.server
 import json
 import os
-import socket
 import sys
 import threading
 import time
@@ -93,11 +92,24 @@ def _probe_console(port: int, timeout: float = 0.8) -> dict:
         return {}
 
 
+def _read_port_file() -> int:
+    try:
+        with open(PORT_FILE, "r", encoding="ascii", errors="replace") as handle:
+            return int(handle.read().strip())
+    except (OSError, ValueError):
+        return 0
+
+
 def _find_running_console() -> int:
-    for port in PORTS:
-        if not service.port_listening(port):
-            continue
-        if _probe_console(port):
+    # 先用一次 netstat 圈出"确实有进程在监听"的候选，再对它们发 HTTP。
+    # 不能直接挨个探测：本机连一个已关闭的 loopback 端口要 2 秒才被拒绝，
+    # 十个端口就是二十秒（双击入口会像卡死）。
+    saved = _read_port_file()
+    candidates = [saved] if saved else []
+    candidates += [port for port in PORTS if port not in candidates]
+    listening = service.listening_ports(candidates)
+    for port in candidates:
+        if port in listening and _probe_console(port):
             return port
     return 0
 
@@ -266,39 +278,35 @@ def _remove_port_file(port: int) -> None:
         pass
 
 
-def _port_accepting(port: int) -> bool:
-    """端口上是否已经有人在监听（Windows 上比 bind 试错更可靠）。"""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.settimeout(0.25)
-        return probe.connect_ex(("127.0.0.1", port)) == 0
-
-
 def serve() -> int:
     global _server, _console_port
     os.makedirs(service.LOG_DIR, exist_ok=True)
 
     running = _find_running_console()
     if running:
+        # 自愈：旧的 console-port.txt 可能指向已经退出的端口，双击入口靠它找面板
+        _write_port_file(running)
         log("控制台已在运行：http://127.0.0.1:%d/" % running)
-        print(json.dumps({"ok": True, "alreadyRunning": True, "port": running}))
+        service.emit({"ok": True, "alreadyRunning": True, "port": running})
         return 0
 
     last_error = ""
     for port in PORTS:
-        if _port_accepting(port):
-            last_error = "端口 %d 已被其它程序占用" % port
-            continue
+        # 直接 bind：Windows 上端口被占用会立刻返回 WSAEADDRINUSE。不要先
+        # connect 预检——连一个没人的端口要 2 秒，试十个就卡二十秒。
         try:
             server = ConsoleServer((HOST, port), Handler)
         except OSError as exc:
-            last_error = str(exc)
+            last_error = "端口 %d 已被其它程序占用" % port
+            if getattr(exc, "winerror", None) not in (None, 10048):
+                last_error = "%s（%s）" % (last_error, exc)
             continue
         _server = server
         _console_port = port
         server.console_port = port
         _write_port_file(port)
         log("控制台已启动：http://127.0.0.1:%d/（pid=%d）" % (port, os.getpid()))
-        print(json.dumps({"ok": True, "port": port, "pid": os.getpid()}))
+        service.emit({"ok": True, "port": port, "pid": os.getpid()})
         try:
             server.serve_forever(poll_interval=0.3)
         except KeyboardInterrupt:
@@ -310,7 +318,7 @@ def serve() -> int:
         return 0
 
     log("控制台启动失败：%s" % (last_error or "端口全部被占用"))
-    print(json.dumps({"ok": False, "error": last_error or "端口全部被占用"}))
+    service.emit({"ok": False, "error": last_error or "端口全部被占用"})
     return 1
 
 

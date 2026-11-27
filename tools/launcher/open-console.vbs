@@ -5,11 +5,17 @@
 '
 ' Usage: double-click the launcher .bat in the project root, or run this file
 ' with wscript.exe. This file is intentionally plain ASCII.
+'
+' Why it never probes a port before starting: on this machine a TCP connect to a
+' closed loopback port waits about two seconds before it is refused. Probing the
+' port file first would make a failed panel look like a frozen double-click, so
+' the script just (re)starts console.py -- it detects a running instance, heals
+' the port file and exits (0.3s) -- and then waits for the port file to appear.
 
 Option Explicit
 
 Dim fso, shell, launcherDir, repo, portFile, scriptPath
-Dim port, pythonw, url, i
+Dim port, pythonw, i, launcher
 
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
@@ -19,26 +25,44 @@ repo = fso.GetParentFolderName(fso.GetParentFolderName(launcherDir))
 portFile = repo & "\logs\launcher\console-port.txt"
 scriptPath = launcherDir & "\console.py"
 
+' Hot path: the panel is already running and the port file is accurate, so open it
+' without spawning anything (0.2s). The one health request only happens when a
+' port file exists; with no file there is nothing to wait two seconds for.
 port = ReadPort(portFile)
 If port > 0 Then
     If Not HttpOk("http://127.0.0.1:" & port & "/api/health") Then port = 0
 End If
-If port = 0 Then port = ScanPorts()
 
 If port = 0 Then
+    ' A stale port file must not be mistaken for a live panel: remove it and let
+    ' console.py write a fresh one, whether it starts the panel or finds one
+    ' already running.
+    If fso.FileExists(portFile) Then fso.DeleteFile portFile, True
+
     pythonw = repo & "\python\pythonw.exe"
     If Not fso.FileExists(pythonw) Then
         pythonw = repo & "\python\python.exe"
         If Not fso.FileExists(pythonw) Then pythonw = "pythonw.exe"
     End If
     shell.CurrentDirectory = repo
-    shell.Run Quote(pythonw) & " " & Quote(scriptPath), 0, False
-    For i = 1 To 60
+    ' WScript.Shell.Run is the obvious call, but on this machine it holds the child
+    ' for ~3 seconds (window style does not matter), so the panel would look frozen.
+    ' Exec starts the same pythonw in ~0.4s and needs no console window.
+    Set launcher = shell.Exec(Quote(pythonw) & " " & Quote(scriptPath))
+
+    ' Wait for the port file (a file check, not an HTTP request): 80 x 250ms = 20s.
+    For i = 1 To 80
         WScript.Sleep 250
-        port = ScanPorts()
-        If port > 0 Then Exit For
+        port = ReadPort(portFile)
+        If port > 0 Then
+            If HttpOk("http://127.0.0.1:" & port & "/api/health") Then Exit For
+            port = 0
+        End If
     Next
 End If
+
+' Last resort: the panel is up but did not manage to write its port file.
+If port = 0 Then port = ScanPorts()
 
 If port = 0 Then
     MsgBox "Cannot start the Infinite Canvas console." & vbCrLf & vbCrLf & _
@@ -47,8 +71,7 @@ If port = 0 Then
     WScript.Quit 1
 End If
 
-url = "http://127.0.0.1:" & port & "/"
-CreateObject("Shell.Application").ShellExecute url
+CreateObject("Shell.Application").ShellExecute "http://127.0.0.1:" & port & "/"
 
 Function Quote(text)
     Quote = Chr(34) & text & Chr(34)

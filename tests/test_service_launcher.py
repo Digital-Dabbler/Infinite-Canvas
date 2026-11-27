@@ -126,6 +126,21 @@ class EntryTests(unittest.TestCase):
         self.assertIn("ShellExecute", text)
         self.assertNotIn("C:\\AI", text, "VBS 不能写死本机路径")
 
+    def test_vbs_starts_console_without_slow_shell_run(self):
+        """WScript.Shell.Run 在本机会把子进程拖住约 3 秒（实测，窗口样式无关），
+        双击入口会看起来像卡死；必须用 Exec 启动 pythonw。"""
+        text = read_bytes(os.path.join(LAUNCHER_DIR, "open-console.vbs")).decode("ascii")
+        self.assertIn("shell.Exec(", text)
+        self.assertNotIn("shell.Run", text)
+
+    def test_console_start_path_does_not_tcp_probe_ports(self):
+        """连一个没人监听的 loopback 端口要约 2 秒才被拒绝：启动路径必须先
+        用一次 netstat 圈出监听端口，不能逐个 connect 试探。"""
+        source = read_file("console.py")
+        self.assertIn("service.listening_ports", source)
+        self.assertNotIn("connect_ex", source)
+        self.assertNotIn("_port_accepting", source)
+
     def test_console_html_calls_every_endpoint(self):
         text = read_file("console.html")
         for endpoint in (
@@ -245,6 +260,17 @@ class AsyncStateTests(unittest.TestCase):
         self.assertFalse(os.path.exists(path))
         self.assertFalse(service.autostart_info(directory)["enabled"])
 
+    def test_emit_survives_missing_stdout(self):
+        """pythonw 没有控制台时 sys.stdout 是 None：print 会抛 AttributeError 把进程带走。"""
+        original = sys.stdout
+        sys.stdout = None
+        try:
+            service.emit({"ok": True, "port": 47925})
+            service.emit("plain text line")
+            service.log("没有控制台也要能写日志")
+        finally:
+            sys.stdout = original
+
 
 class ForeignPortTests(unittest.TestCase):
     def setUp(self):
@@ -360,6 +386,40 @@ class ConsoleProcessTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.process.wait(timeout=10)
         self.assertEqual(self.process.returncode, 0)
+
+    def test_second_console_heals_port_file(self):
+        """面板已在跑时再来一次：只自愈端口文件，不抢端口、不重复监听。"""
+        wait_http(self.console_port, "/api/health")
+        port_file = os.path.join(self.state_dir, "console-port.txt")
+        self.assertTrue(os.path.exists(port_file))
+        os.remove(port_file)
+
+        env = dict(os.environ)
+        env.update(
+            {
+                "IC_CONSOLE_PORT": str(self.console_port),
+                "IC_SERVICE_PORT": str(self.service_port),
+                "IC_LAUNCHER_DIR": self.state_dir,
+                "IC_STARTUP_DIR": self.startup_dir,
+            }
+        )
+        second = subprocess.run(
+            [sys.executable, os.path.join(LAUNCHER_DIR, "console.py")],
+            cwd=ROOT,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=30,
+        )
+        self.assertEqual(second.returncode, 0, second.stdout.decode("utf-8", "replace"))
+        payload = json.loads(second.stdout.decode("utf-8", "replace").strip().splitlines()[-1])
+        self.assertTrue(payload["alreadyRunning"])
+        self.assertEqual(payload["port"], self.console_port)
+        with open(port_file, "r", encoding="ascii") as handle:
+            self.assertEqual(handle.read().strip(), str(self.console_port))
+        # 原控制台仍在服务，没有被抢占或替换
+        self.assertEqual(http_request(self.console_port, "/api/health")[0], 200)
+        self.assertIsNone(self.process.poll())
 
     def test_console_refuses_occupied_port(self):
         self._stop_console()  # 先关掉本用例起的控制台，占用同一个端口

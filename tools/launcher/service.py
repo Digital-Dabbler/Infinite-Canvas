@@ -67,6 +67,25 @@ CREATE_NEW_PROCESS_GROUP = 0x00000200
 _LOG_NAME = "service.log"
 
 
+def emit(payload) -> None:
+    """把结果按“一行一条”写到标准输出；pythonw 没有控制台时静默跳过。
+
+    单行 JSON 是刻意选择：测试和控制台都把最后一行当作机器可读结果，格式化输出
+    会让 ``splitlines()[-1]`` 拿到一个孤零零的 ``}``。
+    """
+    stream = getattr(sys, "stdout", None)
+    if stream is None:
+        return
+    try:
+        if isinstance(payload, str):
+            stream.write(payload.rstrip("\n") + "\n")
+        else:
+            stream.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        stream.flush()
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
 def log(message: str, name: str = "") -> None:
     """写一行带时间戳的日志；同时尽量打印到控制台。"""
     path = os.path.join(LOG_DIR, name or _LOG_NAME)
@@ -77,10 +96,7 @@ def log(message: str, name: str = "") -> None:
             handle.write(line + "\n")
     except OSError:
         pass
-    try:
-        print(line, flush=True)
-    except (OSError, ValueError):
-        pass
+    emit(line)
 
 
 def tail_lines(path: str, limit: int = 200, max_bytes: int = 96 * 1024) -> list[str]:
@@ -256,14 +272,7 @@ def _wait_exit(pid: int, timeout: float) -> bool:
     return not process_alive(pid)
 
 
-def listening_pids(port: int) -> list[int]:
-    """用 netstat 反查"正在监听"该端口的 PID（本机禁用 tasklist/WMI）。
-
-    只认 ``LISTENING`` 行：``TIME_WAIT`` 的残留连接同样会显示端口号，
-    但它们的 PID 是 0，拿来做"端口是否被占用"会误判（曾把已停止的服务
-    报告成"仍被占用"）。同时匹配 ``0.0.0.0:3000``、``[::]:3000`` 和
-    ``192.168.x.x:3000``。
-    """
+def _netstat_text() -> str:
     try:
         result = subprocess.run(
             ["netstat", "-ano", "-p", "tcp"],
@@ -273,17 +282,35 @@ def listening_pids(port: int) -> list[int]:
             timeout=20,
         )
     except (OSError, subprocess.SubprocessError):
-        return []
-    return _parse_netstat(result.stdout or "", port)
+        return ""
+    return result.stdout or ""
 
 
-def _parse_netstat(text: str, port: int) -> list[int]:
-    """从 ``netstat -ano`` 文本里挑出监听 ``port`` 的 PID。
+def listening_pids(port: int) -> list[int]:
+    """用 netstat 反查"正在监听"该端口的 PID（本机禁用 tasklist/WMI）。
 
-    单独拆出来是为了能用固定文本做回归：``TIME_WAIT`` 行的 PID 是 0，
-    ``SYN_SENT`` 行是客户端，两者都不算"端口被占用"。
+    只认 ``LISTENING`` 行：``TIME_WAIT`` 的残留连接同样会显示端口号，
+    但它们的 PID 是 0，拿来做"端口是否被占用"会误判（曾把已停止的服务
+    报告成"仍被占用"）。同时匹配 ``0.0.0.0:3000``、``[::]:3000`` 和
+    ``192.168.x.x:3000``。
     """
-    pids: list[int] = []
+    return _parse_netstat(_netstat_text(), port)
+
+
+def listening_ports(ports) -> set[int]:
+    """一次 netstat 拿到这些端口里真正在监听的那些。
+
+    为什么要一次拿全：本机对"已关闭的 loopback 端口"发起 connect 要等大约
+    2 秒才被拒绝（0.25 秒超时也会拖满），逐个端口用 HTTP 探活会把一次双击
+    拖成十几秒；netstat 一次只要几十毫秒。
+    """
+    table = _parse_netstat_table(_netstat_text())
+    return {port for port in ports if port in table}
+
+
+def _parse_netstat_table(text: str) -> dict[int, list[int]]:
+    """把 ``netstat -ano`` 文本解析成 {端口: [监听 PID, ...]}。"""
+    table: dict[int, list[int]] = {}
     for line in text.splitlines():
         parts = line.split()
         if len(parts) < 5:
@@ -293,14 +320,27 @@ def _parse_netstat(text: str, port: int) -> list[int]:
         local = parts[1]
         if ":" not in local:
             continue
-        if local.rsplit(":", 1)[-1] != str(port):
+        port_text = local.rsplit(":", 1)[-1]
+        if not port_text.isdigit():
             continue
         if not parts[-1].isdigit():
             continue
         pid = int(parts[-1])
-        if pid and pid not in pids:
-            pids.append(pid)
-    return pids
+        if not pid:
+            continue
+        bucket = table.setdefault(int(port_text), [])
+        if pid not in bucket:
+            bucket.append(pid)
+    return table
+
+
+def _parse_netstat(text: str, port: int) -> list[int]:
+    """从 ``netstat -ano`` 文本里挑出监听 ``port`` 的 PID。
+
+    单独拆出来是为了能用固定文本做回归：``TIME_WAIT`` 行的 PID 是 0，
+    ``SYN_SENT`` 行是客户端，两者都不算"端口被占用"。
+    """
+    return list(_parse_netstat_table(text).get(port, ()))
 
 
 def port_listening(port: int) -> bool:
@@ -669,13 +709,13 @@ def main(argv: list[str]) -> int:
     }
     handler = handlers.get(action)
     if handler is None:
-        print(__doc__)
+        emit(__doc__)
         return 2
     result = handler()
     if action == "--status":
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        emit(result)
         return 0 if result.get("running") else 1
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    emit(result)
     return 0 if result.get("ok") else 1
 
 
