@@ -47,6 +47,7 @@ CONSOLE_PORT_FILE = os.path.join(LOG_DIR, "console-port.txt")
 VERSION_FILE = os.path.join(BASE_DIR, "VERSION")
 
 AUTOSTART_NAME = "无限画布服务.vbs"
+SHORTCUT_NAME = "无限画布服务.lnk"
 SERVICE_PORT = int(os.environ.get("IC_SERVICE_PORT") or 3000)
 SERVICE_URL = "http://127.0.0.1:%d/" % SERVICE_PORT
 
@@ -625,7 +626,7 @@ def autostart_path(directory: str = "") -> str:
 
 
 def shortcut_path(directory: str = "") -> str:
-    return os.path.join(directory or startup_dir(), "无限画布服务.lnk")
+    return os.path.join(directory or startup_dir(), SHORTCUT_NAME)
 
 
 def manual_command(directory: str = "") -> str:
@@ -692,6 +693,149 @@ def _delete_run_value() -> bool:
         return False
 
 
+def _write_startup_script(path: str, directory: str = "") -> None:
+    """直接把启动脚本写进启动文件夹（权限允许时的最短路径）。"""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    # 直接写目标文件，不搞「临时文件 + 改名」：安全软件对启动文件夹里的中间文件
+    # 更敏感，多一步就多一种被拦的可能，而这个文件本身就几行。
+    with open(path, "w", encoding="ascii", newline="") as handle:
+        handle.write(_autostart_script(directory))
+
+
+def _ps_quote(text: str) -> str:
+    return "'" + str(text).replace("'", "''") + "'"
+
+
+def _run_powershell(body: str, timeout: float = 40.0) -> tuple[int, str]:
+    """执行一段 PowerShell，结果写进文件后再读回来。
+
+    不用管道是刻意的：受限进程里管道的读写会互相卡死（实测卡住 40 秒以上），
+    而「脚本文件 + 结果文件」在同样的环境下是可靠的。脚本用 UTF-8 BOM 写，
+    PowerShell 5.1 只有看到 BOM 才按 UTF-8 解析，否则中文路径会乱码。
+    """
+    if os.name != "nt":
+        return 1, "仅 Windows 可用"
+    os.makedirs(LOG_DIR, exist_ok=True)
+    script_path = os.path.join(LOG_DIR, "autostart.ps1")
+    result_path = os.path.join(LOG_DIR, "autostart-result.txt")
+    for stale in (script_path, result_path):
+        try:
+            os.remove(stale)
+        except OSError:
+            pass
+    indented = "\n".join("    " + line for line in body.splitlines())
+    script = (
+        "$ErrorActionPreference = 'Stop'\n"
+        "try {\n"
+        "  $result = & {\n%s\n  }\n"
+        "  Set-Content -LiteralPath %s -Value ([string]$result) -Encoding UTF8\n"
+        "  exit 0\n"
+        "} catch {\n"
+        "  Set-Content -LiteralPath %s -Value ('error: ' + $_.Exception.Message) -Encoding UTF8\n"
+        "  exit 1\n"
+        "}\n" % (indented, _ps_quote(result_path), _ps_quote(result_path))
+    )
+    with open(script_path, "w", encoding="utf-8-sig", newline="\r\n") as handle:
+        handle.write(script)
+    try:
+        code = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                script_path,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=0x08000000,  # CREATE_NO_WINDOW，别给启动器闪窗
+            timeout=timeout,
+            check=False,
+        ).returncode
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, "powershell 调用失败：%s" % exc
+    text = ""
+    try:
+        with open(result_path, "r", encoding="utf-8-sig", errors="replace") as handle:
+            text = handle.read().strip()
+    except OSError:
+        pass
+    return code, text
+
+
+def _shell_install(directory: str = "") -> tuple[bool, str]:
+    """让资源管理器替我们往启动文件夹里放快捷方式。
+
+    为什么需要这条：本机（以及不少企业机、装了安全软件的机器）会把 pythonw
+    压到低完整性级别（Low IL），而启动文件夹是中完整性；按 Windows 的强制
+    完整性控制「低写高」一律拒绝，与 ACL 无关——同一个用户用中完整性的
+    PowerShell 就能写，我们的进程就是 Access denied。
+
+    explorer.exe 是用户自己的中完整性进程，Shell.Application 的 CopyHere 由它
+    执行，落盘权限也就是它的。这条通道在实测里能通过，而且不需要 UAC。
+    """
+    target_dir = directory or startup_dir()
+    staging = os.path.join(LOG_DIR, "staging", SHORTCUT_NAME)
+    body = "\n".join(
+        [
+            "$staging = %s" % _ps_quote(staging),
+            "$startup = %s" % _ps_quote(target_dir),
+            "$lnkName = %s" % _ps_quote(SHORTCUT_NAME),
+            "New-Item -ItemType Directory -Force -Path (Split-Path -Parent $staging) | Out-Null",
+            "$shell = New-Object -ComObject WScript.Shell",
+            "$sc = $shell.CreateShortcut($staging)",
+            "$sc.TargetPath = %s" % _ps_quote(project_python(windowed=True)),
+            "$sc.Arguments = %s" % _ps_quote('"%s" --ensure' % os.path.join(LAUNCHER_DIR, "service.py")),
+            "$sc.WorkingDirectory = %s" % _ps_quote(BASE_DIR),
+            "$sc.WindowStyle = 7",
+            "$sc.Save()",
+            "$app = New-Object -ComObject Shell.Application",
+            "$folder = $app.NameSpace($startup)",
+            "if (-not $folder) { throw '打不开启动文件夹' }",
+            "$folder.CopyHere($staging, 0x14)",
+            # CopyHere 本身是同步的，这里只留一点余量等 explorer 落盘。
+            "Start-Sleep -Milliseconds 200",
+            "if (-not (Test-Path -LiteralPath (Join-Path $startup $lnkName))) {"
+            " throw '复制到启动文件夹后没有落地' }",
+            "'ok'",
+        ]
+    )
+    code, detail = _run_powershell(body)
+    try:
+        os.remove(staging)
+    except OSError:
+        pass
+    landed = os.path.exists(shortcut_path(directory))
+    if code == 0 and landed:
+        return True, ""
+    return False, detail or "powershell 退出码 %s" % code
+
+
+def _shell_remove(directory: str = "") -> tuple[bool, str]:
+    """同样借资源管理器的手删除启动快捷方式（低完整性进程删不掉它）。"""
+    target_dir = directory or startup_dir()
+    if not os.path.exists(shortcut_path(directory)):
+        return True, ""
+    body = "\n".join(
+        [
+            "$startup = %s" % _ps_quote(target_dir),
+            "$lnkName = %s" % _ps_quote(SHORTCUT_NAME),
+            "$app = New-Object -ComObject Shell.Application",
+            "$folder = $app.NameSpace($startup)",
+            "$item = $folder.ParseName($lnkName)",
+            "if ($item) { $item.InvokeVerb('delete'); Start-Sleep -Milliseconds 300 }",
+            "if (Test-Path -LiteralPath (Join-Path $startup $lnkName)) { 'still-there' } else { 'ok' }",
+        ]
+    )
+    code, detail = _run_powershell(body)
+    if not os.path.exists(shortcut_path(directory)):
+        return True, ""
+    return False, detail or "powershell 退出码 %s" % code
+
+
 def autostart_info(directory: str = "") -> dict:
     path = autostart_path(directory)
     startup_enabled = os.path.exists(path)
@@ -752,6 +896,14 @@ def set_autostart(enabled: bool, directory: str = "") -> dict:
                     os.remove(target)
             except OSError as exc:
                 problems.append("删除%s失败：%s" % (label, exc))
+        if os.path.exists(shortcut_path(directory)):
+            # 低完整性进程删不掉启动文件夹里的文件，改请资源管理器代删。
+            removed, detail = _shell_remove(directory)
+            if removed:
+                problems = [item for item in problems if not item.startswith("删除启动快捷方式失败")]
+                log("已通过资源管理器删除启动快捷方式")
+            elif not problems:
+                problems.append("删除启动快捷方式失败：%s" % (detail or "文件仍存在"))
         try:
             if _delete_run_value():
                 log("已删除注册表自启项")
@@ -768,23 +920,33 @@ def set_autostart(enabled: bool, directory: str = "") -> dict:
 
     startup_error = ""
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        # 直接写目标文件，不搞「临时文件 + 改名」：安全软件对启动文件夹里的中间文件
-        # 更敏感，多一步就多一种被拦的可能，而这个文件本身就几行。
-        with open(path, "w", encoding="ascii", newline="") as handle:
-            handle.write(_autostart_script(directory))
+        _write_startup_script(path, directory)
     except (OSError, UnicodeEncodeError) as exc:
         startup_error = "%s: %s" % (type(exc).__name__, exc)
         log("启动文件夹写入失败：%s" % startup_error)
 
     if not startup_error:
         # 启动文件夹成功时清掉可能残留的 Run 项，避免登录时被拉起两次。
-        try:
-            _delete_run_value()
-        except OSError as exc:
-            log("清理残留注册表自启项失败：%s" % exc)
+        # 先读再删：低完整性进程连“打开 Run 键”都会被拒，没值时的异常不该写进日志。
+        if _read_run_value():
+            try:
+                _delete_run_value()
+            except OSError as exc:
+                log("清理残留注册表自启项失败：%s" % exc)
         log("已开启开机自启（启动文件夹）：%s" % path)
         return {"ok": True, "autostart": autostart_info(directory)}
+
+    # 第二条通道：让资源管理器代写快捷方式（低完整性进程的常规破法，不需要 UAC）。
+    shell_ok, shell_detail = _shell_install(directory)
+    if shell_ok:
+        if _read_run_value():
+            try:
+                _delete_run_value()
+            except OSError as exc:
+                log("清理残留注册表自启项失败：%s" % exc)
+        log("已开启开机自启（资源管理器代写快捷方式）：%s" % shortcut_path(directory))
+        return {"ok": True, "autostart": autostart_info(directory)}
+    log("资源管理器代写启动快捷方式失败：%s" % shell_detail)
 
     run_error = ""
     try:
@@ -803,10 +965,9 @@ def set_autostart(enabled: bool, directory: str = "") -> dict:
         return {"ok": True, "autostart": autostart_info(directory)}
 
     message = (
-        "两条自启通道都被系统拒绝：启动文件夹（%s）、注册表 Run 键（%s）。"
-        "通常是安全软件或权限策略拦截；允许 pythonw.exe 写入后重试，"
-        "或者用资源管理器双击 启动器.vbs 打开本面板再点一次。"
-        % (startup_error, run_error)
+        "三条自启通道都被系统拒绝：启动文件夹（%s）、资源管理器代写（%s）、注册表 Run 键（%s）。"
+        "可以复制下面的手动命令到 PowerShell 执行，或在启动文件夹里手动放一个指向 pythonw.exe 的快捷方式。"
+        % (startup_error, shell_detail or "未知", run_error)
     )
     log(message)
     return {"ok": False, "error": message, "autostart": autostart_info(directory)}

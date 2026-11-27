@@ -1,4 +1,4 @@
-﻿"""启动器（tools/launcher）的回归测试。
+"""启动器（tools/launcher）的回归测试。
 
 覆盖四件事：
 
@@ -289,7 +289,8 @@ class AsyncStateTests(unittest.TestCase):
 
         with unittest.mock.patch.object(service, "_write_run_value", lambda command: stored.append(command)), \
                 unittest.mock.patch.object(service, "_read_run_value", lambda: stored[-1] if stored else ""), \
-                unittest.mock.patch.object(service, "_delete_run_value", lambda: bool(stored.clear()) or False):
+                unittest.mock.patch.object(service, "_delete_run_value", lambda: bool(stored.clear()) or False), \
+                unittest.mock.patch.object(service, "_shell_install", lambda directory="": (False, "模拟：资源管理器不可用")):
             result = service.set_autostart(True, directory=blocked_dir)
             self.assertTrue(result["ok"], result)
             self.assertEqual(result["autostart"]["mechanism"], "run")
@@ -301,6 +302,51 @@ class AsyncStateTests(unittest.TestCase):
             self.assertTrue(result["ok"], result)
             self.assertFalse(result["autostart"]["enabled"])
             self.assertEqual(stored, [])
+
+    def test_autostart_falls_back_to_explorer_shell(self):
+        """启动文件夹被低完整性拦住时，改由 explorer.exe 代写快捷方式。
+
+        真实场景：进程是 Low IL，Startup 是 Medium，写文件必然 Access denied；
+        Shell.Application 的 CopyHere 在 explorer 进程里执行，因此能落地。
+        这里用替身模拟成功落盘，验证通道顺序与最终状态。
+        """
+        directory = os.path.join(_TEST_DIR, "startup-shell")
+        os.makedirs(directory, exist_ok=True)
+        lnk = service.shortcut_path(directory)
+
+        def fake_shell(directory=""):
+            with open(lnk, "w", encoding="ascii") as handle:
+                handle.write("stub lnk")
+            return True, ""
+
+        def refuse(*args, **kwargs):
+            raise PermissionError(13, "拒绝访问", service.autostart_path(directory))
+
+        with unittest.mock.patch.object(service, "_write_startup_script", refuse), \
+                unittest.mock.patch.object(service, "_shell_install", fake_shell), \
+                unittest.mock.patch.object(service, "_read_run_value", lambda: ""), \
+                unittest.mock.patch.object(service, "_write_run_value", lambda command: None), \
+                unittest.mock.patch.object(service, "_delete_run_value", lambda: False):
+            result = service.set_autostart(True, directory=directory)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["autostart"]["mechanism"], "shortcut")
+            self.assertTrue(result["autostart"]["enabled"])
+            self.assertTrue(os.path.exists(lnk))
+
+            result = service.set_autostart(False, directory=directory)
+            self.assertTrue(result["ok"], result)
+            self.assertFalse(os.path.exists(lnk))
+            self.assertFalse(result["autostart"]["enabled"])
+
+    def test_shell_autostart_goes_through_explorer_without_pipes(self):
+        """代写通道的静态约束：走 Shell.Application 的 CopyHere，且不依赖管道。"""
+        source = read_bytes(os.path.join(os.path.dirname(service.__file__), "service.py")).decode("utf-8")
+        self.assertIn("Shell.Application", source)
+        self.assertIn("CopyHere", source)
+        self.assertIn("0x14", source)
+        self.assertIn('"-File"', source)
+        self.assertIn("stdout=subprocess.DEVNULL", source)
+        self.assertIn("autostart.ps1", source)
 
     def test_manual_command_and_shortcut_detection(self):
         """两条通道都被拦时给用户的手动命令：生成启动快捷方式，且能被识别/关闭清理。"""

@@ -435,6 +435,9 @@ footer button { font-size: 12px; padding: 6px 11px; font-weight: 500; }
   $("autostart").addEventListener("change", function (event) {
     var enabled = event.target.checked;
     setBusy(true);
+    // 这一下是同步等待 explorer 落盘的，实测 5~8 秒；不写清楚用户会以为没反应。
+    $("autostartText").textContent = enabled ? "正在开启开机自启（由资源管理器写入，约 5~8 秒）…" : "正在关闭开机自启…";
+    $("autostartPath").textContent = "";
     api("/api/autostart", { method: "POST", body: { enabled: enabled } }).then(function (data) {
       setBusy(false);
       // 失败时开关会回到真实状态（文件确实没写成）。错误必须挂在开关下面：
