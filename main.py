@@ -897,6 +897,8 @@ ONLINE_IMAGE_REFERENCE_MAX = int(os.getenv("ONLINE_IMAGE_REFERENCE_MAX", "20"))
 # 端点路径做成环境变量，便于官方改名时不停服切换（实测 seedream-v5.5 与 dola-Seedream-5.5 两路径均可用）。
 RUNNINGHUB_LAYER_DECOMPOSE_PATH = str(os.getenv("RUNNINGHUB_LAYER_DECOMPOSE_PATH") or psd_layers.LAYER_DECOMPOSE_PATH).strip()
 RUNNINGHUB_LAYER_DEFAULT_MAX_IMAGES = int(os.getenv("RUNNINGHUB_LAYER_DEFAULT_MAX_IMAGES", str(psd_layers.LAYER_DEFAULT_MAX_IMAGES)))
+PSD_CANVAS_MIN_EDGE = 64
+PSD_CANVAS_MAX_EDGE = 8192
 # 共享钱包 Key 只在 runninghub.ai 域名被媒体上传接口认可（两台项目实测：.cn 上传报「API Key不存在」）。
 # 提交/轮询仍走 provider 本域（.cn），只把上传单独指到 .ai。
 RUNNINGHUB_LAYER_UPLOAD_BASE_URL = str(os.getenv("RUNNINGHUB_LAYER_UPLOAD_BASE_URL") or "https://www.runninghub.ai").strip().rstrip("/")
@@ -4905,6 +4907,24 @@ class CanvasPsdExportRequest(BaseModel):
     canvas_id: str = ""
     node_id: str = ""
 
+class CanvasPsdLayersExportRequest(BaseModel):
+    # 多格式导出：全部图层 + 合并图打包 ZIP。只读成员也可调用，不写画布状态。
+    canvas_id: str = ""
+    node_id: str = ""
+
+class CanvasPsdMergeRequest(BaseModel):
+    # 合并图层为一张图片；create_node=True 时同时新建上传图片节点（零计费）。
+    canvas_id: str = ""
+    node_id: str = ""
+    create_node: bool = True
+
+class CanvasPsdCanvasRequest(BaseModel):
+    # 调整图层画布的声明区域；只改 node.psd.size，图层坐标保持原值。
+    canvas_id: str = ""
+    node_id: str = ""
+    width: int = 0
+    height: int = 0
+
 class VideoTrimRequest(BaseModel):
     url: str = Field(min_length=1, max_length=2000)
     start: float = Field(default=0, ge=0, le=36000)
@@ -5200,7 +5220,11 @@ def finalize_bound_canvas_task(task_id, result=None, error=""):
                 # 图层拆分结果整体写入 psd 字段；layers 顺序即叠放序，底图在 0 位。
                 node["psd"] = psd_layers.normalize_psd_layers(result["psd"])
             if str(task.get("type") or "") == "canvas-psd":
-                node["title"] = "图层拆分"
+                # 标题跟随源图名（节点内标题栏展示 `{源图名}_图层`）；
+                # 旧画布或缺名时退回固定文案，不影响图层数据。
+                source_name = str(((node.get("psd") or {}).get("source") or {}).get("name") or "")
+                stem = os.path.splitext(os.path.basename(source_name))[0].strip()
+                node["title"] = f"{stem}_图层" if stem else "图层拆分"
             else:
                 node["title"] = "视频生成" if node.get("type") == "smart-video-generation" else "图片生成"
         elif error:
@@ -22757,11 +22781,17 @@ async def run_canvas_psd_task(task_id: str, payload: CanvasPsdRequest, event=Non
         psd_field = {
             # source 恒为用户原图（原图对照用）；size/图层坐标在上游画布像素空间，
             # 该空间基于预处理后的提交图（小图已被等比放大，可能再被上游重绘放大）。
-            "source": {"url": prepared["source_url"], "width": prepared["source_width"], "height": prepared["source_height"]},
+            "source": {
+                "url": prepared["source_url"],
+                "name": os.path.basename(urllib.parse.unquote(urllib.parse.urlparse(str(prepared["source_url"])).path)) or "原图.png",
+                "width": prepared["source_width"],
+                "height": prepared["source_height"],
+            },
             "size": parsed.get("canvasSize") or {"width": base_w, "height": base_h},
             "preprocessed": {"resized": bool(prepared.get("resized"))},
             "layers": stored_layers,
             "exportedFile": None,
+            "mergedFile": None,
             "taskId": task_id,
             "upstreamTaskId": str(upstream_id),
             "model": psd_layers.LAYER_DECOMPOSE_MODEL,
@@ -22908,19 +22938,25 @@ async def get_canvas_psd_task(task_id: str, request: Request):
         raise HTTPException(status_code=403, detail="无权查看其他用户的任务。")
     return task
 
-def build_canvas_psd_file(canvas_id, node_id):
-    """PSD 组装的同步段（调用方必须持 CANVAS_LOCK）：读图层 PNG、写文件、回写 exportedFile。
-
-    图层顺序按 node.psd.layers 当前叠放序：0=底图，而 PSD 记录序是顶层在前，
-    psd_writer 约定接收的也是 0=最底，由其写盘时反序，这里不重复处理。"""
-    canvas = load_canvas(canvas_id)
+def canvas_psd_node_or_404(canvas, node_id):
     node = next((item for item in (canvas.get("nodes") or []) if str(item.get("id") or "") == str(node_id)), None)
     if not isinstance(node, dict):
         raise HTTPException(status_code=404, detail="节点不存在")
+    if str(node.get("type") or "") != "smart-psd":
+        raise HTTPException(status_code=400, detail="该节点不是图层拆分节点。")
+    return node
+
+
+def canvas_psd_export_specs(node, action="导出"):
+    """读 node.psd 的规范化图层，返回 (psd, width, height, specs)。
+
+    调用方必须持 CANVAS_LOCK。specs 与 psd_writer 的入参一致（png_bytes/x/y/w/h/
+    name/visible/flipX/flipY）；缺图直接报错，绝不导出半份结果。
+    """
     normalized = psd_layers.normalize_psd_layers(node.get("psd") if isinstance(node.get("psd"), dict) else {})
     layers = normalized.get("layers") or []
     if not layers:
-        raise HTTPException(status_code=400, detail="该节点还没有图层拆分结果，无法导出 PSD。")
+        raise HTTPException(status_code=400, detail=f"该节点还没有图层拆分结果，无法{action}。")
     size = normalized.get("size") if isinstance(normalized.get("size"), dict) else {}
     try:
         width = int(size.get("width") or layers[0].get("width") or 0)
@@ -22928,13 +22964,13 @@ def build_canvas_psd_file(canvas_id, node_id):
     except (TypeError, ValueError):
         width = height = 0
     if width <= 0 or height <= 0:
-        raise HTTPException(status_code=400, detail="图层结果的画布尺寸无效，无法导出 PSD。")
+        raise HTTPException(status_code=400, detail=f"图层结果的画布尺寸无效，无法{action}。")
     specs = []
     for layer in layers:
         name = str(layer.get("name") or f"图层{len(specs) + 1}")
         path = output_file_from_url(layer.get("url"))
         if not path:
-            raise HTTPException(status_code=400, detail=f"图层「{name}」的图片不在站内，无法导出。")
+            raise HTTPException(status_code=400, detail=f"图层「{name}」的图片不在站内，无法{action}。")
         with open(path, "rb") as fh:
             png_bytes = fh.read()
         specs.append({
@@ -22945,7 +22981,29 @@ def build_canvas_psd_file(canvas_id, node_id):
             "h": max(1, int(layer.get("height") or 1)),
             "name": name,
             "visible": bool(layer.get("visible", True)),
+            "flipX": bool(layer.get("flipX", False)),
+            "flipY": bool(layer.get("flipY", False)),
         })
+    return normalized, width, height, specs
+
+
+def canvas_psd_source_stem(psd, fallback="图层"):
+    source = psd.get("source") if isinstance(psd.get("source"), dict) else {}
+    raw = str(source.get("name") or "").strip() or str(psd.get("title") or "").strip()
+    stem = os.path.splitext(os.path.basename(raw))[0].strip() if raw else ""
+    return stem or fallback
+
+
+def build_canvas_psd_file(canvas_id, node_id, persist=True):
+    """PSD 组装的同步段（调用方必须持 CANVAS_LOCK）：读图层 PNG、写文件、回写 exportedFile。
+
+    图层顺序按 node.psd.layers 当前叠放序：0=底图，而 PSD 记录序是顶层在前，
+    psd_writer 约定接收的也是 0=最底，由其写盘时反序，这里不重复处理。
+    ``persist=False`` 供只读成员导出：只生成文件，不写节点、不留 exportedFile。
+    """
+    canvas = load_canvas(canvas_id)
+    node = canvas_psd_node_or_404(canvas, node_id)
+    normalized, width, height, specs = canvas_psd_export_specs(node, "导出 PSD")
     import psd_writer  # 延迟导入：导出器是独立纯模块，只在真正导出时要求就位。
     data = psd_writer.build_psd(width, height, specs)
     stamp = time.strftime("%Y%m%d%H%M%S", time.localtime())
@@ -22961,12 +23019,15 @@ def build_canvas_psd_file(canvas_id, node_id):
         "layerCount": len(specs),
         "exportedAt": now_ms(),
     }
+    if not persist:
+        return canvas, node, None, exported
     current = node.get("psd") if isinstance(node.get("psd"), dict) else normalized
     current["exportedFile"] = exported
     node["psd"] = current
     save_canvas(canvas)
     revision = record_canvas_server_operation(canvas, "node_fields", node_id)
     return canvas, node, revision, exported
+
 
 @app.post("/api/canvas-psd-export")
 async def export_canvas_psd(payload: CanvasPsdExportRequest, request: Request):
@@ -22975,18 +23036,190 @@ async def export_canvas_psd(payload: CanvasPsdExportRequest, request: Request):
     node_id = str(payload.node_id or "").strip()
     if not canvas_id or not node_id:
         raise HTTPException(status_code=400, detail="缺少 canvas_id 或 node_id。")
+
+    def mutate():
+        with CANVAS_LOCK:
+            canvas = load_canvas(canvas_id)
+            role = require_canvas_access(canvas, user, "viewer")
+            # 编辑者导出会回写 exportedFile（节点上出现可再次下载的成品链接）；
+            # 只读成员只拿本次文件，不修改别人的画布状态。
+            return build_canvas_psd_file(canvas_id, node_id, persist=role != "viewer")
+
+    canvas, node, revision, exported = await asyncio.to_thread(mutate)
+    if revision is not None:
+        await manager.broadcast_canvas_operation(canvas_id, {
+            "kind": "node_fields",
+            "node_id": node_id,
+            "fields": {"psd": node.get("psd")},
+        }, revision)
+    return {"ok": True, **exported}
+
+
+@app.post("/api/canvas-psd-layers-export")
+async def export_canvas_psd_layers(payload: CanvasPsdLayersExportRequest, request: Request):
+    """把全部图层 + 合并图打包成 ZIP；只读成员也可导出，不写画布状态。"""
+    user = require_authenticated(request)
+    canvas_id = str(payload.canvas_id or "").strip()
+    node_id = str(payload.node_id or "").strip()
+    if not canvas_id or not node_id:
+        raise HTTPException(status_code=400, detail="缺少 canvas_id 或 node_id。")
+
+    def build():
+        with CANVAS_LOCK:
+            canvas = load_canvas(canvas_id)
+            require_canvas_access(canvas, user, "viewer")
+            node = canvas_psd_node_or_404(canvas, node_id)
+            psd, width, height, specs = canvas_psd_export_specs(node, "导出图层")
+        import psd_writer
+        merged = psd_writer.compose_png(width, height, specs)
+        entries = [("merged.png", merged)]
+        manifest_layers = []
+        for index, (spec, (_name, png)) in enumerate(zip(specs, psd_writer.layer_pngs(specs))):
+            base = sanitize_export_filename(spec["name"], f"layer_{index + 1}")
+            if not base.lower().endswith(".png"):
+                base += ".png"
+            file_path = f"layers/{index + 1:02d}_{base}"
+            entries.append((file_path, png))
+            manifest_layers.append({
+                "name": spec["name"], "file": file_path,
+                "x": spec["x"], "y": spec["y"], "w": spec["w"], "h": spec["h"],
+                "visible": spec["visible"], "flipX": spec["flipX"], "flipY": spec["flipY"],
+            })
+        manifest = {"width": width, "height": height, "layers": manifest_layers}
+        entries.append(("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")))
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name, data in entries:
+                archive.writestr(name, data)
+        return buffer.getvalue(), f"{canvas_psd_source_stem(psd)}_图层.zip"
+
+    data, filename = await asyncio.to_thread(build)
+    quoted = urllib.parse.quote(filename)
+    return Response(data, media_type="application/zip", headers={
+        "Content-Disposition": f"attachment; filename=\"layers.zip\"; filename*=UTF-8''{quoted}",
+        "Cache-Control": "no-store",
+    })
+
+
+def create_canvas_psd_merge_node(canvas, source, item):
+    """为合并结果建一个独立上传图片节点（不建任务、不计费）。"""
+    nodes = list(canvas.get("nodes") or [])
+    source_x = float(source.get("x") or 0)
+    source_y = float(source.get("y") or 0)
+    source_w = max(240.0, float(source.get("w") or 420))
+    node = {
+        "id": f"upload_psd_{uuid.uuid4().hex[:12]}",
+        "type": "smart-image-upload",
+        "x": round(source_x + source_w + 80),
+        "y": round(source_y),
+        "title": "图层合并",
+        "images": [item],
+        "activeImageIndex": 0,
+        "created_at": now_ms(),
+        "psdMergeFrom": str(source.get("id") or ""),
+    }
+    nodes.append(node)
+    canvas["nodes"] = nodes
+    return node
+
+
+@app.post("/api/canvas-psd-merge")
+async def merge_canvas_psd(payload: CanvasPsdMergeRequest, request: Request):
+    """把当前图层合成为一张 PNG：缓存回 node.psd.mergedFile，可按需新建图片节点。
+
+    合成是纯本地像素运算，绝不创建用量事件；下游连线与「合并」共用这条结果。
+    """
+    user = require_authenticated(request)
+    canvas_id = str(payload.canvas_id or "").strip()
+    node_id = str(payload.node_id or "").strip()
+    if not canvas_id or not node_id:
+        raise HTTPException(status_code=400, detail="缺少 canvas_id 或 node_id。")
+
     def mutate():
         with CANVAS_LOCK:
             canvas = load_canvas(canvas_id)
             require_canvas_access(canvas, user, "editor")
-            return build_canvas_psd_file(canvas_id, node_id)
-    canvas, node, revision, exported = await asyncio.to_thread(mutate)
+            node = canvas_psd_node_or_404(canvas, node_id)
+            normalized, width, height, specs = canvas_psd_export_specs(node, "合并导出")
+            import psd_writer
+            data = psd_writer.compose_png(width, height, specs)
+            stem = canvas_psd_source_stem(normalized)
+            filename = f"psd_merge_{uuid.uuid4().hex[:12]}.png"
+            path = output_path_for(filename, "output")
+            with open(path, "wb") as fh:
+                fh.write(data)
+            item = {
+                "url": output_url_for(filename, "output"),
+                "name": f"{stem}_合并.png",
+                "kind": "image",
+                "natural_w": width,
+                "natural_h": height,
+                "width": width,
+                "height": height,
+            }
+            current = node.get("psd") if isinstance(node.get("psd"), dict) else normalized
+            current["mergedFile"] = {**item, "sizeBytes": len(data), "mergedAt": now_ms()}
+            node["psd"] = current
+            created = None
+            if payload.create_node:
+                created = create_canvas_psd_merge_node(canvas, node, item)
+                revision = record_canvas_server_operation(canvas, "node_create", created.get("id"))
+            else:
+                revision = record_canvas_server_operation(canvas, "node_fields", node_id)
+            return canvas, node, created, revision
+
+    canvas, node, created, revision = await asyncio.to_thread(mutate)
+    if created is not None:
+        await manager.broadcast_canvas_operation(canvas_id, {
+            "kind": "node_create",
+            "node_id": created.get("id"),
+            "node": created,
+        }, revision)
     await manager.broadcast_canvas_operation(canvas_id, {
         "kind": "node_fields",
         "node_id": node_id,
         "fields": {"psd": node.get("psd")},
     }, revision)
-    return {"ok": True, **exported}
+    return {
+        "ok": True,
+        "merged": (node.get("psd") or {}).get("mergedFile"),
+        "node": created,
+        "canvas_updated_at": canvas.get("updated_at"),
+    }
+
+
+@app.post("/api/canvas-psd-canvas")
+async def set_canvas_psd_canvas(payload: CanvasPsdCanvasRequest, request: Request):
+    """调整图层画布的声明区域（只改 psd.size，不动图层坐标与源图）。"""
+    user = require_authenticated(request)
+    canvas_id = str(payload.canvas_id or "").strip()
+    node_id = str(payload.node_id or "").strip()
+    width, height = int(payload.width or 0), int(payload.height or 0)
+    if not canvas_id or not node_id:
+        raise HTTPException(status_code=400, detail="缺少 canvas_id 或 node_id。")
+    if not (PSD_CANVAS_MIN_EDGE <= width <= PSD_CANVAS_MAX_EDGE) or not (PSD_CANVAS_MIN_EDGE <= height <= PSD_CANVAS_MAX_EDGE):
+        raise HTTPException(status_code=400, detail=f"画布区域边长需在 {PSD_CANVAS_MIN_EDGE}-{PSD_CANVAS_MAX_EDGE} 像素之间。")
+
+    def mutate():
+        with CANVAS_LOCK:
+            canvas = load_canvas(canvas_id)
+            require_canvas_access(canvas, user, "editor")
+            node = canvas_psd_node_or_404(canvas, node_id)
+            current = dict(node.get("psd") or {})
+            current["size"] = {"width": width, "height": height}
+            current["canvasEditedAt"] = now_ms()
+            node["psd"] = current
+            revision = record_canvas_server_operation(canvas, "node_fields", node_id)
+            return canvas, node, revision
+
+    canvas, node, revision = await asyncio.to_thread(mutate)
+    await manager.broadcast_canvas_operation(canvas_id, {
+        "kind": "node_fields",
+        "node_id": node_id,
+        "fields": {"psd": node.get("psd")},
+    }, revision)
+    return {"ok": True, "size": {"width": width, "height": height}, "canvas_updated_at": canvas.get("updated_at")}
+
 
 async def run_canvas_comfy_task(task_id: str, payload: GenerateRequest, event=None):
     canvas_task_update(task_id, {"status": "running"})

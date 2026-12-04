@@ -2525,3 +2525,59 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
 /* 悬浮底栏内的浅色适配（叠在深色渐变上，主题深字/描边会糊，统一翻浅）。*/
 .psd-card-foot .psd-edit-btn{color:#e2e8f0;border-color:rgba(226,232,240,.45);background:rgba(15,23,42,.38)}.psd-card-foot .psd-edit-btn:hover{border-color:#fff;color:#fff}
 .psd-card-foot .psd-exported-link{color:#9cc3f5}.psd-card-foot .psd-exported-link:hover{color:#fff}
+
+/* 图层拆分节点（v2）：卡片装裱画布 + 底部操作条 + 右侧图层抽屉。
+   坐标唯一事实源仍是 node.psd.size；DOM 只做百分比换算，选中框与 8 个手柄由 JS 内联定位。*/
+.psd-card{overflow:hidden;border-radius:12px;background:rgba(10,14,21,.62)}
+.psd-card-head{position:relative;z-index:1003;flex:0 0 26px;display:flex;align-items:center;gap:6px;padding:0 10px;font-size:calc(11px * var(--canvas-font-scale,1));font-weight:700;letter-spacing:.02em;color:#cbd5e1;border-bottom:1px solid rgba(148,163,184,.16);background:rgba(9,13,20,.72);cursor:move;overflow:hidden}
+.psd-card-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.psd-card-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.psd-head-link{margin-left:auto;display:inline-flex;align-items:center;color:#9cc3f5;text-decoration:none}
+.psd-head-link:hover{color:#fff}
+.psd-head-link i{width:13px;height:13px}
+.psd-canvas{position:relative;flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;padding:0 8px;overflow:hidden;touch-action:none;background-color:#0b1220;background-image:conic-gradient(from 90deg at 50% 50%,#141c2b 0 25%,#0d141f 0 50%,#141c2b 0 75%,#0d141f 0);background-size:16px 16px}
+.psd-canvas .psd-stack{flex:0 0 auto;margin:auto;background:transparent;overflow:visible;outline:1px solid rgba(148,163,184,.26)}
+.psd-sel-box{position:absolute;pointer-events:none;outline:1px solid #f4c95d;box-shadow:0 0 0 1px rgba(0,0,0,.45),0 0 0 3px rgba(244,201,93,.16);z-index:900}
+.psd-sel-handle{position:absolute;width:9px;height:9px;margin:-5px 0 0 -5px;box-sizing:border-box;border:1.5px solid #f4c95d;background:#111823;border-radius:2px;pointer-events:auto}
+.psd-sel-handle[data-psd-dir="nw"]{left:0;top:0;cursor:nwse-resize}
+.psd-sel-handle[data-psd-dir="n"]{left:50%;top:0;cursor:ns-resize}
+.psd-sel-handle[data-psd-dir="ne"]{left:100%;top:0;cursor:nesw-resize}
+.psd-sel-handle[data-psd-dir="e"]{left:100%;top:50%;cursor:ew-resize}
+.psd-sel-handle[data-psd-dir="se"]{left:100%;top:100%;cursor:nwse-resize}
+.psd-sel-handle[data-psd-dir="s"]{left:50%;top:100%;cursor:ns-resize}
+.psd-sel-handle[data-psd-dir="sw"]{left:0;top:100%;cursor:nesw-resize}
+.psd-sel-handle[data-psd-dir="w"]{left:0;top:50%;cursor:ew-resize}
+.psd-sel-tools{position:absolute;right:10px;top:8px;display:flex;align-items:center;gap:2px;padding:2px;border-radius:6px;border:1px solid rgba(148,163,184,.28);background:rgba(10,15,23,.94);box-shadow:0 6px 18px rgba(0,0,0,.4);pointer-events:auto;white-space:nowrap}
+.psd-sel-tools button{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border:0;border-radius:4px;background:transparent;color:#cbd5e1;cursor:pointer;padding:0}
+.psd-sel-tools button:hover{background:rgba(148,163,184,.2);color:#fff}
+.psd-sel-tools i{width:13px;height:13px}
+.psd-bar{position:relative;z-index:1003;flex:0 0 34px;display:flex;align-items:center;gap:6px;padding:0 8px;border-top:1px solid rgba(148,163,184,.16);background:rgba(9,13,20,.86)}
+.psd-bar-spacer{flex:1 1 auto}
+.psd-bar-sep{width:1px;height:16px;background:rgba(148,163,184,.22)}
+.psd-bar-btn{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border:1px solid rgba(148,163,184,.28);border-radius:6px;background:rgba(30,41,59,.6);color:#e2e8f0;font-size:calc(11px * var(--canvas-font-scale,1));font-weight:600;cursor:pointer;white-space:nowrap}
+.psd-bar-btn:hover{border-color:rgba(226,232,240,.6);color:#fff}
+.psd-bar-btn.primary{border-color:rgba(96,165,250,.6);background:rgba(37,99,235,.35);color:#dbeafe}
+.psd-bar-btn.primary:hover{background:rgba(37,99,235,.55);color:#fff}
+.psd-bar-btn i{width:13px;height:13px}
+.psd-drawer{position:absolute;top:26px;right:0;bottom:34px;width:196px;display:flex;flex-direction:column;border-left:1px solid rgba(148,163,184,.22);background:rgba(8,12,19,.97);box-shadow:-12px 0 28px rgba(0,0,0,.42);transform:translateX(calc(100% + 2px));transition:transform .16s ease;z-index:1002}
+.psd-card.drawer-open .psd-drawer{transform:translateX(0)}
+.psd-drawer-head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 8px;border-bottom:1px solid rgba(148,163,184,.16);color:#cbd5e1;font-size:calc(11px * var(--canvas-font-scale,1));font-weight:700}
+.psd-drawer-head button{display:inline-flex;border:0;background:transparent;color:#94a3b8;cursor:pointer;padding:2px}
+.psd-drawer-head button:hover{color:#fff}
+.psd-drawer-head i{width:14px;height:14px}
+.psd-drawer-list{flex:1 1 auto;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:2px;padding:4px}
+.psd-drawer-row{display:flex;align-items:center;gap:4px;padding:3px 4px;border-radius:6px;color:#dbe3ee;font-size:calc(11px * var(--canvas-font-scale,1));cursor:pointer}
+.psd-drawer-row:hover{background:rgba(148,163,184,.14)}
+.psd-drawer-row.selected{background:rgba(96,165,250,.24);color:#fff}
+.psd-drawer-eye,.psd-drawer-order button{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border:0;border-radius:4px;background:transparent;color:inherit;cursor:pointer;padding:0}
+.psd-drawer-eye:hover,.psd-drawer-order button:hover:not(:disabled){background:rgba(148,163,184,.22);color:#fff}
+.psd-drawer-order button:disabled{opacity:.3;cursor:default}
+.psd-drawer-eye i,.psd-drawer-order i{width:12px;height:12px}
+.psd-drawer-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.psd-drawer-order{display:flex;gap:1px}
+.psd-drawer-foot{flex:0 0 auto;display:flex;gap:4px;padding:6px;border-top:1px solid rgba(148,163,184,.16)}
+.psd-drawer-btn{flex:1 1 0;display:inline-flex;align-items:center;justify-content:center;gap:3px;height:24px;padding:0 4px;border:1px solid rgba(148,163,184,.28);border-radius:6px;background:rgba(30,41,59,.6);color:#e2e8f0;font-size:calc(10px * var(--canvas-font-scale,1));font-weight:600;cursor:pointer;white-space:nowrap}
+.psd-drawer-btn.primary{border-color:rgba(96,165,250,.6);background:rgba(37,99,235,.35);color:#dbeafe}
+.psd-drawer-btn i{width:12px;height:12px}
+.psd-drawer .psd-rename-input{flex:1 1 auto;min-width:0;height:20px;border:1px solid rgba(96,165,250,.8);border-radius:4px;background:#0f172a;color:#e2e8f0;font-size:calc(11px * var(--canvas-font-scale,1));padding:0 4px}
+#psdExportLayersBtn.busy{opacity:.6;pointer-events:none}

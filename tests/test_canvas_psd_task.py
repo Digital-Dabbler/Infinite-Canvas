@@ -2,6 +2,7 @@
 """画布图片转 PSD 后端链路离线测试（全程 mock 网络，不产生任何费用）。"""
 
 import asyncio
+import io
 import json
 import os
 import sys
@@ -248,7 +249,10 @@ class RunnerSuccessTest(CanvasPsdTaskBase):
         self.assertEqual(psd["layers"][0]["url"], "/assets/output/psd_layer0_x.png")
         self.assertEqual(psd["layers"][1]["x"], 398)
         self.assertEqual(psd["layers"][2]["height"], 600)
-        self.assertEqual(node["title"], "图层拆分")
+        # 标题跟随源图名（节点内标题栏展示 `{源图名}_图层`），来源文件名为 src.png。
+        self.assertEqual(node["title"], "src_图层")
+        self.assertEqual(psd["source"]["name"], "src.png")
+        self.assertIsNone(psd["mergedFile"])
         self.assertEqual(len(node["images"]), 3)
         self.assertNotIn("pendingTasks", node)
         self.assertEqual(node["psd"]["taskId"], task_id)
@@ -457,6 +461,201 @@ class RoutesTest(CanvasPsdTaskBase):
             with self.assertRaises(main.HTTPException) as wrong_type:
                 await main.get_canvas_psd_task("canvas_img_g", fake_request())
             self.assertEqual(wrong_type.exception.status_code, 404)
+
+
+class OutputEndpointsTest(ExportTest):
+    """图层拆分节点的输出端点：图层包 ZIP、只读导出、合并新节点、画布区域校验。"""
+
+    def _psd_node(self, node_id="psd_1", width=6, height=5, flip=True, extra=None):
+        urls = self._write_layer_pngs({
+            "base": (width, height, (255, 0, 0, 255)),
+            "top": (2, 2, (0, 0, 255, 255)),
+        })
+        psd = {
+            "source": {"url": "/assets/output/src.png", "name": "海报.png",
+                       "width": width, "height": height},
+            "size": {"width": width, "height": height},
+            "layers": [
+                {"id": "base_0_x", "name": "背景", "url": urls["base"], "x": 0, "y": 0,
+                 "width": width, "height": height, "visible": True, "isBase": True},
+                {"id": "layer_1_x", "name": "上层", "url": urls["top"], "x": 3, "y": 2,
+                 "width": 2, "height": 2, "visible": True, "isBase": False,
+                 "flipX": flip, "flipY": False},
+            ],
+            "exportedFile": None,
+            "taskId": "canvas_psd_x",
+        }
+        if extra:
+            psd.update(extra)
+        return {"id": node_id, "type": "smart-psd", "title": "海报_图层", "images": [], "psd": psd}
+
+    def test_export_specs_carry_flip_and_normalized_fields(self):
+        canvas_id, node_id = "c-psd", "psd_1"
+        self.make_canvas(canvas_id, self._psd_node(node_id))
+        canvas = main.load_canvas(canvas_id)
+        node = main.canvas_psd_node_or_404(canvas, node_id)
+        normalized, width, height, specs = main.canvas_psd_export_specs(node)
+        self.assertEqual((width, height), (6, 5))
+        self.assertEqual(len(specs), 2)
+        self.assertFalse(specs[0]["flipX"])
+        self.assertTrue(specs[1]["flipX"])
+        self.assertFalse(specs[1]["flipY"])
+        # 规范化补齐旧图层缺失的翻转字段，旧画布行为不变（默认不翻）。
+        self.assertEqual([bool(layer["flipX"]) for layer in normalized["layers"]], [False, True])
+
+    def test_compose_png_mirrors_flipped_layer_horizontally(self):
+        from PIL import Image
+        from psd_writer import compose_png
+        source = Image.new("RGBA", (4, 4), (255, 0, 0, 255))
+        source.paste((0, 0, 255, 255), (2, 0, 4, 4))   # 左红右蓝
+        buffer = io.BytesIO()
+        source.save(buffer, format="PNG")
+        layer = {"png_bytes": buffer.getvalue(), "x": 0, "y": 0, "w": 4, "h": 4,
+                 "name": "镜像层", "visible": True, "flipX": True, "flipY": False}
+        merged = Image.open(io.BytesIO(compose_png(4, 4, [layer]))).convert("RGBA")
+        self.assertEqual(merged.getpixel((0, 0)), (0, 0, 255, 255))   # 镜像后左侧变蓝
+        self.assertEqual(merged.getpixel((3, 0)), (255, 0, 0, 255))   # 右侧变红
+        # 未翻转时不镜像，作为对照确认上面的断言真的由 flipX 造成。
+        layer["flipX"] = False
+        plain = Image.open(io.BytesIO(compose_png(4, 4, [layer]))).convert("RGBA")
+        self.assertEqual(plain.getpixel((0, 0)), (255, 0, 0, 255))
+
+    def test_layer_pngs_keep_layer_box_size(self):
+        from PIL import Image
+        from psd_writer import layer_pngs
+        canvas_id, node_id = "c-psd", "psd_1"
+        self.make_canvas(canvas_id, self._psd_node(node_id))
+        node = main.canvas_psd_node_or_404(main.load_canvas(canvas_id), node_id)
+        _normalized, _w, _h, specs = main.canvas_psd_export_specs(node)
+        pairs = layer_pngs(specs)
+        self.assertEqual([name for name, _png in pairs], ["背景", "上层"])
+        top = Image.open(io.BytesIO(pairs[1][1]))
+        self.assertEqual(top.size, (2, 2))   # 导出独立图层不带画布偏移，也不放大到整幅
+
+    async def test_layers_export_zip_is_readable_and_includes_merged(self):
+        import zipfile
+        canvas_id, node_id = "c-psd", "psd_1"
+        self.make_canvas(canvas_id, self._psd_node(node_id))
+        with patch.object(main, "require_authenticated", Mock(return_value=owner_user())), \
+             patch.object(main, "require_canvas_access", Mock(return_value="viewer")):
+            response = await main.export_canvas_psd_layers(
+                main.CanvasPsdLayersExportRequest(canvas_id=canvas_id, node_id=node_id),
+                fake_request(),
+            )
+        self.assertEqual(response.media_type, "application/zip")
+        self.assertIn("filename*=UTF-8''", response.headers["content-disposition"])
+        archive = zipfile.ZipFile(io.BytesIO(response.body))
+        names = archive.namelist()
+        self.assertIn("merged.png", names)
+        self.assertIn("manifest.json", names)
+        layer_files = [name for name in names if name.startswith("layers/")]
+        self.assertEqual(len(layer_files), 2)
+        self.assertTrue(all(name.endswith(".png") for name in layer_files))
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        self.assertEqual((manifest["width"], manifest["height"]), (6, 5))
+        self.assertEqual(len(manifest["layers"]), 2)
+        self.assertTrue(manifest["layers"][1]["flipX"])
+        self.assertEqual(manifest["layers"][1]["file"], layer_files[1])
+
+    async def test_viewer_export_does_not_write_exported_file(self):
+        canvas_id, node_id = "c-psd", "psd_1"
+        self.make_canvas(canvas_id, self._psd_node(node_id))
+        with patch.object(main, "require_authenticated", Mock(return_value=owner_user())), \
+             patch.object(main, "require_canvas_access", Mock(return_value="viewer")):
+            result = await main.export_canvas_psd(
+                main.CanvasPsdExportRequest(canvas_id=canvas_id, node_id=node_id), fake_request()
+            )
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["url"].endswith(".psd"))
+        main.manager.broadcast_canvas_operation.assert_not_awaited()
+        reloaded = json.loads((self.canvases / f"{canvas_id}.json").read_text(encoding="utf-8"))
+        self.assertIsNone(reloaded["nodes"][0]["psd"]["exportedFile"])
+
+    async def test_editor_export_persists_and_broadcasts(self):
+        canvas_id, node_id = "c-psd", "psd_1"
+        self.make_canvas(canvas_id, self._psd_node(node_id))
+        with patch.object(main, "require_authenticated", Mock(return_value=owner_user())), \
+             patch.object(main, "require_canvas_access", Mock(return_value="editor")):
+            result = await main.export_canvas_psd(
+                main.CanvasPsdExportRequest(canvas_id=canvas_id, node_id=node_id), fake_request()
+            )
+        self.assertTrue(result["ok"])
+        main.manager.broadcast_canvas_operation.assert_awaited()
+        broadcast = main.manager.broadcast_canvas_operation.await_args
+        self.assertEqual(broadcast.args[1]["kind"], "node_fields")
+        reloaded = json.loads((self.canvases / f"{canvas_id}.json").read_text(encoding="utf-8"))
+        self.assertEqual(reloaded["nodes"][0]["psd"]["exportedFile"]["name"], result["name"])
+
+    async def test_merge_creates_upload_node_without_billing(self):
+        canvas_id, node_id = "c-psd", "psd_1"
+        self.make_canvas(canvas_id, self._psd_node(node_id))
+        with patch.object(main, "require_authenticated", Mock(return_value=owner_user())), \
+             patch.object(main, "require_canvas_access", Mock(return_value="editor")), \
+             patch.object(main, "begin_usage_event") as begin:
+            result = await main.merge_canvas_psd(
+                main.CanvasPsdMergeRequest(canvas_id=canvas_id, node_id=node_id), fake_request()
+            )
+            begin.assert_not_called()
+        self.assertTrue(result["ok"])
+        created = result["node"]
+        self.assertTrue(created["id"].startswith("upload_psd_"))
+        self.assertEqual(created["type"], "smart-image-upload")
+        self.assertEqual(created["images"][0]["kind"], "image")
+        self.assertTrue(created["images"][0]["url"].endswith(".png"))
+        self.assertEqual(created["psdMergeFrom"], node_id)
+        self.assertEqual((result["merged"]["width"], result["merged"]["height"]), (6, 5))
+        reloaded = json.loads((self.canvases / f"{canvas_id}.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(reloaded["nodes"]), 2)
+        self.assertIn("mergedFile", reloaded["nodes"][0]["psd"])
+        kinds = [call.args[1]["kind"] for call in main.manager.broadcast_canvas_operation.await_args_list]
+        self.assertEqual(kinds, ["node_create", "node_fields"])
+
+    async def test_merge_without_new_node_only_refreshes_cache(self):
+        canvas_id, node_id = "c-psd", "psd_1"
+        self.make_canvas(canvas_id, self._psd_node(node_id))
+        with patch.object(main, "require_authenticated", Mock(return_value=owner_user())), \
+             patch.object(main, "require_canvas_access", Mock(return_value="editor")):
+            result = await main.merge_canvas_psd(
+                main.CanvasPsdMergeRequest(canvas_id=canvas_id, node_id=node_id, create_node=False),
+                fake_request(),
+            )
+        self.assertIsNone(result["node"])
+        self.assertIsNotNone(result["merged"]["url"])
+        reloaded = json.loads((self.canvases / f"{canvas_id}.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(reloaded["nodes"]), 1)
+        kinds = [call.args[1]["kind"] for call in main.manager.broadcast_canvas_operation.await_args_list]
+        self.assertEqual(kinds, ["node_fields"])
+
+    async def test_canvas_size_rejects_out_of_range(self):
+        canvas_id, node_id = "c-psd", "psd_1"
+        self.make_canvas(canvas_id, self._psd_node(node_id))
+        for width, height in ((10, 600), (600, 9000), (0, 0)):
+            with patch.object(main, "require_authenticated", Mock(return_value=owner_user())):
+                with self.assertRaises(main.HTTPException) as ctx:
+                    await main.set_canvas_psd_canvas(
+                        main.CanvasPsdCanvasRequest(canvas_id=canvas_id, node_id=node_id,
+                                                   width=width, height=height),
+                        fake_request(),
+                    )
+                self.assertEqual(ctx.exception.status_code, 400)
+
+    async def test_canvas_size_updates_psd_size_only(self):
+        canvas_id, node_id = "c-psd", "psd_1"
+        self.make_canvas(canvas_id, self._psd_node(node_id))
+        with patch.object(main, "require_authenticated", Mock(return_value=owner_user())), \
+             patch.object(main, "require_canvas_access", Mock(return_value="editor")):
+            result = await main.set_canvas_psd_canvas(
+                main.CanvasPsdCanvasRequest(canvas_id=canvas_id, node_id=node_id,
+                                            width=1024, height=640),
+                fake_request(),
+            )
+        self.assertEqual(result["size"], {"width": 1024, "height": 640})
+        reloaded = json.loads((self.canvases / f"{canvas_id}.json").read_text(encoding="utf-8"))
+        psd = reloaded["nodes"][0]["psd"]
+        self.assertEqual(psd["size"], {"width": 1024, "height": 640})
+        # 图层坐标保持原图像素，不随画布声明区域缩放。
+        self.assertEqual(psd["layers"][1]["x"], 3)
+        self.assertIn("canvasEditedAt", psd)
 
 
 class ModelTest(unittest.TestCase):

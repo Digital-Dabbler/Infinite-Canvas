@@ -947,6 +947,19 @@
         ,"smart.psd.saveHint": { zh: "已保存到所选位置", en: "Saved to the chosen location" }
         ,"smart.psd.saveCanceled": { zh: "已取消保存", en: "Save canceled" }
         ,"smart.psd.saveFallback": { zh: "已存到浏览器下载文件夹，服务器副本 {name}", en: "Saved to your browser downloads folder; server copy: {name}" }
+        ,"smart.psd.nodeName": { zh: "{name}_图层", en: "{name} layers" }
+        ,"smart.psd.flipX": { zh: "水平翻转", en: "Flip horizontally" }
+        ,"smart.psd.flipY": { zh: "垂直翻转", en: "Flip vertically" }
+        ,"smart.psd.resetBox": { zh: "还原为整幅画布", en: "Restore to full canvas" }
+        ,"smart.psd.collapse": { zh: "收起图层", en: "Collapse layers" }
+        ,"smart.psd.openDrawer": { zh: "图层面板", en: "Layer panel" }
+        ,"smart.psd.exportImages": { zh: "导出全部图片", en: "Export all images" }
+        ,"smart.psd.exportImagesShort": { zh: "图片", en: "Images" }
+        ,"smart.psd.exportPsd": { zh: "导出 PSD", en: "Export PSD" }
+        ,"smart.psd.merge": { zh: "合并", en: "Merge" }
+        ,"smart.psd.mergeHint": { zh: "合并为新图片节点", en: "Merge into a new image node" }
+        ,"smart.psd.merged": { zh: "已合并为新图片节点", en: "Merged into a new image node" }
+        ,"smart.psd.mergeFailed": { zh: "合并失败", en: "Merge failed" }
         ,"smart.psd.saveAs": { zh: "重新导出并保存", en: "Re-export and save" }
     });
 })();
