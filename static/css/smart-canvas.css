@@ -2584,7 +2584,8 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
 .psd-drawer-row{display:grid;grid-template-columns:24px minmax(0,1fr) auto auto;align-items:center;gap:6px;min-height:26px;padding:2px 4px;border-radius:6px;color:#cbd6e4;font-size:calc(10.5px * var(--canvas-font-scale,1));cursor:pointer;transition:background .12s ease}
 .psd-drawer-row:hover{background:rgba(148,163,184,.12)}
 .psd-drawer-row.selected{background:rgba(91,140,255,.20);color:#fff;box-shadow:inset 0 0 0 1px rgba(91,140,255,.42)}
-.psd-row-thumb{display:grid;place-items:center;width:24px;height:24px}
+.psd-row-thumb{display:grid;place-items:center;width:24px;height:24px;overflow:hidden}
+.psd-row-thumb img{max-width:100%;max-height:100%}
 .psd-row-crop{position:relative;overflow:hidden;height:100%;max-width:24px;border-radius:4px;box-shadow:inset 0 0 0 1px rgba(148,163,184,.20);background:rgba(148,163,184,.08)}
 .psd-row-crop img{position:absolute;display:block;max-width:none;max-height:none}
 .psd-drawer-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -2625,3 +2626,9 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
     .psd-bar-btn span{display:none}
     .psd-bar-btn{padding:0 6px}
 }
+/* 图层拆分节点的标题栏自己带着文件名与图层数，外面那层「图层拆分」角色标签就成了重复的一行；
+   右上角还有节点通用的悬浮删除按钮（.floating-node-actions），会正好压住标题栏右侧的控件——
+   这两样在这个节点上都去掉。删节点仍可选中后按 Delete。 */
+.image-node.smart-psd-node .node-role-label,
+.image-node.smart-psd-node .floating-node-actions{display:none}
+.psd-card-head .psd-head-ico{margin-left:2px}

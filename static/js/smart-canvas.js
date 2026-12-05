@@ -12237,14 +12237,16 @@ function psdCardHeadHtml(node){
     const link = exported?.url
         ? `<a class="psd-head-link" href="${escapeAttr(exported.url)}" target="_blank" rel="noopener" data-psd-action="open-exported" title="${escapeAttr(exported.name || tr('smart.psd.export'))}"><i data-lucide="file-check-2"></i></a>`
         : '';
+    // 图层抽屉开关放在标题栏最右侧：它开的抽屉就在右下，按钮跟它贴边才顺手；
+    // 左端留给文件名，标题栏读起来才像「这个作品 + 操作」，而不是一排并列控件。
     return `<div class="psd-card-head">
-        <button type="button" class="psd-head-ico${drawerOpen ? ' active' : ''}" data-psd-action="drawer-toggle" title="${escapeAttr(drawerOpen ? tr('smart.psd.collapse') : tr('smart.psd.openDrawer'))}" aria-label="${escapeAttr(tr('smart.psd.openDrawer'))}" aria-expanded="${drawerOpen ? 'true' : 'false'}"><i data-lucide="layers"></i></button>
         <span class="psd-head-name" title="${escapeAttr(psdNodeStem(node))}">${escapeHtml(psdNodeStem(node))}</span>
         <span class="psd-head-tag">${escapeHtml(tr('smart.psd.layerTag'))}</span>
         <span class="psd-head-count">${layers.length}</span>
         <span class="psd-head-spacer"></span>
         ${link}
         <button type="button" class="psd-head-btn" data-psd-action="open-editor" title="${escapeAttr(tr('smart.psd.openEditor'))}" aria-label="${escapeAttr(tr('smart.psd.openEditor'))}"><i data-lucide="maximize-2"></i></button>
+        <button type="button" class="psd-head-ico${drawerOpen ? ' active' : ''}" data-psd-action="drawer-toggle" title="${escapeAttr(drawerOpen ? tr('smart.psd.collapse') : tr('smart.psd.openDrawer'))}" aria-label="${escapeAttr(tr('smart.psd.openDrawer'))}" aria-expanded="${drawerOpen ? 'true' : 'false'}"><i data-lucide="layers"></i></button>
     </div>`;
 }
 function psdCardBarHtml(node){
@@ -15958,7 +15960,7 @@ function render(){
         const html = `<div class="image-node ${isSmart3dDirectorNode(node) ? 'director3d-node' : ''} ${(isSmartGenerationNode(node) || isPrompt) ? 'generation-card-node' : ''} ${isSmartGenerationNode(node) ? 'media-generation-card-node' : ''} ${isPrompt ? 'text-generation-card-node' : ''} ${isEmpty ? 'empty-node' : ''} ${isHistory ? 'history-group-node' : ''} ${isPrompt ? 'prompt-smart-node' : ''} ${isLoop ? 'loop-smart-node' : ''} ${isSmartGroup ? 'smart-group-node' : ''} ${isSmartUploadNode(node) ? 'media-upload-node' : ''} ${isSmartImageUploadNode(node) ? 'image-upload-node' : ''} ${isSmartVideoUploadNode(node) ? 'video-upload-node' : ''} ${isSmartAudioUploadNode(node) ? 'audio-upload-node' : ''} ${uploadResourceHeader ? 'has-upload-resource-header' : ''} ${isSmartVideoGenerationNode(node) ? 'video-generation-node' : ''} ${isSmartPsdNode(node) ? 'smart-psd-node' : ''} ${isCompactMember ? 'smart-group-member-node' : ''} ${isNodeSelected(node.id) ? 'selected' : ''} ${(dragState?.groupIds?.includes(node.id) || dragState?.id === node.id) ? 'dragging' : ''} ${node.running ? 'node-running' : ''} ${isPending ? 'node-pending' : ''}" data-id="${escapeHtml(node.id)}" tabindex="${isPrompt ? '0' : '-1'}" style="left:${node.x || 0}px;top:${node.y || 0}px;width:${layout.width}px;--node-port-y:${Number(layout.portY || layout.height / 2)}px;height:${renderedNodeHeight}px">
             <div class="node-role-label"><i data-lucide="${roleIcon}"></i><span>${escapeHtml(roleTitle)}</span></div>
             <div class="node-head">${uploadResourceHeader || `<div class="node-title">${title}</div><div class="node-actions">${deleteBtn}</div>`}</div>
-            ${!isEmpty && !isGroup && !(isSmartGenerationNode(node) && imgs.length) && !(isSmartUploadNode(node) && imgs.length) ? `<div class="floating-node-actions"><button class="mini-x node-delete" type="button" title="${escapeHtml(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button></div>` : ''}
+            ${!isEmpty && !isGroup && !isSmartPsdNode(node) && !(isSmartGenerationNode(node) && imgs.length) && !(isSmartUploadNode(node) && imgs.length) ? `<div class="floating-node-actions"><button class="mini-x node-delete" type="button" title="${escapeHtml(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button></div>` : ''}
             ${smartNodeToolbarHtml(node)}${smartGroupToolbarHtml(node)}
             ${runTimePillHtml(node)}
             <div class="node-body">${body}</div>
