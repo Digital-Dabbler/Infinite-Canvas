@@ -186,3 +186,15 @@ flowchart LR
 1. **点击「合并」后的输出行为**：每次点击均在 `smart-psd` 右侧新建一个独立的标准图片节点并建立连线，不复用覆盖旧输出节点。
 2. **右侧图层抽屉显隐策略**：默认收起；点击右上角 `图层 >` 手动切换展开，展开时同步选中当前 `smart-psd` 节点；节点失焦时自动收起。
 3. **只读（`viewer`）成员导出 PSD 权限**：允许只读成员下载 PSD（只读流式/临时导出，不写回 `node.psd.exportedFile` 或修改画布状态）。
+
+## 2026-12-05 视觉返工（节点内分层输出面板 v3）
+
+首版交付后按真实截图返工。三个结构性问题、两个样式陷阱，都值得记住：
+
+1. 抽屉从 `position:absolute` 覆盖画布改成 `.psd-main` 里的流式兄弟节点，画布不再被挤到一边、也不再多出大片深色空带；抽屉底部那排与节点底栏完全重复的按钮删除，命令统一收敛到底栏（ZIP / PSD / 合并）。
+2. 节点盒高改为「按画布实际可用宽度反推」：`inner = width - pad*2 - (drawer ? drawerW + gap : 0)`、`height = round(inner * srcH / srcW) + head + bar + gaps`。之前按盒宽算高，抽屉一展开画布就上下各留约 54px 棋盘空带。
+3. 抽屉缩略图按图层自身包围盒裁切（外层用 `aspect-ratio`，`img` 用百分比负偏移），修掉「整图 cover 后透明图层缩略图全黑」。
+4. 样式陷阱 A：`lucide.createIcons()` 会把 `<i data-lucide>` 换成 `<svg>`，只给 `i` 写尺寸不生效，svg 保留 24px 默认尺寸把按钮文字盖成灰糊一团。凡是放 lucide 图标的容器都要 `i, svg` 双写尺寸。
+5. 样式陷阱 B：`<button>` 背景写成 `transparent` 或半透明时，Chrome 判定「没有自定义外壳」，继续用原生 appearance 画浅灰立体按钮——标题栏图标、抽屉眼睛、底栏 ZIP/PSD/合并 会集体变成灰方块。自定义按钮必须显式 `appearance:none`。
+
+验收方式：把 `static/css/smart-canvas.css` 内联进一次性 HTML（`file://` 下 `<link>` 的样式表会因跨域读不到 `cssRules`，且 headless 复用 profile 会命中过期缓存，容易得到「同一文件两次不同结果」的假象），用 PIL 造 1280x720 底图加 5 张透明图层，按真实几何手算 contain 尺寸，Chrome headless 2x 截图逐版比对。产物只作临时文件，不入库。

@@ -947,7 +947,10 @@
         ,"smart.psd.saveHint": { zh: "已保存到所选位置", en: "Saved to the chosen location" }
         ,"smart.psd.saveCanceled": { zh: "已取消保存", en: "Save canceled" }
         ,"smart.psd.saveFallback": { zh: "已存到浏览器下载文件夹，服务器副本 {name}", en: "Saved to your browser downloads folder; server copy: {name}" }
-        ,"smart.psd.nodeName": { zh: "{name}_图层", en: "{name} layers" }
+        ,"smart.psd.layerTag": { zh: "图层", en: "LAYERS" }
+,"smart.psd.openEditor": { zh: "放大编辑", en: "Open in editor" }
+,"smart.psd.barHint": { zh: "合并生成新图片 · 不消耗积分", en: "Merge into a new image · no credits" }
+,"smart.psd.nodeName": { zh: "{name}_图层", en: "{name} layers" }
         ,"smart.psd.flipX": { zh: "水平翻转", en: "Flip horizontally" }
         ,"smart.psd.flipY": { zh: "垂直翻转", en: "Flip vertically" }
         ,"smart.psd.resetBox": { zh: "还原为整幅画布", en: "Restore to full canvas" }

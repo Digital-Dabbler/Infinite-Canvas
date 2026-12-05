@@ -2777,15 +2777,22 @@ function imageLayout(images, scale=1, node=null){
     // 让盒子贴合合成图本身——端口/删除按钮/缩放手柄才会贴着图边缘，而不是钉在方形盒边角离图很远；
     // pending/失败态没有 psd 尺寸可依据，保持创建时的显式 w/h（420×420 方形占位）不变。
     if(isSmartPsdNode(node)){
-        const psdBoxW = Math.max(48, Math.round(Number(node.w) || 420));
+        // 下限 460：这是「画布 + 抽屉」并排的面板，再窄就不是压缩而是互相挤死（画布只剩一条缝）。
+        const psdBoxW = Math.max(460, Math.round(Number(node.w) || 620));
         const psdSize = node.psd && node.psd.size;
         const psdSrcW = Number(psdSize?.width) || 0;
         const psdSrcH = Number(psdSize?.height) || 0;
-        const psdBoxH = psdSrcW > 0 && psdSrcH > 0
-            // 下限 140：卡片要容纳标题栏 + 操作条，极端长图不能把画布压成一条缝。
-            ? Math.max(140, Math.round(psdBoxW * psdSrcH / psdSrcW))
-            : Math.max(48, Math.round(Number(node.h) || 420));
-        return {cols:1, rows:1, width:psdBoxW, height:psdBoxH, thumb:Math.round(96 * (Number.isFinite(scale) && scale > 0 ? scale : 1)), single:true};
+        if(psdSrcW > 0 && psdSrcH > 0){
+            // 有拆分结果时，盒高由「画布实际可用宽度」反推：抽屉展开会占掉一列，
+            // 若仍按整体盒宽算高，contain 后画布上下会留出大片棋盘空带（图变窄、盒没变短）。
+            // 抽屉开关是本地视图态，因此节点高度也只在本机视图变化，不写回 node.h。
+            const psdDrawer = psdDrawerNodeId === node.id ? PSD_DRAWER_W + 8 : 0;
+            const psdInner = Math.max(120, psdBoxW - PSD_NODE_PAD * 2 - psdDrawer);
+            const psdChrome = PSD_NODE_PAD * 2 + PSD_NODE_HEAD_H + PSD_NODE_BAR_H + PSD_NODE_GAP * 2;
+            // 下限 160：卡片要容纳标题栏 + 操作条，极端长图不能把画布压成一条缝。
+            return {cols:1, rows:1, width:psdBoxW, height:Math.max(160, Math.round(psdInner * psdSrcH / psdSrcW) + psdChrome), thumb:Math.round(96 * (Number.isFinite(scale) && scale > 0 ? scale : 1)), single:true};
+        }
+        return {cols:1, rows:1, width:psdBoxW, height:Math.max(140, Math.round(Number(node.h) || 440)), thumb:Math.round(96 * (Number.isFinite(scale) && scale > 0 ? scale : 1)), single:true};
     }
     if(node?.type === 'smart-group'){
         const groupThumbLayout = smartGroupThumbLayout(node);
@@ -12130,9 +12137,12 @@ var psdMergeTimers = psdMergeTimers || new Map();
 var psdMergeInFlight = psdMergeInFlight || new Set();
 var psdLayersExporting = psdLayersExporting || new Set();
 var psdMergeFailed = psdMergeFailed || new Set();
-const PSD_NODE_HEAD_H = 26;
-const PSD_NODE_BAR_H = 34;
+// 与 CSS 的 .psd-card 布局一一对应：padding 8 / gap 6 / 标题栏 20 / 操作条 26 / 抽屉 168。
+const PSD_NODE_HEAD_H = 20;
+const PSD_NODE_BAR_H = 26;
 const PSD_NODE_PAD = 8;
+const PSD_NODE_GAP = 6;
+const PSD_DRAWER_W = 184;
 const PSD_HANDLE_DIRS = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 function psdSelectedLayerIdFor(node){
     return node && psdSelected.nodeId === node.id ? psdSelected.layerId : '';
@@ -12150,9 +12160,11 @@ function psdNodeStem(node){
     return fromTitle || tr('smart.psd.nodeTitle');
 }
 function psdNodeStageBox(node, layout){
-    // 节点盒扣除标题栏与操作条后，把画布按原图宽高比 contain 进去；长图也不会压扁。
-    const boxW = Math.max(40, (Number(layout?.width) || 420) - PSD_NODE_PAD * 2);
-    const boxH = Math.max(40, (Number(layout?.height) || 420) - PSD_NODE_PAD * 2 - PSD_NODE_HEAD_H - PSD_NODE_BAR_H);
+    // 节点盒扣除内边距、标题栏、操作条与两条 gap，再扣掉展开的抽屉，剩下的才是画布盒；
+    // 原图按 contain 放进这个盒子，长图短图都按统一比例居中，不会被拉伸。
+    const drawer = psdDrawerNodeId === node?.id ? PSD_DRAWER_W + 8 : 0;
+    const boxW = Math.max(40, (Number(layout?.width) || 480) - PSD_NODE_PAD * 2 - drawer);
+    const boxH = Math.max(40, (Number(layout?.height) || 440) - PSD_NODE_PAD * 2 - PSD_NODE_HEAD_H - PSD_NODE_BAR_H - PSD_NODE_GAP * 2);
     return psdContainBox(boxW, boxH, node?.psd?.size?.width, node?.psd?.size?.height);
 }
 function psdSelectionHtml(node){
@@ -12164,12 +12176,34 @@ function psdSelectionHtml(node){
 }
 function psdSelToolsHtml(node){
     if(!psdSelectedLayer(node)) return '';
-    // 工具条挂在画布容器而非选中框内：选中框贴近画布上/左边缘时，栈内定位会被 overflow:hidden 裁掉。
-    return `<span class="psd-sel-tools">
-        <button type="button" data-psd-op="flip-x" title="${escapeAttr(tr('smart.psd.flipX'))}"><i data-lucide="flip-horizontal-2"></i></button>
-        <button type="button" data-psd-op="flip-y" title="${escapeAttr(tr('smart.psd.flipY'))}"><i data-lucide="flip-vertical-2"></i></button>
-        <button type="button" data-psd-op="reset" title="${escapeAttr(tr('smart.psd.resetBox'))}"><i data-lucide="maximize"></i></button>
-    </span>`;
+    // 工具条钉在画布底部居中：跟随选中框会在贴边时被裁，也让点击目标随图层跳动。
+    return `<div class="psd-float">
+        <button type="button" data-psd-op="flip-x" title="${escapeAttr(tr('smart.psd.flipX'))}" aria-label="${escapeAttr(tr('smart.psd.flipX'))}"><i data-lucide="flip-horizontal-2"></i></button>
+        <button type="button" data-psd-op="flip-y" title="${escapeAttr(tr('smart.psd.flipY'))}" aria-label="${escapeAttr(tr('smart.psd.flipY'))}"><i data-lucide="flip-vertical-2"></i></button>
+        <span class="psd-float-sep"></span>
+        <button type="button" data-psd-op="reset" title="${escapeAttr(tr('smart.psd.resetBox'))}" aria-label="${escapeAttr(tr('smart.psd.resetBox'))}"><i data-lucide="maximize"></i></button>
+    </div>`;
+}
+function psdRowThumbHtml(layer, size){
+    const url = String(layer?.url || '');
+    if(!url) return '<span class="psd-row-thumb"></span>';
+    // 图层图是整幅画布大小、大量像素透明：整图 cover/contain 都会缩成一片黑。
+    // 正确做法是把「图层自己的包围盒」放大到铺满缩略图——缩略图裁切盒用包围盒宽高比，
+    // 内部整图按 画布/包围盒 的百分比反向偏移，正好只露出这一层的内容。
+    const sw = Math.max(1, Number(size?.width) || 1);
+    const sh = Math.max(1, Number(size?.height) || 1);
+    const lw = Math.max(1, Number(layer.width) || sw);
+    const lh = Math.max(1, Number(layer.height) || sh);
+    const left = Math.min(0, Number(layer.x) || 0);
+    const top = Math.min(0, Number(layer.y) || 0);
+    const imgW = (sw / lw * 100).toFixed(3);
+    const imgH = (sh / lh * 100).toFixed(3);
+    const imgL = (-left / lw * 100).toFixed(3);
+    const imgT = (-top / lh * 100).toFixed(3);
+    const flip = layer?.flipX === true || layer?.flipY === true
+        ? `;transform:scale(${layer?.flipX === true ? -1 : 1},${layer?.flipY === true ? -1 : 1})`
+        : '';
+    return `<span class="psd-row-thumb"><span class="psd-row-crop" style="aspect-ratio:${lw}/${lh}"><img src="${escapeAttr(url)}" alt="" loading="lazy" decoding="async" draggable="false" style="width:${imgW}%;height:${imgH}%;left:${imgL}%;top:${imgT}%${flip}"></span></span>`;
 }
 function psdDrawerRowsHtml(node){
     const layers = Array.isArray(node.psd?.layers) ? node.psd.layers : [];
@@ -12179,41 +12213,47 @@ function psdDrawerRowsHtml(node){
         const visible = layer.visible !== false;
         const selected = selectedId === layer.id ? ' selected' : '';
         return `<div class="psd-drawer-row${selected}" data-psd-row-id="${escapeAttr(layer.id || '')}">
-            <button type="button" class="psd-drawer-eye" data-psd-row-op="toggle" title="${escapeAttr(visible ? tr('smart.psd.hide') : tr('smart.psd.show'))}"><i data-lucide="${visible ? 'eye' : 'eye-off'}"></i></button>
-            <span class="psd-drawer-name" data-psd-rename="${escapeAttr(layer.id || '')}" title="${escapeAttr(tr('smart.psd.renameHint'))}">${escapeHtml(layer.name || '')}</span>
+            ${psdRowThumbHtml(layer, node.psd?.size)}
+            <span class="psd-drawer-name" data-psd-rename="${escapeAttr(layer.id || '')}" title="${escapeAttr(layer.name || '')} · ${escapeAttr(tr('smart.psd.renameHint'))}">${escapeHtml(layer.name || '')}</span>
             <span class="psd-drawer-order">
-                <button type="button" data-psd-row-op="up" title="${escapeAttr(tr('smart.psd.moveUp'))}" ${index >= layers.length - 1 || layer.isBase ? 'disabled' : ''}><i data-lucide="arrow-up"></i></button>
-                <button type="button" data-psd-row-op="down" title="${escapeAttr(tr('smart.psd.moveDown'))}" ${index <= 0 || layer.isBase ? 'disabled' : ''}><i data-lucide="arrow-down"></i></button>
+                <button type="button" data-psd-row-op="up" title="${escapeAttr(tr('smart.psd.moveUp'))}" ${index >= layers.length - 1 || layer.isBase ? 'disabled' : ''}><i data-lucide="chevron-up"></i></button>
+                <button type="button" data-psd-row-op="down" title="${escapeAttr(tr('smart.psd.moveDown'))}" ${index <= 0 || layer.isBase ? 'disabled' : ''}><i data-lucide="chevron-down"></i></button>
             </span>
+            <button type="button" class="psd-drawer-eye" data-psd-row-op="toggle" title="${escapeAttr(visible ? tr('smart.psd.hide') : tr('smart.psd.show'))}"><i data-lucide="${visible ? 'eye' : 'eye-off'}"></i></button>
         </div>`;
     }).join('');
 }
-function psdDrawerHtml(node, open){
+function psdDrawerHtml(node){
     const layers = Array.isArray(node.psd?.layers) ? node.psd.layers : [];
-    return `<div class="psd-drawer${open ? ' open' : ''}" data-psd-drawer>
-        <div class="psd-drawer-head"><span>${escapeHtml(trf('smart.psd.layerCount', {n:layers.length}))}</span><button type="button" data-psd-action="drawer-close" title="${escapeAttr(tr('smart.psd.collapse'))}"><i data-lucide="chevron-right"></i></button></div>
+    return `<div class="psd-drawer" data-psd-drawer>
+        <div class="psd-drawer-head"><span>${escapeHtml(tr('smart.psd.layerTag'))} <b>${layers.length}</b></span><span class="psd-drawer-spacer"></span><button type="button" data-psd-action="drawer-close" title="${escapeAttr(tr('smart.psd.collapse'))}" aria-label="${escapeAttr(tr('smart.psd.collapse'))}"><i data-lucide="chevron-left"></i></button></div>
         <div class="psd-drawer-list">${psdDrawerRowsHtml(node)}</div>
-        <div class="psd-drawer-foot">
-            <button type="button" class="psd-drawer-btn" data-psd-action="export-images"><i data-lucide="images"></i><span>${escapeHtml(tr('smart.psd.exportImagesShort'))}</span></button>
-            <button type="button" class="psd-drawer-btn" data-psd-action="export-psd"><i data-lucide="file-down"></i><span>PSD</span></button>
-            <button type="button" class="psd-drawer-btn primary" data-psd-action="merge"><i data-lucide="combine"></i><span>${escapeHtml(tr('smart.psd.merge'))}</span></button>
-        </div>
     </div>`;
 }
-function psdCardExportLinkHtml(node){
-    // 上一版把「已导出 PSD」的直链放在悬浮底栏里；改造成操作条后链接挪到标题栏右侧，能力不丢。
+function psdCardHeadHtml(node){
+    const layers = Array.isArray(node.psd?.layers) ? node.psd.layers : [];
     const exported = node?.psd?.exportedFile;
-    if(!exported?.url) return '';
-    return `<a class="psd-head-link" href="${escapeAttr(exported.url)}" target="_blank" rel="noopener" data-psd-action="open-exported" title="${escapeAttr(exported.name || tr('smart.psd.export'))}"><i data-lucide="file-check-2"></i></a>`;
+    const drawerOpen = psdDrawerNodeId === node.id;
+    const link = exported?.url
+        ? `<a class="psd-head-link" href="${escapeAttr(exported.url)}" target="_blank" rel="noopener" data-psd-action="open-exported" title="${escapeAttr(exported.name || tr('smart.psd.export'))}"><i data-lucide="file-check-2"></i></a>`
+        : '';
+    return `<div class="psd-card-head">
+        <button type="button" class="psd-head-ico${drawerOpen ? ' active' : ''}" data-psd-action="drawer-toggle" title="${escapeAttr(drawerOpen ? tr('smart.psd.collapse') : tr('smart.psd.openDrawer'))}" aria-label="${escapeAttr(tr('smart.psd.openDrawer'))}" aria-expanded="${drawerOpen ? 'true' : 'false'}"><i data-lucide="layers"></i></button>
+        <span class="psd-head-name" title="${escapeAttr(psdNodeStem(node))}">${escapeHtml(psdNodeStem(node))}</span>
+        <span class="psd-head-tag">${escapeHtml(tr('smart.psd.layerTag'))}</span>
+        <span class="psd-head-count">${layers.length}</span>
+        <span class="psd-head-spacer"></span>
+        ${link}
+        <button type="button" class="psd-head-btn" data-psd-action="open-editor" title="${escapeAttr(tr('smart.psd.openEditor'))}" aria-label="${escapeAttr(tr('smart.psd.openEditor'))}"><i data-lucide="maximize-2"></i></button>
+    </div>`;
 }
 function psdCardBarHtml(node){
-    const layers = Array.isArray(node.psd?.layers) ? node.psd.layers : [];
+    // 导出走格式按钮而不是下拉菜单：两个格式都只有一步，藏进菜单只会多一次点击。
     return `<div class="psd-bar">
-        <button type="button" class="psd-bar-btn" data-psd-action="drawer-toggle" title="${escapeAttr(tr('smart.psd.openDrawer'))}"><i data-lucide="layers"></i><span>${escapeHtml(String(layers.length))}</span></button>
-        <span class="psd-bar-sep"></span>
-        <button type="button" class="psd-bar-btn" data-psd-action="export-images" title="${escapeAttr(tr('smart.psd.exportImages'))}"><i data-lucide="images"></i><span>${escapeHtml(tr('smart.psd.exportImagesShort'))}</span></button>
-        <button type="button" class="psd-bar-btn" data-psd-action="export-psd" title="${escapeAttr(tr('smart.psd.exportPsd'))}"><i data-lucide="file-down"></i><span>PSD</span></button>
+        <span class="psd-bar-hint" title="${escapeAttr(tr('smart.psd.barHint'))}">${escapeHtml(tr('smart.psd.barHint'))}</span>
         <span class="psd-bar-spacer"></span>
+        <button type="button" class="psd-bar-btn" data-psd-action="export-images" title="${escapeAttr(tr('smart.psd.exportImages'))}"><i data-lucide="folder-down"></i><span>ZIP</span></button>
+        <button type="button" class="psd-bar-btn" data-psd-action="export-psd" title="${escapeAttr(tr('smart.psd.exportPsd'))}"><i data-lucide="file-down"></i><span>PSD</span></button>
         <button type="button" class="psd-bar-btn primary" data-psd-action="merge" title="${escapeAttr(tr('smart.psd.mergeHint'))}"><i data-lucide="combine"></i><span>${escapeHtml(tr('smart.psd.merge'))}</span></button>
     </div>`;
 }
@@ -12225,13 +12265,15 @@ function smartPsdBodyHtml(node, layout){
         // 只在没有排队任务时排期——持续 re-render 不能不断把定时器往后推，否则永远不合成。
         if(!node.psd.mergedFile && !psdMergeTimers.has(node.id)) schedulePsdMergeSync(node.id, 1200);
         return `<div class="psd-card${drawerOpen ? ' drawer-open' : ''}" data-psd-card="${escapeAttr(node.id)}">
-            <div class="psd-card-head" title="${escapeAttr(tr('smart.psd.nodeHint'))}"><span class="psd-card-title">${escapeHtml(trf('smart.psd.nodeName', {name:psdNodeStem(node)}))}</span>${psdCardExportLinkHtml(node)}</div>
-            <div class="psd-canvas" data-psd-stage>
-                ${psdStackHtml(node.psd, {interactive:true, fitW:box.width, fitH:box.height, attrs:'data-psd-stack="1"', overlayHtml:psdSelectionHtml(node)})}
-                ${psdSelToolsHtml(node)}
+            ${psdCardHeadHtml(node)}
+            <div class="psd-main">
+                <div class="psd-canvas" data-psd-stage>
+                    ${psdStackHtml(node.psd, {interactive:true, fitW:box.width, fitH:box.height, attrs:'data-psd-stack="1"', overlayHtml:psdSelectionHtml(node)})}
+                    ${psdSelToolsHtml(node)}
+                </div>
+                ${drawerOpen ? psdDrawerHtml(node) : ''}
             </div>
             ${psdCardBarHtml(node)}
-            ${psdDrawerHtml(node, drawerOpen)}
         </div>`;
     }
     if(node.lastRunError && !node.pending) return failedGenerationCellHtml(node, layout);
@@ -12506,6 +12548,10 @@ function bindPsdNodeInteractions(el, node){
                 psdDrawerNodeId = psdDrawerNodeId === live.id ? '' : live.id;
                 psdSelectNodeForEdit(live);
                 render();
+                return;
+            }
+            if(action === 'open-editor'){
+                openPsdEditor(live.id);
                 return;
             }
             if(action === 'drawer-close'){
@@ -13823,7 +13869,7 @@ function psdSourceInfo(node){
 }
 function createSmartPsdNodeAt(point, options={}){
     if(!options.skipUndo) pushUndo();
-    const node = {id:uid('psd'), type:'smart-psd', x:Math.round((point?.x || 0) - 210), y:Math.round((point?.y || 0) - 210), w:420, h:420, title:tr('smart.psd.nodeTitle'), images:[], activeImageIndex:0, psd:null, created_at:Date.now()};
+    const node = {id:uid('psd'), type:'smart-psd', x:Math.round((point?.x || 0) - 310), y:Math.round((point?.y || 0) - 230), w:620, h:380, title:tr('smart.psd.nodeTitle'), images:[], activeImageIndex:0, psd:null, created_at:Date.now()};
     nodes.push(node);
     localUnsyncedNodeIds.add(node.id);
     localDeletedNodeIds.delete(node.id);
