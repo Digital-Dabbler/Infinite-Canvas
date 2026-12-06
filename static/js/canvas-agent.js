@@ -659,6 +659,48 @@
         }
     }
 
+    // 斜杠指令：不是"假装有技能"，而是把一句完整的请求替用户写进输入框。
+    const SKILLS = [
+        { cmd: '/看图', text: '看看我现在画布上有什么，用一句话总结重点。' },
+        { cmd: '/连起来', text: '把当前选中的节点按数据流顺序连起来。' },
+        { cmd: '/跑一下', text: '把当前选中的生成节点依次运行一遍。' },
+        { cmd: '/搭一套', text: '帮我搭一套「文生图 → 图生视频」的节点流程，提示词先留空。' },
+        { cmd: '/改提示词', text: '把选中的生成节点提示词改成：' },
+    ];
+
+    function applySkill(text) {
+        const value = String(el.input.value || '').replace(/\/\s*$/, '');
+        el.input.value = `${value}${value && !value.endsWith(' ') ? ' ' : ''}${text}`;
+        el.input.focus();
+        autoGrow(el.input);
+        closePopover();
+    }
+
+    function openSkillsPopover() {
+        el.popover.textContent = '';
+        const head = document.createElement('div');
+        head.className = 'ca-pop-group';
+        head.textContent = '斜杠指令';
+        el.popover.appendChild(head);
+        SKILLS.forEach((skill) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'ca-pop-item ca-pop-skill';
+            const name = document.createElement('span');
+            name.textContent = skill.cmd;
+            const desc = document.createElement('span');
+            desc.className = 'ca-pop-sub';
+            desc.textContent = skill.text;
+            button.appendChild(name);
+            button.appendChild(desc);
+            button.addEventListener('click', () => applySkill(skill.text));
+            el.popover.appendChild(button);
+        });
+        el.popover.hidden = false;
+        positionPopover(el.skills);
+        state.popover = 'skills';
+    }
+
     function openRefPopover() {
         const groups = buildRefMenu();
         el.popover.textContent = '';
@@ -851,7 +893,14 @@
             }
             if (event.key === 'Escape') closePopover();
         });
-        el.input.addEventListener('input', () => autoGrow(el.input));
+        el.input.addEventListener('input', () => {
+            autoGrow(el.input);
+            // 刚敲下 "/" 就把指令菜单顶出来，省得用户再去找按钮。
+            if (/(^|\s)\/$/.test(el.input.value) && state.popover !== 'skills') {
+                closePopover();
+                openSkillsPopover();
+            }
+        });
 
         el.addRef && el.addRef.addEventListener('click', (event) => {
             event.stopPropagation();
@@ -871,14 +920,11 @@
             closePopover();
             openSettingsPopover();
         });
-        el.skills && el.skills.addEventListener('click', () => {
-            const value = el.input.value;
-            if (!/(^|\s)\/$/.test(value) && !value.endsWith('/')) {
-                el.input.value = `${value}${value && !value.endsWith(' ') ? ' ' : ''}/`;
-                el.input.focus();
-                autoGrow(el.input);
-            }
-            toast('斜杠指令：/看图 /改图 /连起来 /跑一下');
+        el.skills && el.skills.addEventListener('click', (event) => {
+            event.stopPropagation();
+            if (state.popover === 'skills') { closePopover(); return; }
+            closePopover();
+            openSkillsPopover();
         });
 
         document.addEventListener('click', (event) => {

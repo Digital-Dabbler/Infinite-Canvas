@@ -138,6 +138,11 @@
 .ca-pop-item:hover, .ca-pop-item.is-active { background: var(--soft); }
 .ca-pop-item .ca-pop-sub { display: block; color: var(--muted); font-size: calc(10px * var(--canvas-font-scale, 1)); }
 .ca-pop-item .ca-pop-check { margin-left: auto; color: #65f3a4; }
+.ca-pop-item.ca-pop-skill { flex-direction: column; align-items: flex-start; gap: 2px; }
+.ca-pop-item.ca-pop-skill .ca-pop-sub {
+    display: block; color: var(--muted); font-size: calc(10px * var(--canvas-font-scale, 1));
+    line-height: 1.4; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .ca-pop-empty { padding: 10px; color: var(--muted); font-size: 11px; text-align: center; }
 
 /* 小屏：抽屉已有定位覆盖，这里只压缩间距 */

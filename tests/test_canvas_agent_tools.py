@@ -67,11 +67,23 @@ class ToolCallStateMachineTests(unittest.TestCase):
         self.assertEqual(public["tool"], "canvas_get_state")
 
     def test_waiting_times_out(self):
-        call = routes._new_tool_call(self.session, "canvas_create_node", {"type": "image"})
+        call = routes._new_tool_call(self.session, "canvas_create_node", {"kind": "image"})
         call["created_at"] = 0  # 假装是 1970 年创建的
         waited = routes._poll_payload(call)
         self.assertFalse(waited["ok"])
         self.assertEqual(waited["status"], "timeout")
+
+    def test_reload_reissues_a_usable_token(self):
+        old_token = self.session["token"]
+        stored_id = self.session["id"]
+        routes._SESSIONS.clear()
+        routes._CANVAS_INDEX.clear()
+        reloaded = routes.get_session(stored_id)
+        self.assertIsNotNone(reloaded)
+        self.assertTrue(reloaded["token"])
+        self.assertIsNotNone(routes.find_session_by_token(reloaded["token"]))
+        # 旧令牌没有落盘，重启后必须失效，不能悄悄复活。
+        self.assertIsNone(routes.find_session_by_token(old_token))
 
 
 class PiRuntimePathTests(unittest.TestCase):

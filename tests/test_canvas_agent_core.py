@@ -121,8 +121,11 @@ class CanvasAgentCoreTests(unittest.TestCase):
         routes._load_sessions_locked()
         restored = routes._SESSIONS.get(session["id"])
         self.assertIsNotNone(restored)
-        self.assertNotIn("token", restored)
         self.assertEqual(restored["canvas_id"], "canvas-1")
+        # 明文令牌不落盘，但重载时会补发一个新的，否则服务重启后 pi 无法自证。
+        self.assertTrue(restored.get("token"))
+        self.assertEqual(restored.get("token_hash"), routes._sha256(restored["token"]))
+        self.assertNotIn(restored["token"], routes.SESSION_FILE.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

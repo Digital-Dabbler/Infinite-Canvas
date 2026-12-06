@@ -192,11 +192,23 @@ def _load_sessions_locked() -> None:
         return
     sessions = raw.get("sessions")
     if isinstance(sessions, list):
+        reissued = False
         for item in sessions:
-            if isinstance(item, dict) and item.get("id") and item.get("canvas_id"):
-                _SESSIONS[str(item["id"])] = item
-                # 同一画布可能换过人，索引回填到最新一条。
-                _CANVAS_INDEX[_canvas_key(str(item["canvas_id"]), item.get("user_id"))] = str(item["id"])
+            if not (isinstance(item, dict) and item.get("id") and item.get("canvas_id")):
+                continue
+            item = dict(item)
+            if not str(item.get("token") or "").strip():
+                # 明文令牌按设计不落盘：服务重启后补发一个新的，
+                # 旧 pi 进程已随服务结束，不会有人拿着旧令牌再用。
+                item["token"] = secrets.token_urlsafe(32)
+                item["token_hash"] = _sha256(item["token"])
+                item["reissued_at"] = _now()
+                reissued = True
+            _SESSIONS[str(item["id"])] = item
+            # 同一画布可能换过人，索引回填到最新一条。
+            _CANVAS_INDEX[_canvas_key(str(item["canvas_id"]), item.get("user_id"))] = str(item["id"])
+        if reissued:
+            _save_sessions_locked()
 
 
 def _save_sessions_locked() -> None:
