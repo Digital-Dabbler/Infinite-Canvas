@@ -1,0 +1,153 @@
+/* 画布助手面板
+   只负责"外观"，逻辑在 canvas-agent.js。
+   外层抽屉定位沿用 smart-canvas-shell.css 里的 .rh-agent-panel。 */
+
+.rh-agent-panel { color: var(--text, #e8ecf1); }
+
+.ca-head-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ca-head-text strong { font-size: calc(14px * var(--canvas-font-scale, 1)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ca-head-text span { color: var(--muted); font-size: calc(10px * var(--canvas-font-scale, 1)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ca-head-actions { display: flex; align-items: center; gap: 6px; }
+.ca-head-actions button { width: 32px; height: 32px; border-radius: 10px; background: var(--soft); color: var(--muted); display: grid; place-items: center; }
+.ca-head-actions button:hover { color: var(--text, #fff); }
+
+/* ---------- 消息区 ---------- */
+.ca-messages {
+    flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    padding: 16px 14px 8px; display: flex; flex-direction: column; gap: 12px;
+    scrollbar-width: thin;
+}
+.ca-empty { margin: auto 0; padding: 8px 6px 20px; text-align: center; }
+.ca-empty-title { margin: 0 0 6px; font-size: calc(15px * var(--canvas-font-scale, 1)); font-weight: 600; }
+.ca-empty-hint { margin: 0 auto 16px; max-width: 30em; color: var(--muted); font-size: calc(11px * var(--canvas-font-scale, 1)); line-height: 1.6; }
+.ca-suggestions { display: flex; flex-direction: column; gap: 8px; }
+.ca-suggestions button {
+    padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--soft); color: var(--text, #e8ecf1); text-align: left;
+    font-size: calc(11px * var(--canvas-font-scale, 1)); line-height: 1.5;
+}
+.ca-suggestions button:hover { border-color: rgba(101, 243, 164, .55); }
+
+.ca-msg { display: flex; flex-direction: column; gap: 6px; max-width: 100%; }
+.ca-msg-user { align-items: flex-end; }
+.ca-msg-user .ca-bubble {
+    background: rgba(101, 243, 164, .14); border: 1px solid rgba(101, 243, 164, .35);
+    border-radius: 14px 14px 4px 14px; padding: 9px 12px; max-width: 85%;
+    font-size: calc(12px * var(--canvas-font-scale, 1)); line-height: 1.6; white-space: pre-wrap; word-break: break-word;
+}
+.ca-msg-assistant .ca-bubble {
+    background: var(--soft); border: 1px solid var(--line); border-radius: 14px 14px 14px 4px;
+    padding: 10px 12px; font-size: calc(12px * var(--canvas-font-scale, 1)); line-height: 1.65;
+    white-space: pre-wrap; word-break: break-word;
+}
+.ca-msg-assistant .ca-bubble:empty { display: none; }
+.ca-msg-meta { color: var(--muted); font-size: calc(10px * var(--canvas-font-scale, 1)); padding: 0 2px; }
+
+.ca-tool-card {
+    display: flex; flex-direction: column; gap: 4px;
+    border: 1px dashed var(--line); border-radius: 12px; padding: 8px 10px;
+    background: rgba(255, 255, 255, .02); font-size: calc(11px * var(--canvas-font-scale, 1));
+}
+.ca-tool-card .ca-tool-head { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.ca-tool-card .ca-tool-name { color: var(--text, #e8ecf1); font-weight: 600; }
+.ca-tool-card .ca-tool-body { color: var(--muted); line-height: 1.55; white-space: pre-wrap; word-break: break-word; max-height: 12em; overflow: hidden; }
+.ca-tool-card.is-error { border-color: rgba(255, 120, 120, .5); }
+.ca-tool-card.is-error .ca-tool-name { color: #ff9b9b; }
+.ca-tool-card.is-done { border-style: solid; border-color: rgba(101, 243, 164, .28); }
+
+.ca-msg-error .ca-bubble { background: rgba(255, 90, 90, .12); border-color: rgba(255, 90, 90, .4); color: #ffc4c4; }
+
+.ca-typing { display: inline-flex; gap: 4px; padding: 4px 2px; }
+.ca-typing i {
+    width: 5px; height: 5px; border-radius: 50%; background: var(--muted);
+    animation: ca-blink 1.2s infinite ease-in-out;
+}
+.ca-typing i:nth-child(2) { animation-delay: .15s; }
+.ca-typing i:nth-child(3) { animation-delay: .3s; }
+@keyframes ca-blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+
+/* ---------- 审批卡 ---------- */
+.ca-approvals { border-top: 1px solid var(--line); padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; max-height: 40%; overflow-y: auto; }
+.ca-approval {
+    border: 1px solid rgba(255, 196, 92, .45); border-radius: 12px; padding: 10px 12px;
+    background: rgba(255, 196, 92, .08); display: flex; flex-direction: column; gap: 8px;
+    font-size: calc(11px * var(--canvas-font-scale, 1));
+}
+.ca-approval-title { font-weight: 600; color: #ffd78a; line-height: 1.5; }
+.ca-approval-detail { color: var(--muted); line-height: 1.55; white-space: pre-wrap; word-break: break-word; max-height: 8em; overflow: auto; }
+.ca-approval-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.ca-approval-actions button {
+    padding: 6px 12px; border-radius: 9px; font-size: calc(11px * var(--canvas-font-scale, 1));
+    border: 1px solid var(--line); background: var(--soft); color: var(--text, #e8ecf1);
+}
+.ca-approval-actions .ca-approve { background: rgba(101, 243, 164, .2); border-color: rgba(101, 243, 164, .55); }
+.ca-approval-actions .ca-reject { background: rgba(255, 90, 90, .12); border-color: rgba(255, 90, 90, .4); color: #ffc4c4; }
+
+/* ---------- 输入区 ---------- */
+.ca-composer { border-top: 1px solid var(--line); padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
+.ca-refs { display: flex; flex-wrap: wrap; gap: 6px; }
+.ca-ref-chip {
+    display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+    padding: 4px 8px; border-radius: 999px; border: 1px solid var(--line);
+    background: var(--soft); font-size: calc(10px * var(--canvas-font-scale, 1)); color: var(--muted);
+}
+.ca-ref-chip button { color: var(--muted); display: grid; place-items: center; }
+.ca-ref-chip img { width: 16px; height: 16px; border-radius: 4px; object-fit: cover; }
+
+.ca-input {
+    width: 100%; resize: none; min-height: 44px; max-height: 160px;
+    padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--soft); color: var(--text, #e8ecf1);
+    font-size: calc(12px * var(--canvas-font-scale, 1)); line-height: 1.6; font-family: inherit;
+}
+.ca-input:focus { outline: none; border-color: rgba(101, 243, 164, .55); }
+.ca-input::placeholder { color: var(--muted); }
+
+.ca-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ca-tool {
+    display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 9px;
+    border-radius: 9px; border: 1px solid transparent; background: var(--soft);
+    color: var(--muted); font-size: calc(10.5px * var(--canvas-font-scale, 1)); white-space: nowrap;
+}
+.ca-tool:hover { color: var(--text, #e8ecf1); border-color: var(--line); }
+.ca-tool i { width: 14px; height: 14px; }
+.ca-tool-text { max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+.ca-toolbar-spacer { flex: 1; }
+.ca-send {
+    width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center;
+    background: rgba(101, 243, 164, .9); color: #06321f;
+}
+.ca-send:disabled { opacity: .4; cursor: not-allowed; }
+.ca-send.ca-stop { background: rgba(255, 196, 92, .9); color: #3a2a05; }
+.ca-send[hidden] { display: none; }
+
+/* ---------- 浮层（@引用 / 模型 / 创作设置） ---------- */
+.ca-popover {
+    position: fixed; z-index: 90; min-width: 220px; max-width: min(340px, calc(100vw - 32px));
+    max-height: 320px; overflow-y: auto; padding: 6px;
+    border: 1px solid var(--line); border-radius: 14px; background: var(--panel, #171b21);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, .5);
+}
+.ca-popover[hidden] { display: none; }
+.ca-pop-group { padding: 6px 8px 4px; color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .06em; }
+.ca-pop-item {
+    display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px;
+    border-radius: 9px; background: transparent; color: var(--text, #e8ecf1);
+    font-size: calc(11px * var(--canvas-font-scale, 1)); text-align: left; line-height: 1.45;
+}
+.ca-pop-item:hover, .ca-pop-item.is-active { background: var(--soft); }
+.ca-pop-item .ca-pop-sub { display: block; color: var(--muted); font-size: calc(10px * var(--canvas-font-scale, 1)); }
+.ca-pop-item .ca-pop-check { margin-left: auto; color: #65f3a4; }
+.ca-pop-empty { padding: 10px; color: var(--muted); font-size: 11px; text-align: center; }
+
+/* 小屏：抽屉已有定位覆盖，这里只压缩间距 */
+@media (max-width: 720px) {
+    .ca-messages { padding: 12px 10px 6px; }
+    .ca-composer { padding: 8px 10px 10px; }
+    .ca-tool-text span { display: none; }
+    .ca-tool-text { padding: 0 8px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ca-typing i { animation: none; opacity: .6; }
+}

@@ -2215,7 +2215,13 @@ AUTH_PUBLIC_PATHS = {
 PASSWORD_RESET_ATTEMPTS = {}
 PASSWORD_RESET_WINDOW_SECONDS = 15 * 60
 PASSWORD_RESET_MAX_ATTEMPTS = 5
-AUTH_PUBLIC_PREFIXES = ("/static/images/",)
+AUTH_PUBLIC_PREFIXES = (
+    "/static/images/",
+    # 画布助手的 pi 内部接口：pi 是本地子进程，没有浏览器 Cookie，
+    # 改用会话一次性令牌自证（见 canvas_agent/routes.py 的 _session_from_request）。
+    # 这类接口只转发模型调用/工具中转，不含任何可直接越权的写操作。
+    "/api/canvas-agent/pi/",
+)
 ADMIN_WRITE_PREFIXES = (
     "/api/providers", "/api/comfyui", "/api/workflows", "/api/update", "/api/rollback",
     "/api/storage", "/api/runninghub/workflows", "/api/jimeng/login", "/api/codex/", "/api/gemini-cli/",

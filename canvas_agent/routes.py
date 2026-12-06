@@ -114,15 +114,15 @@ CANVAS_TOOLS: List[Dict[str, Any]] = [
     _tool(
         "canvas_connect", "连接节点", "connect",
         "把两个节点连起来（数据流向 from → to），例如把文本节点连到图片生成节点作为提示词来源。",
-        {"type": "object", "properties": {"from_id": {"type": "string"}, "to_id": {"type": "string"}},
-         "required": ["from_id", "to_id"], "additionalProperties": False},
+        {"type": "object", "properties": {"from_node_id": {"type": "string"}, "to_node_id": {"type": "string"}},
+         "required": ["from_node_id", "to_node_id"], "additionalProperties": False},
         True,
     ),
     _tool(
         "canvas_disconnect", "断开连线", "disconnect",
         "断开两个节点之间已有的连线。",
-        {"type": "object", "properties": {"from_id": {"type": "string"}, "to_id": {"type": "string"}},
-         "required": ["from_id", "to_id"], "additionalProperties": False},
+        {"type": "object", "properties": {"from_node_id": {"type": "string"}, "to_node_id": {"type": "string"}},
+         "required": ["from_node_id", "to_node_id"], "additionalProperties": False},
         True,
     ),
     _tool(
@@ -470,7 +470,11 @@ async def delete_session(session_id: str, request: Request):
         raise HTTPException(status_code=404, detail="会话不存在。")
     if session.get("user_id") != user.get("id") and user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="只能结束自己的会话。")
+    from . import pi_manager
+
     end_session(session_id)
+    # 会话没了，pi 子进程也必须停，否则它会一直占着内存等下一句话。
+    pi_manager.drop_runtime(session_id)
     return {"ok": True}
 
 
@@ -547,8 +551,10 @@ def _model_label(provider: str, model: str) -> str:
 
 # ---------------------------------------------------------------------------
 # 模型代理：pi 认作 OpenAI 兼容接口，真实密钥不出后端
+# 路径挂在 /pi/ 前缀下：这一类接口给 pi 子进程用一次性令牌自证，
+# 由 main.py 的全局登录中间件放行（见 AUTH_PUBLIC_PREFIXES）。
 # ---------------------------------------------------------------------------
-@router.post("/llm/v1/chat/completions")
+@router.post("/pi/llm/v1/chat/completions")
 async def proxy_chat_completions(request: Request):
     session = _session_from_request(request)
     body = await _read_json(request)
@@ -606,10 +612,11 @@ async def proxy_chat_completions(request: Request):
 
 
 # ---------------------------------------------------------------------------
-# 工具清单（步骤 3 由 pi 扩展使用）
+# 工具清单（步骤 3 由 pi 扩展使用；pi 用令牌自证，不走浏览器登录）
 # ---------------------------------------------------------------------------
-@router.get("/tools")
-def list_tools():
+@router.get("/pi/tools")
+def list_pi_tools(request: Request):
+    _session_from_request(request)
     return {"tools": CANVAS_TOOLS}
 
 
@@ -619,6 +626,242 @@ async def _read_json(request: Request) -> Dict[str, Any]:
     except Exception:  # noqa: BLE001
         return {}
     return data if isinstance(data, dict) else {}
+
+
+# ---------------------------------------------------------------------------
+# 工具调用与审批
+#
+# 一次工具调用的生命线（pi 是手，浏览器是执行者，后端只做传递与把关）：
+#   pi 发起 → pending_approval（如需批准）→ 用户点头 → pending_exec
+#           → 浏览器执行 → 回填结果 → done → pi 继续思考
+# 后端绝不自己执行画布动作：节点只在浏览器内存里。
+# ---------------------------------------------------------------------------
+_TOOL_LOCK = threading.Lock()
+_TOOL_CALLS: Dict[str, Dict[str, Any]] = {}
+TOOL_CALL_TTL = 900.0  # 15 分钟后清理，避免内存无限长
+TOOL_WAIT_LIMIT = 120.0
+
+
+def _prune_tool_calls_locked() -> None:
+    now = time.time()
+    stale = [
+        call_id for call_id, call in _TOOL_CALLS.items()
+        if now - float(call.get("created_at") or 0) > TOOL_CALL_TTL
+    ]
+    for call_id in stale:
+        _TOOL_CALLS.pop(call_id, None)
+
+
+def _new_tool_call(session: Dict[str, Any], tool_name: str,
+                   payload: Dict[str, Any]) -> Dict[str, Any]:
+    tool = _TOOL_MAP.get(tool_name)
+    if not tool:
+        raise HTTPException(status_code=404, detail=f"没有这个画布工具：{tool_name}")
+    needs_approval = bool(tool.get("needsApproval")) and bool(session.get("approval", True))
+    call_id = "tc_" + secrets.token_hex(8)
+    with _TOOL_LOCK:
+        _prune_tool_calls_locked()
+        call = {
+            "id": call_id,
+            "session": session["id"],
+            "tool": tool_name,
+            "label": tool.get("label") or tool_name,
+            "action": tool.get("action") or tool_name,
+            "input": payload,
+            "needs_approval": needs_approval,
+            "status": "pending_approval" if needs_approval else "pending_exec",
+            "created_at": time.time(),
+            "result": None,
+        }
+        _TOOL_CALLS[call_id] = call
+    return call
+
+
+def _get_tool_call(call_id: str) -> Optional[Dict[str, Any]]:
+    with _TOOL_LOCK:
+        return _TOOL_CALLS.get(call_id)
+
+
+def _public_tool_call(call: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": call["id"],
+        "tool": call["tool"],
+        "label": call["label"],
+        "action": call["action"],
+        "input": call["input"],
+        "needs_approval": call["needs_approval"],
+        "status": call["status"],
+        "created_at": call["created_at"],
+    }
+
+
+def _session_for_user(session_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    """会话只能由它自己的主人操作，避免跨用户偷看别人的对话。"""
+    session = get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="这个画布还没有助手会话，请先新建。")
+    if str(session.get("user_id")) != str(user.get("id")):
+        raise HTTPException(status_code=403, detail="这不是你的会话。")
+    return session
+
+
+@router.post("/pi/tool")
+async def pi_start_tool(request: Request):
+    """pi 扩展发起一次工具调用；立刻返回调用单，由 pi 侧轮询结果。"""
+    session = _session_from_request(request)
+    body = await _read_json(request)
+    tool_name = str(body.get("tool") or "").strip()
+    payload = body.get("input") if isinstance(body.get("input"), dict) else {}
+    call = _new_tool_call(session, tool_name, payload)
+    return {"ok": True, "id": call["id"], "status": call["status"]}
+
+
+@router.get("/pi/tool/{call_id}")
+def pi_poll_tool(call_id: str, request: Request):
+    """pi 扩展轮询：还在等就返回 waiting，执行完返回结果文本。"""
+    session = _session_from_request(request)
+    call = _get_tool_call(call_id)
+    if not call or call["session"] != session["id"]:
+        raise HTTPException(status_code=404, detail="找不到这次工具调用。")
+    return _poll_payload(call)
+
+
+def _poll_payload(call: Dict[str, Any]) -> Dict[str, Any]:
+    """把一次工具调用的当前状态翻译成 pi 能直接用的结果。"""
+    if call["status"] == "done":
+        result = call.get("result") or {}
+        return {
+            "ok": bool(result.get("ok", True)),
+            "text": str(result.get("text") or ""),
+            "status": "done",
+            "error": str(result.get("error") or ""),
+        }
+    if call["status"] == "rejected":
+        return {"ok": False, "text": "", "status": "rejected",
+                "error": "用户拒绝了这次改动，请停下来问清楚再试。"}
+    if time.time() - float(call.get("created_at") or 0) > TOOL_WAIT_LIMIT:
+        return {"ok": False, "text": "", "status": "timeout",
+                "error": "等太久了（用户没批准或页面没响应），这次操作作废。"}
+    return {"ok": True, "status": call["status"], "waiting": True,
+            "text": "", "error": ""}
+
+
+@router.get("/session/{session_id}/pending")
+async def pending_tool_calls(session_id: str, request: Request):
+    """浏览器轮询：有哪些工具调用在等我（审批或执行）。"""
+    user = _require_user(request)
+    session = _session_for_user(session_id, user)
+    with _TOOL_LOCK:
+        _prune_tool_calls_locked()
+        items = [
+            _public_tool_call(call) for call in _TOOL_CALLS.values()
+            if call["session"] == session["id"]
+            and call["status"] in ("pending_approval", "pending_exec")
+        ]
+    items.sort(key=lambda item: item.get("created_at") or 0)
+    return {"calls": items, "approval": bool(session.get("approval", True))}
+
+
+@router.post("/pi/tool/{call_id}/approve")
+async def approve_tool_call(call_id: str, request: Request):
+    """用户点「批准」或「拒绝」。"""
+    user = _require_user(request)
+    body = await _read_json(request)
+    approved = bool(body.get("approved"))
+    with _TOOL_LOCK:
+        call = _TOOL_CALLS.get(call_id)
+        if not call:
+            raise HTTPException(status_code=404, detail="这次工具调用已经失效。")
+        if str(call.get("session")) != "":
+            session = get_session(str(call["session"]))
+            if not session or str(session.get("user_id")) != str(user.get("id")):
+                raise HTTPException(status_code=403, detail="这不是你的会话。")
+        if call["status"] != "pending_approval":
+            return {"ok": True, "status": call["status"], "unchanged": True}
+        call["status"] = "pending_exec" if approved else "rejected"
+        call["decided_at"] = time.time()
+    return {"ok": True, "status": call["status"]}
+
+
+@router.post("/pi/tool/{call_id}/result")
+async def submit_tool_result(call_id: str, request: Request):
+    """浏览器执行完把结果交回来，pi 那边就能继续了。"""
+    user = _require_user(request)
+    body = await _read_json(request)
+    with _TOOL_LOCK:
+        call = _TOOL_CALLS.get(call_id)
+        if not call:
+            raise HTTPException(status_code=404, detail="这次工具调用已经失效。")
+        session = get_session(str(call["session"]))
+        if not session or str(session.get("user_id")) != str(user.get("id")):
+            raise HTTPException(status_code=403, detail="这不是你的会话。")
+        call["status"] = "done"
+        call["result"] = {
+            "ok": bool(body.get("ok", True)),
+            "text": str(body.get("text") or "")[:8000],
+            "error": str(body.get("error") or "")[:2000],
+        }
+        call["finished_at"] = time.time()
+    return {"ok": True, "status": "done"}
+
+
+# ---------------------------------------------------------------------------
+# 对话：启动 pi、发消息、拉事件
+# ---------------------------------------------------------------------------
+@router.post("/session/{session_id}/chat")
+async def chat_with_agent(session_id: str, request: Request):
+    """把用户这句话交给 pi。真正的回复通过 /events 增量拉取。"""
+    from . import pi_manager
+
+    user = _require_user(request)
+    session = _session_for_user(session_id, user)
+    body = await _read_json(request)
+    text = str(body.get("message") or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="消息是空的。")
+    if not session.get("model") or not session.get("provider"):
+        raise HTTPException(status_code=400, detail="还没有选模型，先选一个再开始。")
+
+    runtime = pi_manager.get_runtime(session)
+    try:
+        runtime.start()
+        runtime.prompt(text)
+    except pi_manager.PiError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    append_message(session_id, "user", text)
+    return {"ok": True, "session": session_id}
+
+
+@router.get("/session/{session_id}/events")
+async def agent_events(session_id: str, request: Request, after: int = 0):
+    """增量事件：前端每 300 毫秒拉一次，用 cursor 接着往下读。"""
+    from . import pi_manager
+
+    user = _require_user(request)
+    session = _session_for_user(session_id, user)
+    runtime = pi_manager.get_runtime(session)
+    return runtime.read_events(after=after)
+
+
+@router.post("/session/{session_id}/abort")
+async def abort_agent(session_id: str, request: Request):
+    from . import pi_manager
+
+    user = _require_user(request)
+    session = _session_for_user(session_id, user)
+    runtime = pi_manager.get_runtime(session)
+    runtime.abort()
+    return {"ok": True}
+
+
+@router.get("/session/{session_id}/pi")
+async def agent_process_status(session_id: str, request: Request):
+    from . import pi_manager
+
+    user = _require_user(request)
+    session = _session_for_user(session_id, user)
+    runtime = pi_manager.get_runtime(session)
+    return runtime.status()
 
 
 def register_canvas_agent(app) -> None:

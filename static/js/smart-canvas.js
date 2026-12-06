@@ -30440,3 +30440,346 @@ window.onload = async () => {
     syncApiKindToggleVisibility();
     render();
 };
+
+/* ===========================================================================
+   画布助手桥（供 static/js/canvas-agent.js 调用）
+
+   为什么放在这个文件末尾：画布的所有真实操作都是这里的函数，助手只应该
+   "请求"这些操作，而不是自己造一套画布逻辑。这里只做参数校验和结果描述，
+   不改动上面任何既有函数。
+   =========================================================================== */
+window.CanvasAgentBridge = (function () {
+    const NODE_TYPE_TITLES = {
+        text: '文本',
+        prompt: '文本',
+        image: '图片生成',
+        video: '视频生成',
+        upload: '素材',
+        note: '便签',
+        loop: '循环',
+    };
+    const MEDIA_TYPES = new Set(['smart-image-generation', 'smart-video-generation']);
+
+    function asIdList(value) {
+        if (!value) return [];
+        return (Array.isArray(value) ? value : [value]).map((item) => String(item || '').trim()).filter(Boolean);
+    }
+
+    function findNode(id) {
+        const nodeId = String(id || '');
+        if (!nodeId) return null;
+        return (Array.isArray(nodes) ? nodes : []).find((node) => node && node.id === nodeId) || null;
+    }
+
+    function nodeSummary(node) {
+        if (!node) return null;
+        return {
+            id: node.id,
+            type: node.type,
+            title: node.title || '',
+            x: Math.round(node.x || 0),
+            y: Math.round(node.y || 0),
+            running: Boolean(node.running || node.pending),
+            has_output: Array.isArray(node.images) && node.images.length > 0,
+        };
+    }
+
+    function canvasConnections() {
+        return (canvas && Array.isArray(canvas.connections)) ? canvas.connections : [];
+    }
+
+    function ensureCanvasReady() {
+        if (!Array.isArray(nodes)) throw new Error('画布还没加载完，稍等一下再试。');
+        if (!canvas) throw new Error('画布还没加载完，稍等一下再试。');
+    }
+
+    function centerPoint() {
+        if (typeof viewportCenter === 'function') {
+            try {
+                const point = viewportCenter();
+                if (point && Number.isFinite(point.x) && Number.isFinite(point.y)) return point;
+            } catch (_) { /* 用下面的兜底 */ }
+        }
+        const scale = (viewport && viewport.scale) || 1;
+        return {
+            x: Math.round(((window.innerWidth / 2) - ((viewport && viewport.x) || 0)) / scale),
+            y: Math.round(((window.innerHeight / 2) - ((viewport && viewport.y) || 0)) / scale),
+        };
+    }
+
+    function clampInt(value, fallback) {
+        const num = Number(value);
+        return Number.isFinite(num) ? Math.round(num) : fallback;
+    }
+
+    return {
+        /* ---------- 只读 ---------- */
+        getState() {
+            ensureCanvasReady();
+            const list = nodes.map(nodeSummary).filter(Boolean);
+            const selected = typeof selectedIds !== 'undefined' && Array.isArray(selectedIds) ? selectedIds.slice() : [];
+            if (typeof selectedId !== 'undefined' && selectedId) selected.unshift(selectedId);
+            const unique = [...new Set(selected)];
+            const lines = list.slice(0, 60).map((node) => {
+                const title = node.title ? `「${node.title}」` : '';
+                const flag = node.running ? '（运行中）' : '';
+                return `- ${node.id} ${title}${flag}`;
+            });
+            const head = `画布上有 ${list.length} 个节点、${canvasConnections().length} 条连线。`;
+            const tail = list.length > 60 ? `\n（只列出前 60 个，共 ${list.length} 个）` : '';
+            return {
+                text: [head, lines.length ? `\n节点：\n${lines.join('\n')}` : '', tail].join('') + (
+                    unique.length ? `\n\n当前选中：${unique.join('、')}` : ''
+                ),
+                canvas_id: (typeof canvasId !== 'undefined' ? canvasId : ''),
+                node_count: list.length,
+                connection_count: canvasConnections().length,
+                nodes: list,
+                selected: unique,
+            };
+        },
+
+        getSelection() {
+            ensureCanvasReady();
+            const ids = asIdList((() => {
+                const list = [];
+                if (typeof selectedIds !== 'undefined' && Array.isArray(selectedIds)) list.push(...selectedIds);
+                if (typeof selectedId !== 'undefined' && selectedId) list.push(selectedId);
+                return [...new Set(list)];
+            })());
+            const found = ids.map(findNode).filter(Boolean);
+            return {
+                text: found.length
+                    ? `选中 ${found.length} 个节点：\n` + found.map((node) => `- ${node.id}「${node.title || node.type}」`).join('\n')
+                    : '现在没有选中任何节点。',
+                ids,
+                nodes: found.map(nodeSummary),
+            };
+        },
+
+        getNode(input) {
+            ensureCanvasReady();
+            const node = findNode(input && input.node_id);
+            if (!node) throw new Error('找不到这个节点。');
+            const outgoing = canvasConnections().filter((item) => item.from === node.id).map((item) => item.to);
+            const incoming = canvasConnections().filter((item) => item.to === node.id).map((item) => item.from);
+            const text = node.text ? `\n文本内容：${String(node.text).slice(0, 400)}` : '';
+            return {
+                text: `节点 ${node.id}「${node.title || node.type}」位于 (${Math.round(node.x)}, ${Math.round(node.y)})。`
+                    + `\n输入来自：${incoming.length ? incoming.join('、') : '无'}`
+                    + `\n输出到：${outgoing.length ? outgoing.join('、') : '无'}${text}`,
+                node: nodeSummary(node),
+                incoming,
+                outgoing,
+            };
+        },
+
+        listAssets(input) {
+            const query = String((input && input.query) || '').trim().toLowerCase();
+            const limit = Math.min(Math.max(clampInt(input && input.limit, 20), 1), 50);
+            const items = [];
+            const categories = (typeof assetLibrary !== 'undefined' && assetLibrary && Array.isArray(assetLibrary.categories))
+                ? assetLibrary.categories : [];
+            categories.forEach((category) => {
+                (Array.isArray(category.items) ? category.items : []).forEach((item) => {
+                    const name = String(item.name || item.title || item.label || '').trim();
+                    if (!name) return;
+                    if (query && !name.toLowerCase().includes(query)) return;
+                    items.push({
+                        id: String(item.id || name),
+                        name,
+                        category: category.name || category.id || '',
+                        url: item.url || item.thumb || '',
+                    });
+                });
+            });
+            const picked = items.slice(0, limit);
+            return {
+                text: picked.length
+                    ? `资产库匹配 ${picked.length} 项（共 ${items.length} 项）：\n`
+                        + picked.map((item) => `- ${item.name}${item.category ? `（${item.category}）` : ''}`).join('\n')
+                    : (query ? `资产库里没有匹配「${query}」的内容。` : '资产库目前是空的。'),
+                items: picked,
+                total: items.length,
+            };
+        },
+
+        focusNode(input) {
+            ensureCanvasReady();
+            const node = findNode(input && input.node_id);
+            if (!node) throw new Error('找不到这个节点。');
+            if (typeof nodeRect === 'function' && viewport) {
+                const rect = nodeRect(node);
+                const scale = Number(viewport.scale) || 1;
+                viewport.x = Math.round((window.innerWidth / 2) - (rect.x + rect.width / 2) * scale);
+                viewport.y = Math.round((window.innerHeight / 2) - (rect.y + rect.height / 2) * scale);
+                if (typeof applyViewport === 'function') applyViewport();
+            }
+            if (typeof selectNode === 'function') {
+                try { selectNode(node.id); } catch (_) { /* 选中失败不影响定位 */ }
+            }
+            return { text: `已经把视图移到「${node.title || node.type}」。`, node: nodeSummary(node) };
+        },
+
+        /* ---------- 写操作（默认都要用户批准） ---------- */
+        createNode(input) {
+            ensureCanvasReady();
+            const type = String((input && (input.type || input.kind)) || 'text').toLowerCase();
+            const point = centerPoint();
+            const offset = nodes.length % 6;
+            const x = clampInt(input && input.x, point.x + offset * 40);
+            const y = clampInt(input && input.y, point.y + offset * 40);
+            let node = null;
+            if (type === 'text' || type === 'prompt' || type === 'smart-prompt') {
+                node = createPromptNode(x, y, {});
+            } else if (type === 'image' || type === 'smart-image-generation') {
+                node = createImageGenerationNode({ x, y });
+            } else if (type === 'video' || type === 'smart-video-generation') {
+                node = createVideoGenerationNode({ x, y });
+            } else if (type === 'loop' || type === 'smart-loop') {
+                node = createLoopNode(x, y, {});
+            } else if (type === 'upload') {
+                node = createNode(x, y, [], {});
+            } else {
+                throw new Error(`不支持创建这种节点：${type}。可用：text、image、video、loop、upload。`);
+            }
+            if (!node) throw new Error('节点没有建成功。');
+            if (input && input.title) {
+                node.title = String(input.title).slice(0, 60);
+            }
+            if (input && typeof input.prompt === 'string' && input.prompt) {
+                if (node.type === 'smart-prompt') {
+                    node.text = input.prompt;
+                } else if (Array.isArray(node.promptPresets)) {
+                    node.promptPresets = [{ text: input.prompt, presetId: '', label: '' }];
+                }
+            }
+            if (typeof render === 'function') render();
+            if (typeof scheduleSave === 'function') scheduleSave();
+            return { text: `已新建一个「${node.title || NODE_TYPE_TITLES[type] || type}」节点，id 是 ${node.id}。`, node: nodeSummary(node) };
+        },
+
+        updateNode(input) {
+            ensureCanvasReady();
+            const node = findNode(input && input.node_id);
+            if (!node) throw new Error('找不到这个节点。');
+            const changes = [];
+            if (input && typeof input.title === 'string') {
+                node.title = input.title.slice(0, 60);
+                changes.push('标题');
+            }
+            if (input && Number.isFinite(Number(input.x))) {
+                node.x = clampInt(input.x, node.x);
+                changes.push('位置');
+            }
+            if (input && Number.isFinite(Number(input.y))) {
+                node.y = clampInt(input.y, node.y);
+                changes.push('位置');
+            }
+            if (input && typeof input.text === 'string' && node.type === 'smart-prompt') {
+                node.text = input.text;
+                changes.push('文本');
+            }
+            if (input && typeof input.prompt === 'string' && Array.isArray(node.promptPresets)) {
+                node.promptPresets = [{ text: input.prompt, presetId: '', label: '' }];
+                changes.push('提示词');
+            }
+            if (!changes.length) return { text: '没有可改的字段（支持 title、x、y、text、prompt）。' };
+            if (typeof render === 'function') render();
+            if (typeof scheduleSave === 'function') scheduleSave();
+            return { text: `已更新节点 ${node.id} 的${[...new Set(changes)].join('、')}。`, node: nodeSummary(node) };
+        },
+
+        connect(input) {
+            ensureCanvasReady();
+            const fromId = String((input && (input.from_node_id || input.from_id)) || '');
+            const toId = String((input && (input.to_node_id || input.to_id)) || '');
+            const from = findNode(fromId);
+            const to = findNode(toId);
+            if (!from || !to) throw new Error('连线的两端必须都是画布上已有的节点。');
+            if (from.id === to.id) throw new Error('不能把一个节点连到它自己。');
+            if (canvasConnections().some((item) => item.from === fromId && item.to === toId)) {
+                return { text: `这两个节点本来就连着（${fromId} → ${toId}）。` };
+            }
+            let ok = true;
+            if (typeof connectInputNode === 'function') {
+                ok = connectInputNode(fromId, toId);
+            } else if (typeof addConnection === 'function') {
+                addConnection(fromId, toId);
+            }
+            if (!ok) throw new Error('这条连线不被画布接受（可能节点类型不匹配）。');
+            if (typeof pushUndo === 'function') pushUndo();
+            if (typeof render === 'function') render();
+            if (typeof scheduleSave === 'function') scheduleSave();
+            return { text: `已连接：${from.title || fromId} → ${to.title || toId}。` };
+        },
+
+        disconnect(input) {
+            ensureCanvasReady();
+            const fromId = String((input && (input.from_node_id || input.from_id)) || '');
+            const toId = String((input && (input.to_node_id || input.to_id)) || '');
+            if (!fromId && !toId) throw new Error('至少要给一端节点 id。');
+            const before = canvasConnections().length;
+            canvas.connections = canvasConnections().filter((item) => {
+                if (fromId && item.from !== fromId) return true;
+                if (toId && item.to !== toId) return true;
+                return false;
+            });
+            const removed = before - canvas.connections.length;
+            if (!removed) return { text: '没有找到符合条件的连线。' };
+            nodes.forEach((node) => {
+                if (!Array.isArray(node.inputNodeIds)) return;
+                if (toId && node.id === toId && fromId) {
+                    node.inputNodeIds = node.inputNodeIds.filter((id) => id !== fromId);
+                }
+            });
+            if (typeof pushUndo === 'function') pushUndo();
+            if (typeof render === 'function') render();
+            if (typeof scheduleSave === 'function') scheduleSave();
+            return { text: `已断开 ${removed} 条连线。` };
+        },
+
+        deleteNode(input) {
+            ensureCanvasReady();
+            const ids = asIdList(input && input.node_ids ? input.node_ids : input && input.node_id);
+            if (!ids.length) throw new Error('没有指定要删哪个节点。');
+            const existing = ids.map(findNode).filter(Boolean);
+            if (!existing.length) throw new Error('这些节点已经不在了。');
+            const names = existing.map((node) => `「${node.title || node.type}」`).join('、');
+            if (typeof deleteNode === 'function') {
+                existing.forEach((node) => deleteNode(node.id));
+            } else {
+                throw new Error('画布没有提供删除节点的能力。');
+            }
+            if (typeof render === 'function') render();
+            if (typeof scheduleSave === 'function') scheduleSave();
+            return { text: `已删除 ${existing.length} 个节点：${names}。` };
+        },
+
+        async runNode(input) {
+            ensureCanvasReady();
+            const ids = asIdList(input && input.node_ids ? input.node_ids : input && input.node_id);
+            if (!ids.length) throw new Error('没有指定要运行哪个节点。');
+            if (typeof runGeneration !== 'function') throw new Error('画布没有提供运行节点的能力。');
+            const results = [];
+            for (const id of ids) {
+                const node = findNode(id);
+                if (!node) {
+                    results.push(`${id}：不存在`);
+                    continue;
+                }
+                if (!MEDIA_TYPES.has(node.type)) {
+                    results.push(`${node.title || node.type}：不是可运行的生成节点`);
+                    continue;
+                }
+                try {
+                    await runGeneration(node);
+                    results.push(`${node.title || node.type}：已提交`);
+                } catch (err) {
+                    results.push(`${node.title || node.type}：失败（${err && err.message ? err.message : err}）`);
+                }
+            }
+            return { text: `运行结果：\n- ${results.join('\n- ')}` };
+        },
+    };
+}());
