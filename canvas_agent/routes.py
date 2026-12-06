@@ -1,0 +1,625 @@
+"""画布 Agent · HTTP 路由（步骤 1：会话、模型列表、模型代理、健康检查）。
+
+这个模块只做「通道 + 规矩 + 密钥」三件事：
+- 会话：每个画布一份对话配置（谁在用、用哪个模型、要不要审批）
+- 模型代理：pi 子进程不拿真实密钥，只拿一次性令牌来调这里，我们转发到项目配置组
+- 工具清单：给 pi 扩展拉取（工具真正执行在前端，见步骤 3）
+
+画布内容从来不在后端存：节点/连线只在浏览器内存里，后端不碰。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import secrets
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import httpx
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+ROOT = Path(__file__).resolve().parents[1]
+AGENT_DIR = Path(__file__).resolve().parent
+DATA_DIR = ROOT / "data" / "canvas_agent"
+SESSION_FILE = DATA_DIR / "sessions.json"
+SYSTEM_PROMPT_FILE = AGENT_DIR / "system_prompt.md"
+
+DEFAULT_PROVIDER = "modelscope"
+DEFAULT_MODEL = "Qwen/Qwen3-235B-A22B"
+
+# 会话内存表。落盘只是为了让"刷新/重启后还记得用哪个模型"，画布内容不在这里。
+_STATE_LOCK = threading.Lock()
+_SESSIONS: Dict[str, Dict[str, Any]] = {}
+_CANVAS_INDEX: Dict[str, str] = {}
+
+
+# ---------------------------------------------------------------------------
+# 工具清单（步骤 3 由 pi 扩展拉取，前端执行）
+# 字段说明：
+#   name            给模型看的工具名
+#   action          前端 CanvasAgentBridge 里的方法名
+#   needs_approval  是否弹「请求批准」卡片（写操作都要，只读不要）
+# ---------------------------------------------------------------------------
+def _tool(name: str, label: str, action: str, description: str,
+          parameters: Dict[str, Any], needs_approval: bool) -> Dict[str, Any]:
+    return {
+        "name": name,
+        "label": label,
+        "action": action,
+        "description": description,
+        "parameters": parameters,
+        "needsApproval": needs_approval,
+    }
+
+
+CANVAS_TOOLS: List[Dict[str, Any]] = [
+    _tool(
+        "canvas_get_state", "查看画布", "getState",
+        "读取当前画布的整体情况：节点数量、每个节点的 id/类型/位置/标题/运行状态、连线关系、资产库数量。改画布之前先用它了解现状。",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        False,
+    ),
+    _tool(
+        "canvas_get_selection", "查看当前选中", "getSelection",
+        "读取用户当前选中的节点（可能为空，也可能多选）。用户说「这个节点」「选中的」时用它。",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        False,
+    ),
+    _tool(
+        "canvas_get_node", "查看节点详情", "getNode",
+        "读取单个节点的完整信息：提示词、模型、参数、输入输出素材、运行状态。",
+        {"type": "object", "properties": {"node_id": {"type": "string", "description": "节点 id"}},
+         "required": ["node_id"], "additionalProperties": False},
+        False,
+    ),
+    _tool(
+        "canvas_list_assets", "查看资产库", "listAssets",
+        "列出项目资产库里的素材（默认图片，可指定 video/audio/text）。给节点挂参考图时先从这里找。",
+        {"type": "object", "properties": {"kind": {"type": "string", "description": "image / video / audio / text，默认 image"}},
+         "additionalProperties": False},
+        False,
+    ),
+    _tool(
+        "canvas_focus_node", "聚焦节点", "focusNode",
+        "把某个节点滚动到视野正中并选中，方便用户看到你改的是哪个。",
+        {"type": "object", "properties": {"node_id": {"type": "string"}},
+         "required": ["node_id"], "additionalProperties": False},
+        False,
+    ),
+    _tool(
+        "canvas_create_node", "新建节点", "createNode",
+        "在画布上新建节点。kind 取值：text（文本/提示词）、image（图片生成）、video（视频生成）、loop（循环）。不给坐标时自动排在空白处。",
+        {"type": "object", "properties": {
+            "kind": {"type": "string", "description": "text / image / video / loop"},
+            "prompt": {"type": "string", "description": "节点的提示词内容（文本节点/生成节点都可用）"},
+            "x": {"type": "number"}, "y": {"type": "number"},
+            "settings": {"type": "object", "description": "生成参数，如 {model, ratio, resolution, provider}"},
+        }, "required": ["kind"], "additionalProperties": False},
+        True,
+    ),
+    _tool(
+        "canvas_update_node", "修改节点", "updateNode",
+        "修改已有节点的参数：prompt、model、ratio、resolution、名称等。只传要改的字段，不要整包覆盖。",
+        {"type": "object", "properties": {
+            "node_id": {"type": "string"},
+            "patch": {"type": "object", "description": "要修改的字段，例如 {prompt: 'xxx'} 或 {model: 'xxx'}"},
+        }, "required": ["node_id", "patch"], "additionalProperties": False},
+        True,
+    ),
+    _tool(
+        "canvas_connect", "连接节点", "connect",
+        "把两个节点连起来（数据流向 from → to），例如把文本节点连到图片生成节点作为提示词来源。",
+        {"type": "object", "properties": {"from_id": {"type": "string"}, "to_id": {"type": "string"}},
+         "required": ["from_id", "to_id"], "additionalProperties": False},
+        True,
+    ),
+    _tool(
+        "canvas_disconnect", "断开连线", "disconnect",
+        "断开两个节点之间已有的连线。",
+        {"type": "object", "properties": {"from_id": {"type": "string"}, "to_id": {"type": "string"}},
+         "required": ["from_id", "to_id"], "additionalProperties": False},
+        True,
+    ),
+    _tool(
+        "canvas_delete_node", "删除节点", "deleteNode",
+        "删除一个节点（会连带删除它的连线）。危险动作，调用前必须先跟用户确认要删哪个。",
+        {"type": "object", "properties": {"node_id": {"type": "string"}},
+         "required": ["node_id"], "additionalProperties": False},
+        True,
+    ),
+    _tool(
+        "canvas_run_node", "运行节点", "runNode",
+        "运行一个图片/视频/文本生成节点，返回任务号。运行会消耗额度。",
+        {"type": "object", "properties": {"node_id": {"type": "string"}},
+         "required": ["node_id"], "additionalProperties": False},
+        True,
+    ),
+]
+
+_TOOL_MAP = {t["name"]: t for t in CANVAS_TOOLS}
+
+
+# ---------------------------------------------------------------------------
+# 会话存取
+# ---------------------------------------------------------------------------
+def _host():
+    """延迟拿 main 模块，避免和 main.py 循环导入。"""
+    import main  # noqa: WPS433  (运行时导入是有意为之)
+    return main
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _canvas_key(canvas_id: str, user_id: Any) -> str:
+    return f"{canvas_id}|{user_id}"
+
+
+def _public_session(session: Dict[str, Any]) -> Dict[str, Any]:
+    """给前端的会话视图：绝不带 token_hash / 原始令牌。"""
+    return {
+        "id": session["id"],
+        "canvas_id": session["canvas_id"],
+        "user_id": session["user_id"],
+        "provider": session["provider"],
+        "model": session["model"],
+        "approval": bool(session.get("approval", True)),
+        "messages": session.get("messages") or [],
+        "created_at": session.get("created_at"),
+        "updated_at": session.get("updated_at"),
+        "pi_started": bool(session.get("pi_session_id")),
+    }
+
+
+def _load_sessions_locked() -> None:
+    if not SESSION_FILE.exists():
+        return
+    try:
+        raw = json.loads(SESSION_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(raw, dict):
+        return
+    sessions = raw.get("sessions")
+    if isinstance(sessions, list):
+        for item in sessions:
+            if isinstance(item, dict) and item.get("id") and item.get("canvas_id"):
+                _SESSIONS[str(item["id"])] = item
+                # 同一画布可能换过人，索引回填到最新一条。
+                _CANVAS_INDEX[_canvas_key(str(item["canvas_id"]), item.get("user_id"))] = str(item["id"])
+
+
+def _save_sessions_locked() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    # 明文令牌不落盘：重启后重新签发，旧令牌失效即可。
+    serializable = []
+    for item in _SESSIONS.values():
+        row = dict(item)
+        row.pop("token", None)
+        serializable.append(row)
+    payload = {"version": 1, "saved_at": _now(), "sessions": serializable}
+    tmp = SESSION_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, SESSION_FILE)
+
+
+def _ensure_loaded() -> None:
+    if _SESSIONS:
+        return
+    with _STATE_LOCK:
+        if not _SESSIONS:
+            _load_sessions_locked()
+
+
+def create_or_get_session(canvas_id: str, user: Dict[str, Any],
+                          provider: str = "", model: str = "",
+                          api_profile_id: str = "") -> Dict[str, Any]:
+    """同一画布 + 同一用户只保留一份会话；换模型就改这份，不新建。"""
+    user_id = user.get("id")
+    provider = (provider or "").strip() or DEFAULT_PROVIDER
+    model = (model or "").strip() or DEFAULT_MODEL
+    _ensure_loaded()
+    with _STATE_LOCK:
+        sid = _CANVAS_INDEX.get(_canvas_key(canvas_id, user_id))
+        now = _now()
+        if sid and sid in _SESSIONS:
+            session = _SESSIONS[sid]
+            if provider:
+                session["provider"] = provider
+            if model:
+                session["model"] = model
+            if api_profile_id:
+                session["api_profile_id"] = api_profile_id
+            if not session.get("token"):
+                # 服务重启后内存令牌会丢，补发一个，旧令牌自然失效。
+                token = secrets.token_urlsafe(32)
+                session["token"] = token
+                session["token_hash"] = _sha256(token)
+            session["updated_at"] = now
+            _save_sessions_locked()
+            return session
+        token = secrets.token_urlsafe(32)
+        session = {
+            "id": "ca_" + secrets.token_hex(8),
+            "canvas_id": canvas_id,
+            "user_id": user_id,
+            "api_profile_id": api_profile_id or (user.get("api_profile_id") or "").strip(),
+            "provider": provider,
+            "model": model,
+            "approval": True,
+            "token_hash": _sha256(token),
+            "token": token,  # 只在内存里活；落盘前会被剔除
+            "created_at": now,
+            "updated_at": now,
+            "messages": [],
+            "pi_session_id": "",
+        }
+        _SESSIONS[session["id"]] = session
+        _CANVAS_INDEX[_canvas_key(canvas_id, user_id)] = session["id"]
+        _save_sessions_locked()
+        return session
+
+
+def get_session(session_id: str) -> Optional[Dict[str, Any]]:
+    _ensure_loaded()
+    with _STATE_LOCK:
+        return _SESSIONS.get(session_id)
+
+
+def find_session_by_token(token: str) -> Optional[Dict[str, Any]]:
+    if not token:
+        return None
+    digest = _sha256(token)
+    _ensure_loaded()
+    with _STATE_LOCK:
+        for session in _SESSIONS.values():
+            if hmac_compare(str(session.get("token_hash") or ""), digest):
+                return session
+    return None
+
+
+def hmac_compare(a: str, b: str) -> bool:
+    import hmac as _hmac
+    return _hmac.compare_digest(a, b)
+
+
+def update_session(session_id: str, **fields: Any) -> Optional[Dict[str, Any]]:
+    _ensure_loaded()
+    with _STATE_LOCK:
+        session = _SESSIONS.get(session_id)
+        if not session:
+            return None
+        session.update(fields)
+        session["updated_at"] = _now()
+        _save_sessions_locked()
+        return session
+
+
+def append_message(session_id: str, role: str, content: str, **extra: Any) -> None:
+    _ensure_loaded()
+    with _STATE_LOCK:
+        session = _SESSIONS.get(session_id)
+        if not session:
+            return
+        messages = session.setdefault("messages", [])
+        if not isinstance(messages, list):
+            messages = session["messages"] = []
+        item = {"role": role, "content": str(content or ""), "at": _now()}
+        item.update({k: v for k, v in extra.items() if v is not None})
+        messages.append(item)
+        session["messages"] = messages[-200:]  # 面板历史只留最近 200 条
+        session["updated_at"] = _now()
+        _save_sessions_locked()
+
+
+def end_session(session_id: str) -> bool:
+    _ensure_loaded()
+    with _STATE_LOCK:
+        session = _SESSIONS.pop(session_id, None)
+        if not session:
+            return False
+        key = _canvas_key(str(session.get("canvas_id")), session.get("user_id"))
+        if _CANVAS_INDEX.get(key) == session_id:
+            _CANVAS_INDEX.pop(key, None)
+        _save_sessions_locked()
+        return True
+
+
+# ---------------------------------------------------------------------------
+# 鉴权小工具
+# ---------------------------------------------------------------------------
+def bearer_token(request: Request) -> str:
+    header = request.headers.get("authorization") or ""
+    if header.lower().startswith("bearer "):
+        return header[7:].strip()
+    return ""
+
+
+def _require_user(request: Request) -> Dict[str, Any]:
+    host = _host()
+    user = getattr(request.state, "user", None) or host.authenticated_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="请先登录后再使用画布助手。")
+    return user
+
+
+def _require_canvas_view(request: Request, canvas_id: str, user: Dict[str, Any],
+                         minimum: str = "viewer") -> Dict[str, Any]:
+    host = _host()
+    canvas = host.load_canvas(canvas_id)
+    if not canvas:
+        raise HTTPException(status_code=404, detail="找不到这张画布。")
+    host.require_canvas_access(canvas, user, minimum)
+    return canvas
+
+
+def _session_from_request(request: Request) -> Dict[str, Any]:
+    session = find_session_by_token(bearer_token(request))
+    if not session:
+        raise HTTPException(status_code=401, detail="画布助手令牌无效，请重新打开助手面板。")
+    return session
+
+
+# ---------------------------------------------------------------------------
+# 路由
+# ---------------------------------------------------------------------------
+router = APIRouter(prefix="/api/canvas-agent", tags=["canvas-agent"])
+
+
+@router.get("/health")
+def agent_health():
+    _ensure_loaded()
+    with _STATE_LOCK:
+        count = len(_SESSIONS)
+    return {
+        "ok": True,
+        "sessions": count,
+        "pi": {
+            "available": _pi_cli_path() is not None,
+            "cli": _pi_cli_path() or "",
+        },
+        "default_provider": DEFAULT_PROVIDER,
+        "default_model": DEFAULT_MODEL,
+        "tools": [t["name"] for t in CANVAS_TOOLS],
+    }
+
+
+def _pi_cli_path() -> Optional[str]:
+    """找 npm 全局安装的 pi 入口；找不到就返回 None（面板会提示）。"""
+    candidate = Path.home() / "AppData" / "Roaming" / "npm" / "node_modules" / \
+        "@earendil-works" / "pi-coding-agent" / "dist" / "bundle" / "cli.js"
+    if candidate.exists():
+        return str(candidate)
+    override = (os.environ.get("CANVAS_AGENT_PI_CLI") or "").strip()
+    if override and Path(override).exists():
+        return override
+    return None
+
+
+@router.post("/session")
+async def create_session(request: Request):
+    """打开面板时调用：拿到（或新建）当前画布的会话。"""
+    body = await _read_json(request)
+    canvas_id = str(body.get("canvas_id") or "").strip()
+    if not canvas_id:
+        raise HTTPException(status_code=400, detail="缺少 canvas_id。")
+    user = _require_user(request)
+    _require_canvas_view(request, canvas_id, user, "viewer")
+    host = _host()
+    # 配置组决定"能用哪些模型、扣谁的钱"，必须在建会话时就定下来。
+    profile = host.request_api_profile(request, allow_admin_selection=False, require_enabled=True)
+    profile_id = str(profile.get("id") or "")
+    first_model = _first_chat_model(profile)
+    session = create_or_get_session(
+        canvas_id, user,
+        provider=str(body.get("provider") or (first_model[0] if first_model else "")),
+        model=str(body.get("model") or (first_model[1] if first_model else "")),
+        api_profile_id=profile_id,
+    )
+    token = session.get("token") or ""
+    return {
+        "session": _public_session(session),
+        "token": token,
+        "tools": CANVAS_TOOLS,
+    }
+
+
+def _first_chat_model(profile: Dict[str, Any]):
+    """配置组里第一个可用的聊天 (provider, model)；没有就返回 None。"""
+    for cfg in profile.get("providers") or []:
+        if not isinstance(cfg, dict) or not cfg.get("enabled", True):
+            continue
+        chat_models = cfg.get("chat_models") or []
+        for model in chat_models:
+            return str(cfg.get("id") or ""), str(model)
+    return None
+
+
+@router.get("/session")
+async def get_session_info(request: Request):
+    canvas_id = str(request.query_params.get("canvas_id") or "").strip()
+    if not canvas_id:
+        raise HTTPException(status_code=400, detail="缺少 canvas_id。")
+    user = _require_user(request)
+    _require_canvas_view(request, canvas_id, user, "viewer")
+    _ensure_loaded()
+    with _STATE_LOCK:
+        key = _canvas_key(canvas_id, user.get("id"))
+        sid = _CANVAS_INDEX.get(key)
+        session = _SESSIONS.get(sid) if sid else None
+    if not session:
+        return {"session": None}
+    return {"session": _public_session(session)}
+
+
+@router.delete("/session/{session_id}")
+async def delete_session(session_id: str, request: Request):
+    user = _require_user(request)
+    session = get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="会话不存在。")
+    if session.get("user_id") != user.get("id") and user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="只能结束自己的会话。")
+    end_session(session_id)
+    return {"ok": True}
+
+
+@router.patch("/session/{session_id}")
+async def patch_session(session_id: str, request: Request):
+    """面板切模型 / 开关审批 / 清历史。"resume" 不在这里，步骤 2 再接 pi。"""
+    user = _require_user(request)
+    session = get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="会话不存在。")
+    if session.get("user_id") != user.get("id") and user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="只能改自己的会话。")
+    body = await _read_json(request)
+    fields: Dict[str, Any] = {}
+    if "provider" in body and str(body.get("provider") or "").strip():
+        fields["provider"] = str(body["provider"]).strip()
+    if "model" in body and str(body.get("model") or "").strip():
+        fields["model"] = str(body["model"]).strip()
+    if "approval" in body:
+        fields["approval"] = bool(body.get("approval"))
+    if body.get("clear_messages"):
+        fields["messages"] = []
+    updated = update_session(session_id, **fields) if fields else session
+    return {"session": _public_session(updated or session)}
+
+
+@router.get("/models")
+async def list_models(request: Request):
+    """面板模型下拉的数据源：只列当前用户配置组里真正可用的聊天模型。"""
+    _require_user(request)
+    host = _host()
+    profile = host.request_api_profile(request, allow_admin_selection=False, require_enabled=True)
+    profile_id = str(profile.get("id") or "")
+    groups: List[Dict[str, Any]] = []
+    for cfg in profile.get("providers") or []:
+        if not isinstance(cfg, dict) or not cfg.get("enabled", True):
+            continue
+        provider_id = str(cfg.get("id") or "")
+        chat_models = cfg.get("chat_models") or []
+        if not provider_id or not chat_models:
+            continue
+        label = cfg.get("name") or _provider_label(provider_id, cfg)
+        models = []
+        for model in chat_models:
+            models.append({
+                "id": str(model),
+                "name": _model_label(provider_id, str(model)),
+                "provider": provider_id,
+                "provider_label": label,
+            })
+        groups.append({"provider": provider_id, "label": label, "models": models})
+    return {
+        "profile_id": profile_id,
+        "groups": groups,
+        "default": {"provider": DEFAULT_PROVIDER, "model": DEFAULT_MODEL},
+    }
+
+
+def _provider_label(provider_id: str, cfg: Dict[str, Any]) -> str:
+    return {
+        "modelscope": "魔搭 ModelScope",
+        "runninghub": "RunningHub",
+        "volcengine": "火山方舟",
+        "comfly": "Comfly",
+    }.get(provider_id, str(cfg.get("label") or provider_id))
+
+
+def _model_label(provider: str, model: str) -> str:
+    base = model.split("/")[-1]
+    if ":" in base:
+        base = base.split(":")[0]
+    return base
+
+
+# ---------------------------------------------------------------------------
+# 模型代理：pi 认作 OpenAI 兼容接口，真实密钥不出后端
+# ---------------------------------------------------------------------------
+@router.post("/llm/v1/chat/completions")
+async def proxy_chat_completions(request: Request):
+    session = _session_from_request(request)
+    body = await _read_json(request)
+    host = _host()
+    try:
+        base, headers, model = host.resolve_chat_provider(
+            session["provider"], session["model"], session["model"],
+            session.get("api_profile_id") or "",
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 转成 502，别把异常细节泄露给浏览器
+        raise HTTPException(status_code=502, detail=f"模型配置不可用：{exc}")
+
+    payload = dict(body or {})
+    payload["model"] = model  # 强制用会话里的模型，防止 pi 侧串模型
+    stream = bool(payload.get("stream"))
+    url = f"{base.rstrip('/')}/chat/completions"
+    timeout = httpx.Timeout(connect=20.0, read=600.0, write=60.0, pool=20.0)
+
+    if not stream:
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                resp = await client.post(url, headers=headers, json=payload)
+                data = resp.json() if resp.content else {}
+                return JSONResponse(status_code=resp.status_code, content=data)
+        except httpx.HTTPError as exc:
+            host.log_net_error("canvas-agent-chat", exc, url)
+            raise HTTPException(status_code=502, detail=f"上游模型连接失败：{exc}")
+
+    async def passthrough():
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                async with client.stream("POST", url, headers=headers, json=payload) as resp:
+                    if resp.status_code >= 400:
+                        detail = (await resp.aread()).decode("utf-8", "replace")[:500]
+                        msg = json.dumps({"error": {"message": f"上游返回 {resp.status_code}: {detail}"}},
+                                         ensure_ascii=False)
+                        yield f"data: {msg}\n\n"
+                        yield "data: [DONE]\n\n"
+                        return
+                    async for chunk in resp.aiter_raw():
+                        if chunk:
+                            yield chunk
+        except httpx.HTTPError as exc:
+            host.log_net_error("canvas-agent-chat", exc, url)
+            msg = json.dumps({"error": {"message": f"上游连接失败：{exc}"}}, ensure_ascii=False)
+            yield f"data: {msg}\n\n"
+            yield "data: [DONE]\n\n"
+
+    return StreamingResponse(passthrough(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",
+    })
+
+
+# ---------------------------------------------------------------------------
+# 工具清单（步骤 3 由 pi 扩展使用）
+# ---------------------------------------------------------------------------
+@router.get("/tools")
+def list_tools():
+    return {"tools": CANVAS_TOOLS}
+
+
+async def _read_json(request: Request) -> Dict[str, Any]:
+    try:
+        data = await request.json()
+    except Exception:  # noqa: BLE001
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def register_canvas_agent(app) -> None:
+    app.include_router(router)

@@ -31212,6 +31212,12 @@ def run_workflow(name: str, payload: WorkflowRunRequest):
     )
     return generate(req)
 
+# 画布 Agent（pi 内核）：会话、模型代理、工具清单。
+# 单独放在 canvas_agent/ 包里，避免 main.py 继续膨胀；这里只做注册。
+from canvas_agent import register_canvas_agent
+
+register_canvas_agent(app)
+
 if __name__ == "__main__":
     import uvicorn
     # 关闭服务端协议级 WebSocket ping：部分客户端（如 PS UXP 面板）不会自动回 pong，
