@@ -456,17 +456,23 @@
             return null;
         }
         try {
-            let data;
+            let session = null;
             try {
-                data = await api(`/session?canvas_id=${encodeURIComponent(state.canvasId)}`);
+                const data = await api(`/session?canvas_id=${encodeURIComponent(state.canvasId)}`);
+                session = data && data.session;
             } catch (err) {
                 if (!/没有.*会话|404|还没有/.test(err.message)) throw err;
-                data = await api('/session', {
+            }
+            // 老接口会返回 {session: null}，没有 id 就当成"还没有会话"，重新建一个。
+            if (!session || !session.id) {
+                const created = await api('/session', {
                     method: 'POST',
                     body: JSON.stringify({ canvas_id: state.canvasId }),
                 });
+                session = (created && created.session) || created;
             }
-            state.session = data.session || data;
+            if (!session || !session.id) throw new Error('会话没有建起来');
+            state.session = session;
             state.cursor = Number(state.session.event_cursor || 0);
             if (!state.models) await loadModels();
             updateHeader();
@@ -768,6 +774,13 @@
     async function selectModel(provider, model) {
         closePopover();
         try {
+            if (!state.session || !state.session.id) {
+                await ensureSession();
+            }
+            if (!state.session || !state.session.id) {
+                toast('会话还没建好，先刷新一下页面再试');
+                return;
+            }
             const data = await api(`/session/${encodeURIComponent(state.session.id)}`, {
                 method: 'PATCH',
                 body: JSON.stringify({ provider, model }),

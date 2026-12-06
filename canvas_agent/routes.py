@@ -470,7 +470,9 @@ async def get_session_info(request: Request):
         sid = _CANVAS_INDEX.get(key)
         session = _SESSIONS.get(sid) if sid else None
     if not session:
-        return {"session": None}
+        # 用 404 明确表示"这个画布还没有会话"，前端据此新建；
+        # 返回 {"session": null} 会让前端把 null 当成会话对象，后续 PATCH 才发现 id 不存在。
+        raise HTTPException(status_code=404, detail="这个画布还没有会话。")
     return {"session": _public_session(session)}
 
 
