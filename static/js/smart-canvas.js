@@ -30654,6 +30654,9 @@ window.CanvasAgentBridge = (function () {
                     node.promptPresets = [{ text: input.prompt, presetId: '', label: '' }];
                 }
             }
+            if (input && input.settings && typeof input.settings === 'object') {
+                node.runSettings = Object.assign({}, node.runSettings || {}, input.settings);
+            }
             if (typeof render === 'function') render();
             if (typeof scheduleSave === 'function') scheduleSave();
             return { text: `已新建一个「${node.title || NODE_TYPE_TITLES[type] || type}」节点，id 是 ${node.id}。`, node: nodeSummary(node) };
@@ -30663,28 +30666,44 @@ window.CanvasAgentBridge = (function () {
             ensureCanvasReady();
             const node = findNode(input && input.node_id);
             if (!node) throw new Error('找不到这个节点。');
+            // 工具 schema 用 {node_id, patch}，这里也接受扁平写法，少一层错配。
+            const patch = (input && input.patch && typeof input.patch === 'object') ? input.patch : (input || {});
             const changes = [];
-            if (input && typeof input.title === 'string') {
-                node.title = input.title.slice(0, 60);
+            const title = patch.title !== undefined ? patch.title : patch.name;
+            if (typeof title === 'string') {
+                node.title = title.slice(0, 60);
                 changes.push('标题');
             }
-            if (input && Number.isFinite(Number(input.x))) {
-                node.x = clampInt(input.x, node.x);
+            if (Number.isFinite(Number(patch.x))) {
+                node.x = clampInt(patch.x, node.x);
                 changes.push('位置');
             }
-            if (input && Number.isFinite(Number(input.y))) {
-                node.y = clampInt(input.y, node.y);
+            if (Number.isFinite(Number(patch.y))) {
+                node.y = clampInt(patch.y, node.y);
                 changes.push('位置');
             }
-            if (input && typeof input.text === 'string' && node.type === 'smart-prompt') {
-                node.text = input.text;
+            if (typeof patch.text === 'string' && node.type === 'smart-prompt') {
+                node.text = patch.text;
                 changes.push('文本');
             }
-            if (input && typeof input.prompt === 'string' && Array.isArray(node.promptPresets)) {
-                node.promptPresets = [{ text: input.prompt, presetId: '', label: '' }];
-                changes.push('提示词');
+            if (typeof patch.prompt === 'string') {
+                if (Array.isArray(node.promptPresets)) {
+                    node.promptPresets = [{ text: patch.prompt, presetId: '', label: '' }];
+                    changes.push('提示词');
+                } else if (node.type === 'smart-prompt') {
+                    node.text = patch.prompt;
+                    changes.push('文本');
+                }
             }
-            if (!changes.length) return { text: '没有可改的字段（支持 title、x、y、text、prompt）。' };
+            const settings = (patch.runSettings && typeof patch.runSettings === 'object' && patch.runSettings)
+                || (patch.settings && typeof patch.settings === 'object' && patch.settings) || null;
+            if (settings) {
+                node.runSettings = Object.assign({}, node.runSettings || {}, settings);
+                changes.push('生成参数');
+            }
+            if (!changes.length) {
+                return { text: '没有可改的字段（支持 title/name、x、y、text、prompt、runSettings）。' };
+            }
             if (typeof render === 'function') render();
             if (typeof scheduleSave === 'function') scheduleSave();
             return { text: `已更新节点 ${node.id} 的${[...new Set(changes)].join('、')}。`, node: nodeSummary(node) };

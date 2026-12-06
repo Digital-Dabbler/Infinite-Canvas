@@ -414,13 +414,17 @@
 
     async function pollPending() {
         if (!state.session) return;
+        if (!state.executing) state.executing = new Set();
         try {
             const data = await api(`/session/${encodeURIComponent(state.session.id)}/pending`);
             const calls = data.calls || [];
             renderApprovals(calls);
             calls
-                .filter((call) => call.status === 'pending_exec')
+                .filter((call) => call.status === 'pending_exec' && !state.executing.has(call.id))
                 .forEach((call) => {
+                    // 500ms 一轮的轮询会在执行完成前重复拿到同一条待办，
+                    // 记下已经在跑的，避免同一个「新建节点」被执行两次。
+                    state.executing.add(call.id);
                     upsertToolCard(call);
                     executeToolCall(call);
                 });
@@ -831,6 +835,7 @@
             state.session = null;
             state.cursor = 0;
             state.toolCards.clear();
+            if (state.executing) state.executing.clear();
             el.messages.textContent = '';
             restartEmptyHint();
             ensureSession();
