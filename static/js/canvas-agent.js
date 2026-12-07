@@ -517,7 +517,12 @@
     // 发送
     // ------------------------------------------------------------------
     async function send() {
-        if (state.sending) return;
+        // 上一轮请求如果因为服务重启/网络中断一直没回来，sending 会永远为真，
+        // 用户再按发送就毫无反应。超过 90 秒视为上一次已经死了，放行。
+        if (state.sending) {
+            if (Date.now() - (state.sendingAt || 0) < 90000) return;
+            state.sending = false;
+        }
         const text = (el.input.value || '').trim();
         if (!text) return;
         if (!state.session) {
@@ -530,6 +535,7 @@
             return;
         }
         state.sending = true;
+        state.sendingAt = Date.now();
         state.session.hasRun = true;
         el.input.value = '';
         autoGrow(el.input);

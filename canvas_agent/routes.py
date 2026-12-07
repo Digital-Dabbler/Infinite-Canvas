@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -570,6 +571,8 @@ def _model_label(provider: str, model: str) -> str:
 # ---------------------------------------------------------------------------
 @router.post("/pi/llm/v1/chat/completions")
 async def proxy_chat_completions(request: Request):
+    from . import pi_manager
+
     session = _session_from_request(request)
     body = await _read_json(request)
     host = _host()
@@ -591,20 +594,28 @@ async def proxy_chat_completions(request: Request):
 
     if not stream:
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
                 resp = await client.post(url, headers=headers, json=payload)
                 data = resp.json() if resp.content else {}
                 return JSONResponse(status_code=resp.status_code, content=data)
-        except httpx.HTTPError as exc:
+        except Exception as exc:  # noqa: BLE001 - InvalidURL/代理配置错误也要转成 502
             host.log_net_error("canvas-agent-chat", exc, url)
             raise HTTPException(status_code=502, detail=f"上游模型连接失败：{exc}")
 
     async def passthrough():
+        # trust_env=False 是必须的：这台机器的 HTTP(S)_PROXY/ALL_PROXY 里有格式不规范的
+        # 值（如 http://[::1]:1]），httpx 默认读环境代理，构造客户端时直接抛 InvalidURL，
+        # 而 InvalidURL 不是 HTTPError，异常会穿出生成器——前端/pi 收到的就是一条空流。
+        head = bytearray()
+        seen = 0
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
                 async with client.stream("POST", url, headers=headers, json=payload) as resp:
                     if resp.status_code >= 400:
                         detail = (await resp.aread()).decode("utf-8", "replace")[:500]
+                        pi_manager._debug_write("llm-error", {
+                            "status": resp.status_code, "detail": detail,
+                        })
                         msg = json.dumps({"error": {"message": f"上游返回 {resp.status_code}: {detail}"}},
                                          ensure_ascii=False)
                         yield f"data: {msg}\n\n"
@@ -612,12 +623,22 @@ async def proxy_chat_completions(request: Request):
                         return
                     async for chunk in resp.aiter_raw():
                         if chunk:
+                            seen += len(chunk)
+                            if len(head) < 1200:
+                                head.extend(chunk[:1200 - len(head)])
                             yield chunk
-        except httpx.HTTPError as exc:
+        except Exception as exc:  # noqa: BLE001 - 任何客户端侧异常都要落日志再告诉 pi
             host.log_net_error("canvas-agent-chat", exc, url)
+            pi_manager._debug_write("llm-exception", {"error": str(exc)[:400]})
             msg = json.dumps({"error": {"message": f"上游连接失败：{exc}"}}, ensure_ascii=False)
             yield f"data: {msg}\n\n"
             yield "data: [DONE]\n\n"
+        finally:
+            # 空回复时这是唯一能看出上游到底吐了什么的证据。
+            pi_manager._debug_write("llm-sse", {
+                "bytes": seen,
+                "head": head.decode("utf-8", "replace"),
+            })
 
     return StreamingResponse(passthrough(), media_type="text/event-stream", headers={
         "Cache-Control": "no-cache",
@@ -838,8 +859,11 @@ async def chat_with_agent(session_id: str, request: Request):
 
     runtime = pi_manager.get_runtime(session)
     try:
-        runtime.start()
-        runtime.prompt(text)
+        # start() 要等 pi 进程握手、prompt() 要等模型收下这条消息，两者都是同步阻塞。
+        # 直接在这里调用会把整个事件循环堵住——同一时刻浏览器的 events/pending 轮询
+        # 和静态资源全部排队，界面就表现为"一直转圈、点什么都没反应"。放进线程池。
+        await asyncio.to_thread(runtime.start)
+        await asyncio.to_thread(runtime.prompt, text)
     except pi_manager.PiError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     append_message(session_id, "user", text)
@@ -864,7 +888,7 @@ async def abort_agent(session_id: str, request: Request):
     user = _require_user(request)
     session = _session_for_user(session_id, user)
     runtime = pi_manager.get_runtime(session)
-    runtime.abort()
+    await asyncio.to_thread(runtime.abort)
     return {"ok": True}
 
 

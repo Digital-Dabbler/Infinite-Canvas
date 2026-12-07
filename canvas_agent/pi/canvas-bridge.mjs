@@ -13,6 +13,23 @@ const BASE = (process.env.CANVAS_AGENT_BASE || 'http://127.0.0.1:3000').replace(
 const TOKEN = process.env.CANVAS_AGENT_TOKEN || '';
 const SESSION = process.env.CANVAS_AGENT_SESSION || '';
 
+// 排障日志：pi 是子进程，它自己的 stderr 不一定能到浏览器，写文件最可靠。
+// 只在 CANVAS_AGENT_DEBUG=1 时写，平时不产生文件。
+const DEBUG = process.env.CANVAS_AGENT_DEBUG === '1';
+const DEBUG_FILE = 'C:/AI/Infinite-Canvas/data/canvas_agent/bridge.log';
+
+async function trace(line) {
+  if (!DEBUG) return;
+  try {
+    const { appendFileSync } = await import('node:fs');
+    appendFileSync(DEBUG_FILE, `${new Date().toISOString()} ${line}\n`);
+  } catch {
+    /* 日志失败不影响主流程 */
+  }
+}
+
+trace(`module loaded base=${BASE} session=${SESSION || '(空)'} token=${TOKEN ? TOKEN.slice(0, 6) + '…' : '(空)'}`);
+
 const MODEL_ID = 'canvas-agent';
 
 function authHeaders() {
@@ -74,18 +91,41 @@ export default async function canvasBridge(pi) {
     ],
   });
 
-  if (!SESSION || !TOKEN) return;
-
-  // 2) 工具注册（步骤 3 落地；这里先按清单挂上，后端没就绪就一个都不挂）
-  let tools = [];
-  try {
-    const data = await getJson(`/api/canvas-agent/pi/tools?session=${encodeURIComponent(SESSION)}`);
-    tools = Array.isArray(data?.tools) ? data.tools : [];
-  } catch {
+  if (!SESSION || !TOKEN) {
+    await trace(`skip tools: session=${SESSION || '(空)'} token=${TOKEN ? '有' : '(空)'}`);
     return;
   }
-  if (!tools.length) return;
 
+  // 2) 工具注册：清单优先从后端写好的本地文件读（不受令牌影响），
+  //    文件读不到再回退 HTTP。工具真正执行仍在前端。
+  let tools = [];
+  const toolsFile = process.env.CANVAS_AGENT_TOOLS_FILE;
+  if (toolsFile) {
+    try {
+      const { readFile } = await import('node:fs/promises');
+      const raw = await readFile(toolsFile, 'utf8');
+      const parsed = JSON.parse(raw);
+      tools = Array.isArray(parsed?.tools) ? parsed.tools : [];
+      await trace(`tools file loaded ${tools.length}`);
+    } catch (err) {
+      await trace(`tools file failed: ${err && err.message}`);
+    }
+  }
+  if (!tools.length) {
+    try {
+      const data = await getJson(`/api/canvas-agent/pi/tools?session=${encodeURIComponent(SESSION)}`);
+      tools = Array.isArray(data?.tools) ? data.tools : [];
+      await trace(`tools fetched ${tools.length}: ${JSON.stringify(data).slice(0, 300)}`);
+    } catch (err) {
+      await trace(`tools fetch failed: ${err && err.message}`);
+    }
+  }
+  if (!tools.length) {
+    await trace('no tools to register, aborting registration');
+    return;
+  }
+
+  let registered = 0;
   for (const t of tools) {
     pi.registerTool({
       name: t.name,
@@ -125,5 +165,7 @@ export default async function canvasBridge(pi) {
         }
       },
     });
+    registered += 1;
   }
+  await trace(`registered ${registered} tools`);
 }

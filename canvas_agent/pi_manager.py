@@ -33,6 +33,26 @@ MAX_EVENTS = 2000
 START_TIMEOUT = 20.0
 PROMPT_TIMEOUT = 30.0
 
+# 排障开关：设 CANVAS_AGENT_DEBUG=1 启动服务，会把 pi 的每一类事件记到
+# data/canvas_agent/debug.log，平时不写，避免长跑时刷盘。
+DEBUG_LOG = STATE_ROOT / "debug.log"
+
+
+def _debug_enabled() -> bool:
+    return os.environ.get("CANVAS_AGENT_DEBUG", "").strip() in ("1", "true", "yes", "on")
+
+
+def _debug_write(scope: str, payload: object) -> None:
+    if not _debug_enabled():
+        return
+    try:
+        STATE_ROOT.mkdir(parents=True, exist_ok=True)
+        text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+        with open(DEBUG_LOG, "a", encoding="utf-8") as handle:
+            handle.write(f"{time.strftime('%H:%M:%S')} {scope} {text[:1500]}\n")
+    except Exception:  # noqa: BLE001
+        pass
+
 
 class PiError(RuntimeError):
     """pi 进程相关的可读错误。"""
@@ -143,6 +163,17 @@ class PiRuntime:
         env["CANVAS_AGENT_BASE"] = backend_base_url()
         env["CANVAS_AGENT_TOKEN"] = self.token
         env["CANVAS_AGENT_SESSION"] = self.session_id
+        # 工具清单直接落成文件递给扩展：HTTP 拉取要过令牌校验，一旦令牌对不上
+        # 扩展会静默退回"没有工具"，模型就只能把工具名当文字吐出来。
+        # 文件是本地可信传递，不受令牌影响。
+        tools_file = home_dir / "canvas-tools.json"
+        try:
+            from .routes import CANVAS_TOOLS
+            tools_file.write_text(json.dumps({"tools": CANVAS_TOOLS}, ensure_ascii=False),
+                                  encoding="utf-8")
+            env["CANVAS_AGENT_TOOLS_FILE"] = str(tools_file)
+        except Exception as exc:  # noqa: BLE001 - 落盘失败不阻断启动，扩展会退回 HTTP
+            _debug_write("tools-file", {"error": str(exc)[:200]})
         # pi 默认往 ~/.pi/agent 写配置，在子进程里创建锁文件会被系统拒绝（EPERM）；
         # 整个配置目录搬到项目内，既避开权限问题也不污染用户家目录。
         env["PI_CODING_AGENT_DIR"] = str(home_dir)
@@ -298,6 +329,14 @@ class PiRuntime:
         self._events.append(item)
         if len(self._events) > MAX_EVENTS:
             del self._events[: len(self._events) - MAX_EVENTS]
+        _debug_write(
+            f"event#{item['_seq']}",
+            {
+                "type": item.get("type"),
+                "text": str(item.get("text") or item.get("delta") or "")[:200],
+                "err": str(item.get("message") or item.get("error") or "")[:300],
+            },
+        )
 
     def read_events(self, after: int = 0) -> dict:
         """返回游标之后的事件，以及下一次该用的游标。"""
