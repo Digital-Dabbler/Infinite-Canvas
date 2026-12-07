@@ -30,6 +30,7 @@ import datetime
 import http.client
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -54,6 +55,8 @@ SERVICE_URL = "http://127.0.0.1:%d/" % SERVICE_PORT
 CONSOLE_HOST = "127.0.0.1"
 CONSOLE_PORTS = [int(os.environ["IC_CONSOLE_PORT"])] if os.environ.get("IC_CONSOLE_PORT") else list(range(47925, 47935))
 CSRF_HEADER = "x-ic-console"
+# 只用它做一次 UDP 选路，判断默认路由落在哪张网卡；不依赖能否连通。
+LAN_PROBE_ADDRESS = os.environ.get("IC_LAN_PROBE_ADDRESS") or "8.8.8.8"
 
 READY_TIMEOUT = 240.0  # 首次启动要跑迁移和静态版本同步，留足时间
 STOP_TIMEOUT = 15.0
@@ -505,7 +508,13 @@ def start_service(port: int = 0) -> dict:
 
     log("启动服务：port=%d" % port)
     _update_state(pending=True, lastError="", lastStart=_iso_now(), startedAt="", pid=0)
-    python = project_python(windowed=True)
+    # 必须用控制台版 python.exe 而不是 pythonw.exe 拉起 main.py。
+    # Windows 防火墙的放行规则按“可执行文件完整路径”记录：用户平时双击
+    # run.bat / 启动服务.bat 时放行的是 python.exe，pythonw.exe 是另一个程序，
+    # 不会继承该规则 —— 于是启动器拉起的服务本机 127.0.0.1 正常，局域网里却
+    # 被当成“没有入站规则的新程序”拦掉。DETACHED_PROCESS 保证 python.exe 同样
+    # 不会弹出控制台窗口，两个解释器对用户的可见行为完全一致。
+    python = project_python()
     if not os.path.exists(os.path.join(BASE_DIR, "main.py")):
         _update_state(pending=False, lastError="找不到 main.py")
         return {"ok": False, "error": "找不到 main.py：%s" % BASE_DIR}
@@ -543,6 +552,9 @@ def start_service(port: int = 0) -> dict:
     started = _iso_from_epoch(process_start_epoch(process.pid)) or _iso_now()
     _update_state(pending=False, pid=process.pid, startedAt=started, lastError="", running=True)
     log("服务已就绪：pid=%d port=%d" % (process.pid, port))
+    lan = lan_urls(port)
+    if lan:
+        log("局域网访问：%s" % lan[0])
     return {"ok": True, "alreadyRunning": False, "pid": process.pid, "status": service_status(port)}
 
 
@@ -987,13 +999,45 @@ def ensure_started(port: int = 0) -> dict:
     return result
 
 
+def primary_lan_ipv4(probe_address: str = LAN_PROBE_ADDRESS) -> str:
+    """本机对外的主 IPv4 地址；没有可用地址时返回空串。
+
+    用 UDP connect 让系统按默认路由选一张网卡（只选路、不真正发包，断网也能
+    立即返回）。不能拿 gethostname() 的解析结果当答案：那会把 Hyper-V / WSL
+    的虚拟网卡（例如 172.25.48.1）一起列出来排在前面，别人照着这个地址一定
+    连不上。启动服务.bat 用 Get-NetIPConfiguration 的默认网关地址做同一件事。
+    """
+    try:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    except OSError:
+        return ""
+    try:
+        probe.connect((probe_address, 53))
+        address = probe.getsockname()[0]
+    except OSError:
+        return ""
+    finally:
+        probe.close()
+    address = str(address or "")
+    if not address or address.startswith(("127.", "169.254.", "0.")):
+        return ""
+    return address
+
+
 def lan_urls(port: int = 0) -> list[str]:
-    """局域网访问地址（main.py 绑定 0.0.0.0，这里只做展示）。"""
+    """局域网访问地址。
+
+    main.py 绑定 0.0.0.0；能不能从别的机器打开还取决于 Windows 防火墙是否放行
+    了拉起服务的那个可执行文件（见 start_service 里的说明）。
+    首选默认路由网卡地址，只显示这一个；取不到时回退到主机名解析并过滤回环、
+    APIPA 和重复项。
+    """
     port = port or SERVICE_PORT
+    primary = primary_lan_ipv4()
+    if primary:
+        return ["http://%s:%d/" % (primary, port)]
     addresses: list[str] = []
     try:
-        import socket
-
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             address = info[4][0]
             if address.startswith(("127.", "169.254.")) or address in addresses:

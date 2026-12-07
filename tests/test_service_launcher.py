@@ -581,6 +581,110 @@ class ConsoleProcessTests(unittest.TestCase):
             self.server.server_close()
 
 
+class ServiceStartCommandTests(unittest.TestCase):
+    """启动命令与局域网地址。
+
+    Windows 防火墙的入站规则按可执行文件完整路径记录，python.exe 与
+    pythonw.exe 是两条独立规则：启动器若用 pythonw.exe 拉起服务，本机
+    127.0.0.1 正常但局域网会被拦（用户实测过）。
+    """
+
+    class _FakeProcess:
+        pid = 24680
+
+        def poll(self):
+            return None
+
+    def test_start_uses_console_interpreter_for_firewall(self):
+        captured = {}
+
+        def fake_popen(args, **kwargs):
+            captured["args"] = list(args)
+            captured["kwargs"] = dict(kwargs)
+            return self._FakeProcess()
+
+        with unittest.mock.patch.object(service, "_check_can_start", lambda port: (True, "")), \
+                unittest.mock.patch.object(service, "_update_state", lambda **changes: {}), \
+                unittest.mock.patch.object(service, "_wait_ready", lambda port, process, timeout: (True, "")), \
+                unittest.mock.patch.object(service, "process_start_epoch", lambda pid: 0.0), \
+                unittest.mock.patch.object(service, "service_status", lambda port=0: {"running": True}), \
+                unittest.mock.patch.object(service, "lan_urls", lambda port=0: ["http://192.168.9.86:3000/"]), \
+                unittest.mock.patch.object(service.subprocess, "Popen", fake_popen):
+            result = service.start_service(3000)
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["pid"], self._FakeProcess.pid)
+        executable = captured["args"][0]
+        self.assertTrue(executable.lower().endswith("python.exe"), executable)
+        self.assertNotIn("pythonw", executable.lower())
+        self.assertTrue(captured["args"][1].lower().endswith("main.py"))
+        self.assertEqual(captured["kwargs"]["cwd"], service.BASE_DIR)
+        self.assertTrue(captured["kwargs"]["creationflags"] & service.DETACHED_PROCESS)
+
+    def test_lan_urls_prefers_default_route_address(self):
+        with unittest.mock.patch.object(service, "primary_lan_ipv4", lambda: "192.168.9.86"):
+            self.assertEqual(service.lan_urls(3000), ["http://192.168.9.86:3000/"])
+
+    def test_lan_urls_falls_back_and_filters_loopback_and_apipa(self):
+        infos = [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.10.20", 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.9.86", 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.9.86", 0)),
+        ]
+        stub = type("StubSocketModule", (), {})()
+        stub.AF_INET = socket.AF_INET
+        stub.SOCK_DGRAM = socket.SOCK_DGRAM
+        stub.gethostname = lambda: "test-host"
+        stub.getaddrinfo = lambda *args, **kwargs: infos
+        with unittest.mock.patch.object(service, "primary_lan_ipv4", lambda: ""), \
+                unittest.mock.patch.object(service, "socket", stub):
+            self.assertEqual(service.lan_urls(3000), ["http://192.168.9.86:3000/"])
+
+    def test_primary_lan_ipv4_ignores_unreachable_addresses(self):
+        class StubSocket:
+            def __init__(self, address):
+                self._address = address
+
+            def connect(self, target):
+                return None
+
+            def getsockname(self):
+                return (self._address, 53000)
+
+            def close(self):
+                return None
+
+        def make_stub(address):
+            stub = type("StubSocketModule", (), {})()
+            stub.AF_INET = socket.AF_INET
+            stub.SOCK_DGRAM = socket.SOCK_DGRAM
+            stub.socket = lambda *args, **kwargs: StubSocket(address)
+            return stub
+
+        with unittest.mock.patch.object(service, "socket", make_stub("192.168.9.86")):
+            self.assertEqual(service.primary_lan_ipv4(), "192.168.9.86")
+        with unittest.mock.patch.object(service, "socket", make_stub("127.0.0.1")):
+            self.assertEqual(service.primary_lan_ipv4(), "")
+        with unittest.mock.patch.object(service, "socket", make_stub("169.254.1.5")):
+            self.assertEqual(service.primary_lan_ipv4(), "")
+
+    def test_primary_lan_ipv4_survives_offline_machine(self):
+        class OfflineSocket:
+            def connect(self, target):
+                raise OSError("network is unreachable")
+
+            def close(self):
+                return None
+
+        stub = type("StubSocketModule", (), {})()
+        stub.AF_INET = socket.AF_INET
+        stub.SOCK_DGRAM = socket.SOCK_DGRAM
+        stub.socket = lambda *args, **kwargs: OfflineSocket()
+        with unittest.mock.patch.object(service, "socket", stub):
+            self.assertEqual(service.primary_lan_ipv4(), "")
+
+
 def tearDownModule():
     shutil.rmtree(_TEST_DIR, ignore_errors=True)
 
