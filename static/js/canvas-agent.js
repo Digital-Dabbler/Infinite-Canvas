@@ -31,6 +31,8 @@
         timers: { events: 0, pending: 0 },
         streaming: null,   // 当前正在追加文本的助手气泡
         toolCards: new Map(),
+        renderedSession: '',  // 已经回显过历史的会话，避免重复渲染
+        history: null,        // 最近一次拉到的历史对话列表
     };
 
     const el = {};
@@ -826,11 +828,131 @@
             if (!state.models) await loadModels();
             updateHeader();
             updateModelLabel();
+            // 打开页面/切回画布时，把这段会话已经聊过的内容回显出来。
+            if (state.session.id !== state.renderedSession && !state.sending) {
+                renderTranscript(state.session.messages);
+                state.renderedSession = state.session.id;
+            }
             return state.session;
         } catch (err) {
             setSubtitle('助手连不上，检查服务是否在运行', 'warn');
             toast(`画布助手没启动起来：${err.message}`);
             return null;
+        }
+    }
+
+    function shortModelName(name) {
+        const text = String(name || '');
+        return text.includes('/') ? text.split('/').pop() : text;
+    }
+
+    // 把服务端存下来的对话回显到面板里：用户问的、助手答的，按顺序铺开。
+    function renderTranscript(messages) {
+        state.actGroup = null;
+        state.streaming = null;
+        state.toolCards.clear();
+        el.messages.textContent = '';
+        const list = (Array.isArray(messages) ? messages : [])
+            .filter((item) => item && (item.role === 'user' || item.role === 'assistant'))
+            .filter((item) => String(item.content || '').trim());
+        if (!list.length) {
+            restartEmptyHint();
+            return;
+        }
+        list.forEach((item) => appendMessage(item.role, String(item.content)));
+        scrollToBottom();
+    }
+
+    function historyTime(ts) {
+        const value = Number(ts || 0);
+        if (!value) return '';
+        const diff = Date.now() - value * 1000;
+        if (diff < 60 * 1000) return '刚刚';
+        if (diff < 60 * 60 * 1000) return `${Math.floor(diff / 60000)} 分钟前`;
+        if (diff < 24 * 60 * 60 * 1000) return `${Math.floor(diff / 3600000)} 小时前`;
+        return new Date(value * 1000).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
+    }
+
+    async function openHistoryPopover() {
+        if (!state.canvasId) await ensureSession();
+        if (!state.canvasId) { toast('当前页面没有打开画布'); return; }
+        el.popover.textContent = '';
+        el.popover.hidden = false;
+        const loading = document.createElement('div');
+        loading.className = 'ca-pop-empty';
+        loading.textContent = '正在读取历史对话…';
+        el.popover.appendChild(loading);
+        positionPopover(el.history);
+        state.popover = 'history';
+        try {
+            const data = await api(`/history?canvas_id=${encodeURIComponent(state.canvasId)}`);
+            if (state.popover !== 'history') return;
+            const list = (data && data.sessions) || [];
+            state.history = list;
+            el.popover.textContent = '';
+            const head = document.createElement('div');
+            head.className = 'ca-pop-group';
+            head.textContent = '这张画布的历史对话';
+            el.popover.appendChild(head);
+            if (!list.length) {
+                const empty = document.createElement('div');
+                empty.className = 'ca-pop-empty';
+                empty.textContent = '还没有历史对话。聊过之后会自动留在这里。';
+                el.popover.appendChild(empty);
+            }
+            list.forEach((item) => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'ca-pop-item ca-pop-hist';
+                if (item.active) button.classList.add('is-current');
+                const title = document.createElement('span');
+                title.className = 'ca-pop-title';
+                title.textContent = item.title || '新对话';
+                const meta = document.createElement('span');
+                meta.className = 'ca-pop-meta';
+                const count = Number(item.message_count || 0);
+                meta.textContent = [
+                    count ? `${count} 条消息` : '空对话',
+                    historyTime(item.updated_at),
+                    item.active ? '当前' : '',
+                ].filter(Boolean).join(' · ');
+                button.appendChild(title);
+                button.appendChild(meta);
+                button.addEventListener('click', () => resumeHistory(item.id));
+                el.popover.appendChild(button);
+            });
+            positionPopover(el.history);
+        } catch (err) {
+            if (state.popover !== 'history') return;
+            el.popover.innerHTML = '';
+            const failed = document.createElement('div');
+            failed.className = 'ca-pop-empty';
+            failed.textContent = `读取历史失败：${err.message}`;
+            el.popover.appendChild(failed);
+            positionPopover(el.history);
+        }
+    }
+
+    async function resumeHistory(sessionId) {
+        if (!sessionId || state.sending) return;
+        closePopover();
+        try {
+            const data = await api(`/session/${encodeURIComponent(sessionId)}/resume`, { method: 'POST' });
+            const session = data && data.session;
+            if (!session || !session.id) throw new Error('没有拿到会话');
+            state.session = session;
+            state.cursor = Number(session.event_cursor || 0);
+            state.renderedSession = '';
+            state.lastSent = '';
+            if (state.executing) state.executing.clear();
+            renderTranscript(session.messages);
+            state.renderedSession = session.id;
+            updateHeader();
+            updateModelLabel();
+            setOpen(true);
+            toast('已接续这段对话');
+        } catch (err) {
+            toast(`接续对话失败：${err.message}`);
         }
     }
 
@@ -846,16 +968,16 @@
         if (!session) return;
         const model = session.model || '';
         setSubtitle(
-            model ? `模型：${session.model_label || model}` : '还没选模型，点下方「选模型」',
+            model ? `模型：${shortModelName(session.model_label || model)}` : '还没选模型，点下方「选模型」',
             model ? 'ok' : 'warn'
         );
     }
 
     function updateModelLabel() {
         if (!el.modelLabel || !state.session) return;
-        const label = state.session.model_label || state.session.model || '选模型';
-        el.modelLabel.textContent = label.length > 18 ? `${label.slice(0, 18)}…` : label;
-        if (el.model) el.model.title = `当前模型：${state.session.model || '未选择'}`;
+        const full = String(state.session.model_label || state.session.model || '');
+        el.modelLabel.textContent = full ? shortModelName(full) : '选模型';
+        if (el.model) el.model.title = full ? `当前模型：${full}` : '选择模型';
     }
 
     async function loadModels() {
@@ -1117,7 +1239,7 @@
                     button.type = 'button';
                     button.className = 'ca-pop-item';
                     const name = document.createElement('span');
-                    name.textContent = model.label || model.id;
+                    name.textContent = model.name || model.label || model.id;
                     button.appendChild(name);
                     if (model.id === state.session.model) {
                         const check = document.createElement('span');
@@ -1212,9 +1334,15 @@
             closePopover();
             stopPolling();
         } else {
-            ensureSession().then((session) => {
-                if (session) startPolling();
-            });
+            // 面板已经有会话时直接接着轮询，避免「接续历史」之后又用一次
+            // GET /session 把刚接上的会话覆盖掉。
+            if (state.session) {
+                startPolling();
+            } else {
+                ensureSession().then((session) => {
+                    if (session) startPolling();
+                });
+            }
             refreshIcons();
             setTimeout(() => el.input && el.input.focus(), 220);
         }
@@ -1235,6 +1363,7 @@
         el.stop = byId('caStop');
         el.model = byId('caModel');
         el.modelLabel = byId('caModelLabel');
+        el.history = byId('caHistory');
         el.settings = byId('caSettings');
         el.addRef = byId('caAddRef');
         el.skills = byId('caSkills');
@@ -1256,6 +1385,7 @@
             state.toolCards.clear();
             state.actGroup = null;
             state.lastSent = '';
+            state.renderedSession = '';
             if (state.executing) state.executing.clear();
             el.messages.textContent = '';
             restartEmptyHint();
@@ -1305,6 +1435,12 @@
             closePopover();
             openSkillsPopover();
         });
+        el.history && el.history.addEventListener('click', (event) => {
+            event.stopPropagation();
+            if (state.popover === 'history') { closePopover(); return; }
+            closePopover();
+            openHistoryPopover();
+        });
 
         document.addEventListener('click', (event) => {
             if (!el.popover || el.popover.hidden) return;
@@ -1312,6 +1448,7 @@
             if (el.addRef && el.addRef.contains(event.target)) return;
             if (el.model && el.model.contains(event.target)) return;
             if (el.settings && el.settings.contains(event.target)) return;
+            if (el.history && el.history.contains(event.target)) return;
             closePopover();
         });
 
@@ -1363,8 +1500,8 @@
         state.actGroup = null;
         el.messages.innerHTML = `
             <div class="ca-empty" id="caEmpty">
-                <p class="ca-empty-title">让助手帮你搭画布</p>
-                <p class="ca-empty-hint">能建节点、连线、跑生成。改动前会先征求你同意，不会动你的项目和已有内容。</p>
+                <p class="ca-empty-title">让小布帮你搭画布</p>
+                <p class="ca-empty-hint">小布能建节点、连线、跑生成。改动前会先征求你同意，不会动你的项目和已有内容。</p>
                 <div class="ca-suggestions">
                     <button type="button" data-ca-suggest="看看我现在画布上有什么">看看画布上有什么</button>
                     <button type="button" data-ca-suggest="帮我建一个文生图节点，提示词先空着">建一个文生图节点</button>

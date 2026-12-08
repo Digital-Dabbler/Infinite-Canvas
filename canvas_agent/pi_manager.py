@@ -132,6 +132,9 @@ class PiRuntime:
         self._waiters: dict[str, dict] = {}
         self._events: list[dict] = []
         self._event_seq = 0
+        # 每次建运行时换一个 epoch，用来区分"同一个会话的两条进程"，
+        # 否则进程重启后事件序号从 1 重来，会被当成读过的旧事件丢掉。
+        self.epoch = os.urandom(4).hex()
         self._restarts = 0
         self._started_at = 0.0
         self._last_error = ""
@@ -345,6 +348,11 @@ class PiRuntime:
             cursor = self._event_seq
         return {"events": items, "cursor": cursor, "alive": self.alive()}
 
+    def event_cursor(self) -> int:
+        """当前事件序号，前端刷新页面时用它跳过已经看过的旧事件。"""
+        with self._lock:
+            return self._event_seq
+
     # ---------- 命令 ----------
 
     def send(self, command: dict, timeout: float = PROMPT_TIMEOUT) -> dict:
@@ -425,6 +433,12 @@ def get_runtime(session: dict) -> PiRuntime:
             runtime.model = str(session.get("model") or runtime.model)
             runtime.thinking = str(session.get("thinking") or runtime.thinking)
         return runtime
+
+
+def peek_runtime(session_id: str):
+    """看一眼会话有没有活着的运行时，不创建、不启动。"""
+    with _POOL_LOCK:
+        return _RUNTIMES.get(str(session_id or ""))
 
 
 def drop_runtime(session_id: str) -> None:

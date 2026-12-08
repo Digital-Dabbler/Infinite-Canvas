@@ -2,17 +2,21 @@
    只负责外观，逻辑在 canvas-agent.js。
    外层抽屉定位沿用 smart-canvas-shell.css 里的 .rh-agent-panel。 */
 
-.rh-agent-panel {
+.rh-agent-panel,
+.ca-popover {
     --ca-fs: calc(1px * var(--canvas-font-scale, 1));
     --ca-line: var(--line, #2a3444);
     --ca-text: var(--text, #e8ecf1);
     --ca-muted: var(--muted, #98a4b7);
+    --ca-pop-bg: var(--ui-surface, var(--panel, #171b21));
     --ca-fill: color-mix(in srgb, var(--panel, #171b21) 90%, var(--text, #fff) 5%);
     --ca-fill-strong: color-mix(in srgb, var(--panel, #171b21) 84%, var(--text, #fff) 8%);
     --ca-brand: #65f3a4;
     --ca-brand-ink: #06321f;
     --ca-warn: #f6c768;
     --ca-danger: #ff8e8e;
+}
+.rh-agent-panel {
     color: var(--ca-text);
     font-size: calc(13 * var(--ca-fs));
 }
@@ -101,6 +105,31 @@
     color: var(--ca-text);
 }
 .rh-agent-panel > header .ca-head-actions svg { width: 15px; height: 15px; }
+
+/* 历史入口带文字，避免混在“新会话/关闭”两个纯图标按钮里认不出来 */
+.rh-agent-panel > header .ca-head-actions button.ca-hist-btn {
+    width: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0 8px 0 6px;
+    background: var(--ca-fill);
+    color: var(--ca-text);
+    font-size: 11.5px;
+    font-weight: 600;
+}
+.rh-agent-panel > header .ca-head-actions button.ca-hist-btn:hover {
+    background: color-mix(in srgb, var(--ca-brand) 14%, transparent);
+    color: var(--ca-brand);
+}
+@media (max-width: 380px) {
+    .rh-agent-panel > header .ca-head-actions button.ca-hist-btn {
+        width: 28px;
+        padding: 0;
+        justify-content: center;
+    }
+    .rh-agent-panel > header .ca-head-actions button.ca-hist-btn span { display: none; }
+}
 
 /* ---------- 消息区 ---------- */
 .ca-messages {
@@ -535,10 +564,13 @@
     max-width: min(340px, calc(100vw - 32px));
     max-height: 320px;
     overflow-y: auto;
+    box-sizing: border-box;
     padding: 5px;
     border: 1px solid var(--ca-line);
     border-radius: 12px;
-    background: var(--panel, #171b21);
+    background: var(--ca-pop-bg);
+    color: var(--ca-text);
+    font-size: calc(12.5 * var(--ca-fs));
     box-shadow: 0 16px 40px rgba(0, 0, 0, .38);
     scrollbar-width: thin;
 }
@@ -578,6 +610,23 @@
     white-space: nowrap;
     text-overflow: ellipsis;
 }
+.ca-pop-item.ca-pop-hist {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 8px 10px;
+}
+.ca-pop-title {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: calc(12.5 * var(--ca-fs));
+    font-weight: 600;
+}
+.ca-pop-meta { color: var(--ca-muted); font-size: calc(10.5 * var(--ca-fs)); }
+.ca-pop-item.is-current .ca-pop-title { color: var(--ca-brand); }
 .ca-pop-empty { padding: 10px; color: var(--ca-muted); font-size: calc(11 * var(--ca-fs)); text-align: center; }
 
 /* 小屏：抽屉已有定位覆盖，这里只压缩间距 */

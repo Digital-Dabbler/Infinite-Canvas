@@ -31,7 +31,11 @@ SESSION_FILE = DATA_DIR / "sessions.json"
 SYSTEM_PROMPT_FILE = AGENT_DIR / "system_prompt.md"
 
 DEFAULT_PROVIDER = "modelscope"
-DEFAULT_MODEL = "Qwen/Qwen3-235B-A22B"
+DEFAULT_MODEL = "Qwen/Qwen4-35B-A3B"
+# 新会话优先用这个模型；用户配置组里没有它时，回退到组内第一个可用聊天模型。
+PREFERRED_CHAT_MODELS = ("Qwen/Qwen4-35B-A3B",)
+# 每个画布保留的历史对话条数，超出后从最旧的开始清。
+MAX_ARCHIVED_SESSIONS = 30
 
 # 会话内存表。落盘只是为了让"刷新/重启后还记得用哪个模型"，画布内容不在这里。
 _STATE_LOCK = threading.Lock()
@@ -166,19 +170,68 @@ def _canvas_key(canvas_id: str, user_id: Any) -> str:
     return f"{canvas_id}|{user_id}"
 
 
+def _session_title(session: Dict[str, Any]) -> str:
+    """历史列表的标题：取第一句用户提问，没有就用「新对话」。"""
+    for item in session.get("messages") or []:
+        if not isinstance(item, dict) or item.get("role") != "user":
+            continue
+        text = " ".join(str(item.get("content") or "").split())
+        if text:
+            return text[:24] + ("…" if len(text) > 24 else "")
+    return "新对话"
+
+
+def _message_count(session: Dict[str, Any]) -> int:
+    messages = session.get("messages") or []
+    return len(messages) if isinstance(messages, list) else 0
+
+
+def _runtime_cursor(session: Dict[str, Any]) -> int:
+    """会话已有 pi 运行时，返回它当前的事件序号；没有就是 0。"""
+    from . import pi_manager
+    runtime = pi_manager.peek_runtime(str(session.get("id") or ""))
+    return runtime.event_cursor() if runtime else 0
+
+
 def _public_session(session: Dict[str, Any]) -> Dict[str, Any]:
     """给前端的会话视图：绝不带 token_hash / 原始令牌。"""
+    provider = str(session.get("provider") or "")
+    model = str(session.get("model") or "")
     return {
         "id": session["id"],
         "canvas_id": session["canvas_id"],
         "user_id": session["user_id"],
-        "provider": session["provider"],
-        "model": session["model"],
+        "provider": provider,
+        "model": model,
+        "model_label": _model_label(provider, model) if provider and model else model,
         "approval": bool(session.get("approval", True)),
         "messages": session.get("messages") or [],
+        "title": _session_title(session),
+        "message_count": _message_count(session),
+        "archived_at": session.get("archived_at"),
+        "active": not bool(session.get("archived_at")),
         "created_at": session.get("created_at"),
         "updated_at": session.get("updated_at"),
         "pi_started": bool(session.get("pi_session_id")),
+        "event_cursor": _runtime_cursor(session),
+    }
+
+
+def _public_session_summary(session: Dict[str, Any]) -> Dict[str, Any]:
+    """历史列表只传摘要，不带整段消息。"""
+    provider = str(session.get("provider") or "")
+    model = str(session.get("model") or "")
+    return {
+        "id": session["id"],
+        "canvas_id": session["canvas_id"],
+        "title": _session_title(session),
+        "model": model,
+        "model_label": _model_label(provider, model) if provider and model else model,
+        "message_count": _message_count(session),
+        "archived_at": session.get("archived_at"),
+        "active": not bool(session.get("archived_at")),
+        "created_at": session.get("created_at"),
+        "updated_at": session.get("updated_at"),
     }
 
 
@@ -206,8 +259,9 @@ def _load_sessions_locked() -> None:
                 item["reissued_at"] = _now()
                 reissued = True
             _SESSIONS[str(item["id"])] = item
-            # 同一画布可能换过人，索引回填到最新一条。
-            _CANVAS_INDEX[_canvas_key(str(item["canvas_id"]), item.get("user_id"))] = str(item["id"])
+            # 同一画布可能换过人，索引回填到最新一条；归档的对话不能再抢回活跃位。
+            if not item.get("archived_at"):
+                _CANVAS_INDEX[_canvas_key(str(item["canvas_id"]), item.get("user_id"))] = str(item["id"])
         if reissued:
             _save_sessions_locked()
 
@@ -318,21 +372,169 @@ def update_session(session_id: str, **fields: Any) -> Optional[Dict[str, Any]]:
         return session
 
 
+def _append_message_locked(session: Dict[str, Any], role: str, content: str,
+                           **extra: Any) -> None:
+    messages = session.setdefault("messages", [])
+    if not isinstance(messages, list):
+        messages = session["messages"] = []
+    item = {"role": role, "content": str(content or ""), "at": _now()}
+    item.update({k: v for k, v in extra.items() if v is not None})
+    messages.append(item)
+    session["messages"] = messages[-200:]  # 面板历史只留最近 200 条
+    session["updated_at"] = _now()
+
+
 def append_message(session_id: str, role: str, content: str, **extra: Any) -> None:
     _ensure_loaded()
     with _STATE_LOCK:
         session = _SESSIONS.get(session_id)
         if not session:
             return
-        messages = session.setdefault("messages", [])
-        if not isinstance(messages, list):
-            messages = session["messages"] = []
-        item = {"role": role, "content": str(content or ""), "at": _now()}
-        item.update({k: v for k, v in extra.items() if v is not None})
-        messages.append(item)
-        session["messages"] = messages[-200:]  # 面板历史只留最近 200 条
-        session["updated_at"] = _now()
+        _append_message_locked(session, role, content, **extra)
         _save_sessions_locked()
+
+
+def _assistant_text(message: Dict[str, Any]) -> str:
+    """从 pi 的 message_end 里取出助手回复的纯文本。"""
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text":
+                text = part.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "".join(parts)
+    text = message.get("text")
+    return text if isinstance(text, str) else ""
+
+
+def record_transcript_events(session_id: str, events: List[Dict[str, Any]],
+                             epoch: str = "") -> None:
+    """把事件流里助手的最终回复补进会话历史。
+
+    events 是按 cursor 增量拉取的，同一事件可能被多个标签页各读一次；
+    用 transcript_seq 记录已处理到的序号，保证一轮回复只落一条。
+    pi 进程重启后事件序号会从 1 重来，所以用 epoch 判断并重置序号。
+    """
+    if not events:
+        return
+    _ensure_loaded()
+    with _STATE_LOCK:
+        session = _SESSIONS.get(session_id)
+        if not session:
+            return
+        if epoch and session.get("transcript_epoch") != epoch:
+            session["transcript_epoch"] = epoch
+            session["transcript_seq"] = 0
+        last_seq = int(session.get("transcript_seq") or 0)
+        changed = False
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            seq = event.get("_seq")
+            if not isinstance(seq, int) or seq <= last_seq:
+                continue
+            last_seq = seq
+            if event.get("type") != "message_end":
+                continue
+            message = event.get("message") or {}
+            if not isinstance(message, dict) or message.get("role") != "assistant":
+                continue
+            if message.get("stopReason") == "error":
+                continue
+            text = _assistant_text(message)
+            if not text.strip():
+                continue
+            _append_message_locked(session, "assistant", text)
+            changed = True
+        if session.get("transcript_seq") != last_seq:
+            session["transcript_seq"] = last_seq
+            changed = True
+        if changed:
+            _save_sessions_locked()
+
+
+def list_canvas_sessions(canvas_id: str, user_id: Any) -> List[Dict[str, Any]]:
+    _ensure_loaded()
+    with _STATE_LOCK:
+        rows = [item for item in _SESSIONS.values()
+                if item.get("canvas_id") == canvas_id and item.get("user_id") == user_id]
+        rows.sort(key=lambda item: float(item.get("updated_at") or 0), reverse=True)
+        return rows
+
+
+def find_active_session(canvas_id: str, user_id: Any) -> Optional[Dict[str, Any]]:
+    _ensure_loaded()
+    with _STATE_LOCK:
+        sid = _CANVAS_INDEX.get(_canvas_key(canvas_id, user_id))
+        return _SESSIONS.get(sid) if sid else None
+
+
+def _trim_archived_locked(canvas_id: str, user_id: Any) -> List[str]:
+    """每张画布只留最近 MAX_ARCHIVED_SESSIONS 条历史，返回被清掉的会话 id。"""
+    archived = [item for item in _SESSIONS.values()
+                if item.get("canvas_id") == canvas_id
+                and item.get("user_id") == user_id
+                and item.get("archived_at")]
+    archived.sort(key=lambda item: float(item.get("archived_at") or 0), reverse=True)
+    removed = []
+    for stale in archived[MAX_ARCHIVED_SESSIONS:]:
+        sid = str(stale.get("id"))
+        _SESSIONS.pop(sid, None)
+        removed.append(sid)
+    return removed
+
+
+def archive_session(session_id: str) -> Optional[Dict[str, Any]]:
+    """结束当前对话但不删除：挪进历史，等用户随时接续。"""
+    _ensure_loaded()
+    with _STATE_LOCK:
+        session = _SESSIONS.get(session_id)
+        if not session:
+            return None
+        key = _canvas_key(str(session.get("canvas_id")), session.get("user_id"))
+        if _CANVAS_INDEX.get(key) == session_id:
+            _CANVAS_INDEX.pop(key, None)
+        session["archived_at"] = _now()
+        _trim_archived_locked(str(session.get("canvas_id")), session.get("user_id"))
+        _save_sessions_locked()
+        return session
+
+
+def resume_session(session_id: str, canvas_id: str, user_id: Any) -> Optional[Dict[str, Any]]:
+    """把一条历史对话重新变成当前会话；原来的当前对话自动归档。"""
+    _ensure_loaded()
+    with _STATE_LOCK:
+        target = _SESSIONS.get(session_id)
+        if not target:
+            return None
+        if target.get("canvas_id") != canvas_id or target.get("user_id") != user_id:
+            return None
+        key = _canvas_key(canvas_id, user_id)
+        current_id = _CANVAS_INDEX.get(key)
+        if current_id and current_id != session_id:
+            current = _SESSIONS.get(current_id)
+            if current:
+                if current.get("messages"):
+                    current["archived_at"] = _now()
+                else:
+                    # 空白对话没有回顾价值，直接丢掉。
+                    _SESSIONS.pop(current_id, None)
+        target.pop("archived_at", None)
+        if not target.get("token"):
+            token = secrets.token_urlsafe(32)
+            target["token"] = token
+            target["token_hash"] = _sha256(token)
+        target["updated_at"] = _now()
+        _CANVAS_INDEX[key] = session_id
+        _trim_archived_locked(canvas_id, user_id)
+        _save_sessions_locked()
+        return target
 
 
 def end_session(session_id: str) -> bool:
@@ -433,10 +635,20 @@ async def create_session(request: Request):
     profile = host.request_api_profile(request, allow_admin_selection=False, require_enabled=True)
     profile_id = str(profile.get("id") or "")
     first_model = _first_chat_model(profile)
+    provider = str(body.get("provider") or "").strip()
+    model = str(body.get("model") or "").strip()
+    existing = find_active_session(canvas_id, user.get("id"))
+    if not (provider and model):
+        # 已有对话沿用原来的模型；只有新对话才套默认模型。
+        if existing and existing.get("provider") and existing.get("model"):
+            provider = str(existing.get("provider"))
+            model = str(existing.get("model"))
+        elif first_model:
+            provider, model = first_model
     session = create_or_get_session(
         canvas_id, user,
-        provider=str(body.get("provider") or (first_model[0] if first_model else "")),
-        model=str(body.get("model") or (first_model[1] if first_model else "")),
+        provider=provider,
+        model=model,
         api_profile_id=profile_id,
     )
     token = session.get("token") or ""
@@ -448,14 +660,23 @@ async def create_session(request: Request):
 
 
 def _first_chat_model(profile: Dict[str, Any]):
-    """配置组里第一个可用的聊天 (provider, model)；没有就返回 None。"""
+    """配置组里优先默认模型，没有就用第一个可用聊天 (provider, model)。"""
+    available = []
     for cfg in profile.get("providers") or []:
         if not isinstance(cfg, dict) or not cfg.get("enabled", True):
             continue
-        chat_models = cfg.get("chat_models") or []
-        for model in chat_models:
-            return str(cfg.get("id") or ""), str(model)
-    return None
+        provider_id = str(cfg.get("id") or "")
+        if not provider_id:
+            continue
+        for model in cfg.get("chat_models") or []:
+            model = str(model or "").strip()
+            if model:
+                available.append((provider_id, model))
+    for preferred in PREFERRED_CHAT_MODELS:
+        for provider_id, model in available:
+            if model == preferred:
+                return provider_id, model
+    return available[0] if available else None
 
 
 @router.get("/session")
@@ -487,10 +708,48 @@ async def delete_session(session_id: str, request: Request):
         raise HTTPException(status_code=403, detail="只能结束自己的会话。")
     from . import pi_manager
 
-    end_session(session_id)
-    # 会话没了，pi 子进程也必须停，否则它会一直占着内存等下一句话。
+    archive_session(session_id)
+    # 会话归档后 pi 子进程也必须停，否则它会一直占着内存等下一句话。
     pi_manager.drop_runtime(session_id)
-    return {"ok": True}
+    return {"ok": True, "archived": True}
+
+
+@router.get("/history")
+async def list_history(request: Request):
+    """面板「历史对话」：同一张画布里这个用户过去的对话。"""
+    canvas_id = str(request.query_params.get("canvas_id") or "").strip()
+    if not canvas_id:
+        raise HTTPException(status_code=400, detail="缺少 canvas_id。")
+    user = _require_user(request)
+    _require_canvas_view(request, canvas_id, user, "viewer")
+    rows = list_canvas_sessions(canvas_id, user.get("id"))
+    return {"sessions": [_public_session_summary(item) for item in rows]}
+
+
+@router.post("/session/{session_id}/resume")
+async def resume_history_session(session_id: str, request: Request):
+    """把一条历史对话接续成当前对话；原来的当前对话自动归档。"""
+    from . import pi_manager
+
+    user = _require_user(request)
+    session = get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="会话不存在。")
+    if session.get("user_id") != user.get("id") and user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="只能接续自己的对话。")
+    canvas_id = str(session.get("canvas_id") or "")
+    _require_canvas_view(request, canvas_id, user, "viewer")
+    previous = find_active_session(canvas_id, session.get("user_id"))
+    previous_id = str(previous.get("id")) if previous and previous.get("id") != session_id else ""
+    updated = resume_session(session_id, canvas_id, session.get("user_id"))
+    if not updated:
+        raise HTTPException(status_code=404, detail="会话不存在。")
+    if previous_id:
+        pi_manager.drop_runtime(previous_id)
+    return {
+        "session": _public_session(updated),
+        "token": updated.get("token") or "",
+    }
 
 
 @router.patch("/session/{session_id}")
@@ -878,7 +1137,10 @@ async def agent_events(session_id: str, request: Request, after: int = 0):
     user = _require_user(request)
     session = _session_for_user(session_id, user)
     runtime = pi_manager.get_runtime(session)
-    return runtime.read_events(after=after)
+    payload = runtime.read_events(after=after)
+    # 顺手把助手的最终回复补进会话历史，刷新/切回对话时才有内容可回显。
+    record_transcript_events(session_id, payload.get("events") or [], epoch=runtime.epoch)
+    return payload
 
 
 @router.post("/session/{session_id}/abort")
