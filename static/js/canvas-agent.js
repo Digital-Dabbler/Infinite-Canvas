@@ -901,10 +901,14 @@
                 el.popover.appendChild(empty);
             }
             list.forEach((item) => {
+                const row = document.createElement('div');
+                row.className = 'ca-pop-row';
                 const button = document.createElement('button');
                 button.type = 'button';
                 button.className = 'ca-pop-item ca-pop-hist';
                 if (item.active) button.classList.add('is-current');
+                const text = document.createElement('span');
+                text.className = 'ca-pop-text';
                 const title = document.createElement('span');
                 title.className = 'ca-pop-title';
                 title.textContent = item.title || '新对话';
@@ -916,11 +920,27 @@
                     historyTime(item.updated_at),
                     item.active ? '当前' : '',
                 ].filter(Boolean).join(' · ');
-                button.appendChild(title);
-                button.appendChild(meta);
+                text.appendChild(title);
+                text.appendChild(meta);
+                button.appendChild(text);
                 button.addEventListener('click', () => resumeHistory(item.id));
-                el.popover.appendChild(button);
+                row.appendChild(button);
+                if (!item.active) {
+                    const archive = document.createElement('button');
+                    archive.type = 'button';
+                    archive.className = 'ca-pop-archive';
+                    archive.title = '归档这段对话';
+                    archive.setAttribute('aria-label', `归档「${item.title || '新对话'}」`);
+                    archive.innerHTML = '<i data-lucide="archive"></i>';
+                    archive.addEventListener('click', (event) => {
+                        event.stopPropagation();
+                        archiveHistory(item.id, row);
+                    });
+                    row.appendChild(archive);
+                }
+                el.popover.appendChild(row);
             });
+            refreshIcons();
             positionPopover(el.history);
         } catch (err) {
             if (state.popover !== 'history') return;
@@ -930,6 +950,25 @@
             failed.textContent = `读取历史失败：${err.message}`;
             el.popover.appendChild(failed);
             positionPopover(el.history);
+        }
+    }
+
+    async function archiveHistory(sessionId, row) {
+        if (!sessionId) return;
+        try {
+            await api(`/session/${encodeURIComponent(sessionId)}/archive`, { method: 'POST' });
+            state.history = (state.history || []).filter((item) => item.id !== sessionId);
+            if (row && row.parentElement) row.remove();
+            if (!el.popover.querySelectorAll('.ca-pop-hist').length) {
+                const empty = document.createElement('div');
+                empty.className = 'ca-pop-empty';
+                empty.textContent = '还没有历史对话。聊过之后会自动留在这里。';
+                el.popover.appendChild(empty);
+            }
+            positionPopover(el.history);
+            toast('已归档');
+        } catch (err) {
+            toast(`归档失败：${err.message}`);
         }
     }
 

@@ -138,6 +138,41 @@ class CanvasAgentHistoryTests(unittest.TestCase):
         finally:
             routes.MAX_ARCHIVED_SESSIONS = original
 
+    # --- 手动归档 ---------------------------------------------------------
+    def test_hidden_session_leaves_list_but_keeps_messages(self):
+        session = routes.create_or_get_session("canvas-1", {"id": 3})
+        routes.append_message(session["id"], "user", "想收起来的旧对话")
+        routes.archive_session(session["id"])
+        routes.hide_session(session["id"])
+
+        self.assertEqual(routes.list_canvas_sessions("canvas-1", 3), [])
+        self.assertEqual(len(routes.list_canvas_sessions("canvas-1", 3, include_hidden=True)), 1)
+        kept = routes.get_session(session["id"])
+        self.assertTrue(kept.get("hidden_at"))
+        self.assertEqual(len(kept["messages"]), 1)
+
+    def test_hidden_session_can_be_resumed_and_returns_to_list(self):
+        first = routes.create_or_get_session("canvas-1", {"id": 3})
+        routes.append_message(first["id"], "user", "老对话")
+        routes.archive_session(first["id"])
+        routes.hide_session(first["id"])
+        second = routes.create_or_get_session("canvas-1", {"id": 3})
+        routes.append_message(second["id"], "user", "当前对话")
+
+        resumed = routes.resume_session(first["id"], "canvas-1", 3)
+        self.assertIsNotNone(resumed)
+        self.assertNotIn("hidden_at", resumed)
+        self.assertIn(first["id"], [row["id"] for row in routes.list_canvas_sessions("canvas-1", 3)])
+        self.assertTrue(routes.get_session(second["id"]).get("archived_at"))
+
+    def test_hidden_flag_is_not_a_second_archive(self):
+        session = routes.create_or_get_session("canvas-1", {"id": 3})
+        routes.hide_session(session["id"])
+        summary = routes._public_session_summary(routes.get_session(session["id"]))
+        self.assertTrue(summary["hidden"])
+        # 当前对话仍是活跃会话：手动归档只影响历史列表，不释放 active 槽位。
+        self.assertEqual(routes.find_active_session("canvas-1", 3)["id"], session["id"])
+
     # --- 事件回写 ---------------------------------------------------------
     def test_transcript_records_assistant_reply_once(self):
         session = routes.create_or_get_session("canvas-1", {"id": 3})

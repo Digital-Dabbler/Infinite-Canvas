@@ -63,6 +63,15 @@ class CanvasAgentUiContractTests(unittest.TestCase):
         self.assertIn("function appendInline", self.js)
         self.assertIn("ca-md-h", self.css)
 
+    # --- 历史对话 ---------------------------------------------------------
+    def test_history_rows_expose_manual_archive(self):
+        self.assertIn("ca-pop-archive", self.js)
+        self.assertIn("function archiveHistory", self.js)
+        self.assertIn("/archive`", self.js)
+        self.assertIn(".ca-pop-archive", self.css)
+        # 当前对话不能被归档，按钮只出现在非当前行。
+        self.assertIn("if (!item.active) {", self.js)
+
 
 if __name__ == "__main__":
     unittest.main()

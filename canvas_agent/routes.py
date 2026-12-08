@@ -229,6 +229,8 @@ def _public_session_summary(session: Dict[str, Any]) -> Dict[str, Any]:
         "model_label": _model_label(provider, model) if provider and model else model,
         "message_count": _message_count(session),
         "archived_at": session.get("archived_at"),
+        "hidden_at": session.get("hidden_at"),
+        "hidden": bool(session.get("hidden_at")),
         "active": not bool(session.get("archived_at")),
         "created_at": session.get("created_at"),
         "updated_at": session.get("updated_at"),
@@ -459,13 +461,28 @@ def record_transcript_events(session_id: str, events: List[Dict[str, Any]],
             _save_sessions_locked()
 
 
-def list_canvas_sessions(canvas_id: str, user_id: Any) -> List[Dict[str, Any]]:
+def list_canvas_sessions(canvas_id: str, user_id: Any,
+                         include_hidden: bool = False) -> List[Dict[str, Any]]:
     _ensure_loaded()
     with _STATE_LOCK:
         rows = [item for item in _SESSIONS.values()
-                if item.get("canvas_id") == canvas_id and item.get("user_id") == user_id]
+                if item.get("canvas_id") == canvas_id and item.get("user_id") == user_id
+                and (include_hidden or not item.get("hidden_at"))]
         rows.sort(key=lambda item: float(item.get("updated_at") or 0), reverse=True)
         return rows
+
+
+def hide_session(session_id: str) -> Optional[Dict[str, Any]]:
+    """手动归档：从历史列表里收起来，消息仍留在磁盘上。"""
+    _ensure_loaded()
+    with _STATE_LOCK:
+        session = _SESSIONS.get(session_id)
+        if not session:
+            return None
+        session["hidden_at"] = _now()
+        session["updated_at"] = _now()
+        _save_sessions_locked()
+        return session
 
 
 def find_active_session(canvas_id: str, user_id: Any) -> Optional[Dict[str, Any]]:
@@ -526,6 +543,7 @@ def resume_session(session_id: str, canvas_id: str, user_id: Any) -> Optional[Di
                     # 空白对话没有回顾价值，直接丢掉。
                     _SESSIONS.pop(current_id, None)
         target.pop("archived_at", None)
+        target.pop("hidden_at", None)
         if not target.get("token"):
             token = secrets.token_urlsafe(32)
             target["token"] = token
@@ -712,6 +730,29 @@ async def delete_session(session_id: str, request: Request):
     # 会话归档后 pi 子进程也必须停，否则它会一直占着内存等下一句话。
     pi_manager.drop_runtime(session_id)
     return {"ok": True, "archived": True}
+
+
+@router.post("/session/{session_id}/archive")
+async def archive_history_session(session_id: str, request: Request):
+    """手动归档一条历史对话：从列表里收起来，消息保留。"""
+    user = _require_user(request)
+    session = get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="会话不存在。")
+    if session.get("user_id") != user.get("id") and user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="只能归档自己的对话。")
+    canvas_id = str(session.get("canvas_id") or "")
+    _require_canvas_view(request, canvas_id, user, "viewer")
+    active = find_active_session(canvas_id, session.get("user_id"))
+    if active and str(active.get("id")) == session_id:
+        raise HTTPException(status_code=400, detail="当前对话不能归档，先开一个新对话。")
+    from . import pi_manager
+
+    updated = hide_session(session_id)
+    if not updated:
+        raise HTTPException(status_code=404, detail="会话不存在。")
+    pi_manager.drop_runtime(session_id)
+    return {"ok": True, "archived": True, "session": _public_session_summary(updated)}
 
 
 @router.get("/history")

@@ -628,6 +628,30 @@
 .ca-pop-meta { color: var(--ca-muted); font-size: calc(10.5 * var(--ca-fs)); }
 .ca-pop-item.is-current .ca-pop-title { color: var(--ca-brand); }
 .ca-pop-empty { padding: 10px; color: var(--ca-muted); font-size: calc(11 * var(--ca-fs)); text-align: center; }
+.ca-pop-row { display: flex; align-items: stretch; gap: 2px; }
+.ca-pop-row .ca-pop-item.ca-pop-hist { flex: 1 1 auto; min-width: 0; }
+.ca-pop-text { display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0; }
+.ca-pop-archive {
+    flex: 0 0 auto;
+    align-self: center;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ca-muted);
+    opacity: 0;
+    cursor: pointer;
+    transition: opacity .12s ease, background .12s ease, color .12s ease;
+}
+.ca-pop-row:hover .ca-pop-archive,
+.ca-pop-archive:focus-visible { opacity: 1; }
+.ca-pop-archive:hover { background: var(--ca-fill-strong); color: var(--ca-text); }
+.ca-pop-archive i, .ca-pop-archive svg { width: 14px; height: 14px; }
+@media (hover: none) { .ca-pop-archive { opacity: .75; } }
 
 /* 小屏：抽屉已有定位覆盖，这里只压缩间距 */
 @media (max-width: 720px) {
@@ -641,4 +665,5 @@
     .ca-bubble.is-streaming::after { animation: none; }
     .ca-tool-card.is-running .ca-tool-ico svg { animation: none; }
     .ca-tool-chevron, .ca-tool, .ca-send, .ca-composer { transition: none; }
+    .ca-pop-archive { transition: none; }
 }
