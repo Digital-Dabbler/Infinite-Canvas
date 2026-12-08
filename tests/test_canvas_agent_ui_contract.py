@@ -8,6 +8,7 @@
 具体观感（间距、对比度）仍以浏览器截图验收为准，不在单测里断言像素。
 """
 
+import re
 import unittest
 from pathlib import Path
 
@@ -71,6 +72,58 @@ class CanvasAgentUiContractTests(unittest.TestCase):
         self.assertIn(".ca-pop-archive", self.css)
         # 当前对话不能被归档，按钮只出现在非当前行。
         self.assertIn("if (!item.active) {", self.js)
+
+
+class CanvasShellInitContractTests(unittest.TestCase):
+    """画布外壳（smart-canvas-shell.js）初始化契约。
+
+    这里锁的是 2026-12 的一次真实事故：助手面板从 iframe 改成同页组件后，
+    HTML 里的 rhAgentFrame / rhAgentClose 被删除，但外壳脚本还在
+    `document.getElementById('rhAgentClose').onclick = ...` —— 抛 TypeError 后
+    IIFE 剩下的语句全部不执行：公告按钮、账户菜单没有事件，余额永远停在
+    「余额加载中」。所以「脚本引用的 id 必须真实存在」必须由测试兜住。
+    """
+
+    # 由脚本动态创建、HTML 里本来就没有的节点；新增条目请写明原因。
+    DYNAMIC_IDS: set = set()
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (ROOT / "static" / "smart-canvas.html").read_text(encoding="utf-8")
+        cls.shell = (ROOT / "static" / "js" / "smart-canvas-shell.js").read_text(encoding="utf-8")
+        cls.agent = (ROOT / "static" / "js" / "canvas-agent.js").read_text(encoding="utf-8")
+
+    def test_every_get_element_by_id_target_exists_in_markup(self):
+        ids = set(re.findall(r"""getElementById\(['"]([\w-]+)['"]\)""", self.shell))
+        self.assertIn("rhBalanceText", ids, "id 提取失效，测试失去意义")
+        missing = sorted(
+            element_id for element_id in ids
+            if element_id not in self.DYNAMIC_IDS
+            and f'id="{element_id}"' not in self.html
+        )
+        self.assertEqual(
+            [], missing,
+            "smart-canvas-shell.js 引用了 HTML 中不存在的节点，初始化会在那里中断（余额卡在「余额加载中」）",
+        )
+
+    def test_agent_panel_has_a_single_owner(self):
+        # 面板开合只由 canvas-agent.js 拥有；外壳再注册一次会让一次点击开→关互相抵消。
+        self.assertIn("byId('rhAgentToggle')", self.agent)
+        self.assertNotIn("registerSurfaceButton('agent'", self.shell)
+        # 旧 iframe 通道必须保持删除，不能把 gpt-chat 嵌入再挂回来。
+        self.assertNotIn("rhAgentFrame", self.shell)
+        self.assertNotIn("gpt-chat.html?embed=canvas", self.shell)
+        # 外壳只保留一个代理入口，供 Esc 与 surfaces 复用。
+        self.assertIn("window.CanvasAgent", self.shell)
+
+    def test_header_entrypoints_cannot_abort_the_rest_of_init(self):
+        # 单个节点缺失只能影响自己：头部入口一律可选链绑定。
+        for element_id in ("rhAnnouncementBtn", "rhAccountBtn", "rhBalanceBtn", "rhBalanceRefresh"):
+            self.assertIn(
+                f"getElementById('{element_id}')?.addEventListener",
+                self.shell,
+                f"{element_id} 的事件绑定必须容错，否则一个缺失节点会拖垮整段初始化",
+            )
 
 
 if __name__ == "__main__":

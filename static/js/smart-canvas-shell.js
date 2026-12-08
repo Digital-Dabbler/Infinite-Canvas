@@ -4,7 +4,6 @@
     const snapButton = document.getElementById('rhSnapToggle');
     const zoomLabel = document.getElementById('rhZoomLabel');
     const agentPanel = document.getElementById('rhAgentPanel');
-    const agentFrame = document.getElementById('rhAgentFrame');
     const accountPopover = document.getElementById('rhAccountPopover');
     const balancePopover = document.getElementById('rhBalancePopover');
     const oldTitle = document.getElementById('smartTitle');
@@ -112,57 +111,15 @@
             if(details) details.textContent = '余额查询失败';
         }
     }
+    // 画布助手已是同页组件（static/js/canvas-agent.js，暴露 window.CanvasAgent），
+    // 这里只做开合代理；旧的 iframe 与 postMessage 通道已连同 DOM 一起移除。
     function openAgent(){
         closePopovers();
-        if(!agentFrame.src){
-            agentFrame.src = `/static/gpt-chat.html?embed=canvas&canvas_id=${encodeURIComponent(canvasId || '')}`;
-        }
-        agentPanel.classList.add('open');
-    }
-    function selectedChatContext(){
-        const ids = selectedNodeIds();
-        const images = [];
-        const videos = [];
-        ids.forEach(id => {
-            const node = nodes.find(item => item.id === id);
-            (node?.images || []).forEach(raw => {
-                const item = imageForDisplay(raw);
-                if(!item?.url) return;
-                const ref = {url:item.url,name:item.name || node.title || 'canvas media',kind:mediaKindForItem(item),source_node_id:node.id};
-                if(ref.kind === 'video') videos.push(ref); else if(ref.kind === 'image') images.push(ref);
-            });
-        });
-        return {images,videos};
-    }
-    function sendContextToChat(){
-        const context = selectedChatContext();
-        agentFrame.contentWindow?.postMessage({type:'canvas-chat-context',canvas_id:canvasId,...context},location.origin);
-    }
-    function insertChatImage(data){
-        const url = String(data.url || '');
-        if(!url) return;
-        pushUndo();
-        const node = createImageNodeAt(viewportCenter(), [{url,kind:'image',name:'Canvas AI'}], {select:true,skipUndo:true});
-        node.chatSource = {conversation_id:data.conversation_id || '',message_id:data.message_id || ''};
-        addSmartGenerationLog({run:{nodeId:node.id,nodeType:node.type,engine:'Canvas AI',prompt:data.prompt || ''},outputs:[{url,kind:'image'}]});
-        render(); scheduleSave(); toast('已放入画布');
-    }
-    function insertChatText(data, kind){
-        const text = String(data.text || '').trim();
-        if(!text) return;
-        const center = viewportCenter();
-        if(kind === 'prompt'){
-            const node = createPromptNode(center.x - 158,center.y - 97);
-            node.text = text;
-            node.chatSource = {conversation_id:data.conversation_id || '',message_id:data.message_id || ''};
-            render(); scheduleSave();
+        if(window.CanvasAgent?.open){
+            window.CanvasAgent.open();
         } else {
-            const node = createSmartNote(center);
-            node.text = text;
-            node.chatSource = {conversation_id:data.conversation_id || '',message_id:data.message_id || ''};
-            fitSmartNoteToText(node); render(); scheduleSave();
+            agentPanel?.classList.add('open');
         }
-        toast(kind === 'prompt' ? '已创建提示词节点' : '已创建便签');
     }
     // ---------------------------------------------------------------------
     // 统一开合控制：左侧工具栏与视图控件的每个入口都是「点一下打开、再点一下关闭」。
@@ -259,7 +216,11 @@
             el: () => agentPanel,
             isOpen(){ return isOpenEl(this.el()); },
             open(){ openAgent(); },
-            close(){ agentPanel?.classList.remove('open'); },
+            close(){
+                if(window.CanvasAgent?.close) window.CanvasAgent.close();
+                // 助手脚本未就绪时直接改 class，保证 Esc 与面板按钮仍可用。
+                else agentPanel?.classList.remove('open');
+            },
         },
     };
     const surfaceButtons = new Map();
@@ -314,7 +275,8 @@
     document.querySelectorAll('[data-rh-action]').forEach(button => registerSurfaceButton(button.dataset.rhAction, button));
     registerSurfaceButton('minimap', document.getElementById('rhMinimapToggle'));
     registerSurfaceButton('shortcut', document.getElementById('rhShortcut'));
-    registerSurfaceButton('agent', document.getElementById('rhAgentToggle'));
+    // AI 对话按钮的点击由 canvas-agent.js 自己绑定并维护 aria-expanded；这里再注册一次会让
+    // 一次点击被开合两次（开→关）互相抵消，所以只在 surfaces 里保留它的关闭入口给 Esc 用。
     // 面板可以被自身关闭按钮、Esc 或画布点击关闭，这里回写按钮开合态，避免出现「按钮亮着但面板已关」。
     const surfaceObserver = new MutationObserver(() => syncSurfaceStates());
     new Set(Object.values(surfaces).map(surface => surface.el()).filter(Boolean))
@@ -344,11 +306,13 @@
         const nextTheme = document.documentElement.classList.contains('theme-dark') ? 'light' : 'dark';
         window.StudioTheme?.set(nextTheme);
     };
-    document.getElementById('rhAgentClose').onclick = () => toggleSurface('agent', false);
-    document.getElementById('rhAnnouncementBtn').onclick = () => parent.postMessage({type:'studio:open-announcement'},location.origin);
-    document.getElementById('rhAccountBtn').onclick = event => { event.stopPropagation(); balancePopover.classList.remove('open'); accountPopover.classList.toggle('open'); syncCanvasAccountFontScaleUI(); };
-    document.getElementById('rhBalanceBtn').onclick = event => { event.stopPropagation(); accountPopover.classList.remove('open'); balancePopover.classList.toggle('open'); };
-    document.getElementById('rhBalanceRefresh').onclick = () => loadBalances(true);
+    // 助手面板的关闭按钮（caClose）由 canvas-agent.js 绑定，这里不再接管。
+    // 头部三件套统一用可选链：任何一个节点缺失都只影响自己，不能再拖垮整段初始化
+    // （2026-12 事故：rhAgentClose 被删后这里抛错，余额永远停在「余额加载中」）。
+    document.getElementById('rhAnnouncementBtn')?.addEventListener('click', () => parent.postMessage({type:'studio:open-announcement'},location.origin));
+    document.getElementById('rhAccountBtn')?.addEventListener('click', event => { event.stopPropagation(); balancePopover?.classList.remove('open'); accountPopover?.classList.toggle('open'); syncCanvasAccountFontScaleUI(); });
+    document.getElementById('rhBalanceBtn')?.addEventListener('click', event => { event.stopPropagation(); accountPopover?.classList.remove('open'); balancePopover?.classList.toggle('open'); });
+    document.getElementById('rhBalanceRefresh')?.addEventListener('click', () => loadBalances(true));
     // 管理员入口：跳到系统管理后台并携带当前画布地址，后台的“返回”会回到这张画布。
     document.getElementById('rhAdminEntry')?.addEventListener('click', async event => {
         event.stopPropagation();
@@ -366,13 +330,6 @@
         }
     };
     if(oldTitle) new MutationObserver(() => { shellTitle.textContent = oldTitle.textContent || 'Untitled'; }).observe(oldTitle,{childList:true,characterData:true,subtree:true});
-    window.addEventListener('message', event => {
-        if(event.origin !== location.origin || event.data?.canvas_id !== canvasId) return;
-        if(event.data.type === 'canvas-chat-request-context') sendContextToChat();
-        if(event.data.type === 'canvas-chat-insert-image') insertChatImage(event.data);
-        if(event.data.type === 'canvas-chat-insert-prompt') insertChatText(event.data,'prompt');
-        if(event.data.type === 'canvas-chat-insert-note') insertChatText(event.data,'note');
-    });
     document.addEventListener('click', event => {
         if(!event.target.closest('#rhAccountPopover,#rhAccountBtn')) accountPopover.classList.remove('open');
         if(!event.target.closest('#rhBalancePopover,#rhBalanceBtn')) balancePopover.classList.remove('open');
