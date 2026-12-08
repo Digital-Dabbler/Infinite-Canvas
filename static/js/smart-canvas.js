@@ -30563,7 +30563,8 @@ window.CanvasAgentBridge = (function () {
             if (!node) throw new Error('找不到这个节点。');
             const outgoing = canvasConnections().filter((item) => item.from === node.id).map((item) => item.to);
             const incoming = canvasConnections().filter((item) => item.to === node.id).map((item) => item.from);
-            const text = node.text ? `\n文本内容：${String(node.text).slice(0, 400)}` : '';
+            const rawText = node.text || node.promptDraftText || node.runPrompt || '';
+            const text = rawText ? `\n提示词/文本：${String(rawText).slice(0, 400)}` : '';
             return {
                 text: `节点 ${node.id}「${node.title || node.type}」位于 (${Math.round(node.x)}, ${Math.round(node.y)})。`
                     + `\n输入来自：${incoming.length ? incoming.join('、') : '无'}`
@@ -30633,9 +30634,9 @@ window.CanvasAgentBridge = (function () {
             if (type === 'text' || type === 'prompt' || type === 'smart-prompt') {
                 node = createPromptNode(x, y, {});
             } else if (type === 'image' || type === 'smart-image-generation') {
-                node = createImageGenerationNode({ x, y });
+                node = createImageGenerationNode({ x, y }, { deferRender: true, deferSave: true });
             } else if (type === 'video' || type === 'smart-video-generation') {
-                node = createVideoGenerationNode({ x, y });
+                node = createVideoGenerationNode({ x, y }, { deferRender: true, deferSave: true });
             } else if (type === 'loop' || type === 'smart-loop') {
                 node = createLoopNode(x, y, {});
             } else if (type === 'upload') {
@@ -30650,13 +30651,18 @@ window.CanvasAgentBridge = (function () {
             if (input && typeof input.prompt === 'string' && input.prompt) {
                 if (node.type === 'smart-prompt') {
                     node.text = input.prompt;
-                } else if (Array.isArray(node.promptPresets)) {
-                    node.promptPresets = [{ text: input.prompt, presetId: '', label: '' }];
+                } else if (typeof setPromptDraftForNode === 'function' && typeof isSmartRunnableNode === 'function' && isSmartRunnableNode(node)) {
+                    setPromptDraftForNode(node, input.prompt);
+                } else {
+                    node.promptDraftText = input.prompt;
+                    node.promptDraftHtml = typeof escapeHtml === 'function' ? escapeHtml(input.prompt) : input.prompt;
+                    node.promptDraftTouched = true;
                 }
             }
             if (input && input.settings && typeof input.settings === 'object') {
                 node.runSettings = Object.assign({}, node.runSettings || {}, input.settings);
             }
+            if (typeof updateComposer === 'function') updateComposer();
             if (typeof render === 'function') render();
             if (typeof scheduleSave === 'function') scheduleSave();
             return { text: `已新建一个「${node.title || NODE_TYPE_TITLES[type] || type}」节点，id 是 ${node.id}。`, node: nodeSummary(node) };
@@ -30687,23 +30693,35 @@ window.CanvasAgentBridge = (function () {
                 changes.push('文本');
             }
             if (typeof patch.prompt === 'string') {
-                if (Array.isArray(node.promptPresets)) {
-                    node.promptPresets = [{ text: patch.prompt, presetId: '', label: '' }];
-                    changes.push('提示词');
-                } else if (node.type === 'smart-prompt') {
+                if (node.type === 'smart-prompt') {
                     node.text = patch.prompt;
                     changes.push('文本');
+                } else if (typeof setPromptDraftForNode === 'function' && typeof isSmartRunnableNode === 'function' && isSmartRunnableNode(node)) {
+                    setPromptDraftForNode(node, patch.prompt);
+                    changes.push('提示词');
+                } else {
+                    node.promptDraftText = patch.prompt;
+                    node.promptDraftHtml = typeof escapeHtml === 'function' ? escapeHtml(patch.prompt) : patch.prompt;
+                    node.promptDraftTouched = true;
+                    changes.push('提示词');
                 }
             }
-            const settings = (patch.runSettings && typeof patch.runSettings === 'object' && patch.runSettings)
-                || (patch.settings && typeof patch.settings === 'object' && patch.settings) || null;
-            if (settings) {
-                node.runSettings = Object.assign({}, node.runSettings || {}, settings);
+            const settingsPatch = Object.assign(
+                {},
+                (patch.runSettings && typeof patch.runSettings === 'object') ? patch.runSettings : {},
+                (patch.settings && typeof patch.settings === 'object') ? patch.settings : {},
+            );
+            ['provider', 'model', 'ratio', 'aspectRatio', 'resolution', 'count'].forEach((key) => {
+                if (patch[key] !== undefined) settingsPatch[key] = patch[key];
+            });
+            if (Object.keys(settingsPatch).length) {
+                node.runSettings = Object.assign({}, node.runSettings || {}, settingsPatch);
                 changes.push('生成参数');
             }
             if (!changes.length) {
                 return { text: '没有可改的字段（支持 title/name、x、y、text、prompt、runSettings）。' };
             }
+            if (typeof updateComposer === 'function') updateComposer();
             if (typeof render === 'function') render();
             if (typeof scheduleSave === 'function') scheduleSave();
             return { text: `已更新节点 ${node.id} 的${[...new Set(changes)].join('、')}。`, node: nodeSummary(node) };

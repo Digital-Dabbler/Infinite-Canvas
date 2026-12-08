@@ -172,25 +172,55 @@
         const bits = [];
         if (input.node_ids) bits.push(`节点：${[].concat(input.node_ids).join('、')}`);
         if (input.node_id) bits.push(`节点：${input.node_id}`);
-        if (input.type) bits.push(`类型：${input.type}`);
+        const kind = input.type || input.kind;
+        if (kind) bits.push(`类型：${kind}`);
         if (input.title) bits.push(`标题：${input.title}`);
         if (input.from_node_id && input.to_node_id) bits.push(`${input.from_node_id} → ${input.to_node_id}`);
         if (input.prompt) bits.push(`提示词：${String(input.prompt).slice(0, 60)}`);
         return bits.join('　');
     }
 
+    function findUnboundToolCard(toolName, requireAttr, forbidAttr) {
+        if (!el.messages || !toolName) return null;
+        const cards = el.messages.querySelectorAll('.ca-tool-card');
+        for (const card of cards) {
+            if (card.dataset.tool !== toolName) continue;
+            if (requireAttr && !card.dataset[requireAttr]) continue;
+            if (forbidAttr && card.dataset[forbidAttr]) continue;
+            return card;
+        }
+        return null;
+    }
+
+    function keepTypingAtBottom() {
+        if (state.typing && el.messages && state.typing.parentNode === el.messages) {
+            el.messages.appendChild(state.typing);
+        }
+    }
+
     function upsertToolCard(call) {
         let card = state.toolCards.get(call.id);
+        if (!card && call.tool) {
+            card = findUnboundToolCard(call.tool, '', 'callId');
+            if (card) {
+                card.dataset.callId = call.id;
+                state.toolCards.set(call.id, card);
+            }
+        }
         if (!card) {
             card = document.createElement('div');
             card.className = 'ca-tool-card';
+            card.dataset.tool = call.tool || '';
+            card.dataset.callId = call.id || '';
             card.innerHTML = `
                 <div class="ca-tool-head"><i data-lucide="wrench"></i><span class="ca-tool-name"></span></div>
                 <div class="ca-tool-body"></div>`;
             el.messages.appendChild(card);
+            keepTypingAtBottom();
             refreshIcons();
             state.toolCards.set(call.id, card);
         }
+        if (call.evtSeen) card.dataset.evtSeen = '1';
         card.querySelector('.ca-tool-name').textContent = call.label || toolLabel(call.tool);
         card.querySelector('.ca-tool-body').textContent = summarizeInput(call.input);
         if (call.status === 'done') card.classList.add('is-done');
@@ -256,6 +286,7 @@
                 body: JSON.stringify({ approved }),
             });
             if (!approved) {
+                upsertToolCard(call);
                 setToolResult(call.id, false, '你拒绝了这次操作。');
                 await api(`/pi/tool/${encodeURIComponent(call.id)}/result`, {
                     method: 'POST',
@@ -306,6 +337,19 @@
     // ------------------------------------------------------------------
     // 事件轮询
     // ------------------------------------------------------------------
+    function extractMessageText(message) {
+        if (!message || typeof message !== 'object') return '';
+        const content = message.content;
+        if (typeof content === 'string') return content;
+        if (Array.isArray(content)) {
+            return content
+                .filter((part) => part && part.type === 'text' && typeof part.text === 'string')
+                .map((part) => part.text)
+                .join('');
+        }
+        return '';
+    }
+
     function handleEvent(event) {
         const type = String(event.type || '');
         if (type === 'message_update') {
@@ -320,23 +364,71 @@
             scrollToBottom();
             return;
         }
+        if (type === 'message_end') {
+            const msg = event.message;
+            if (msg && msg.role === 'assistant') {
+                if (msg.stopReason === 'error' && msg.errorMessage) {
+                    stopTyping(state.typing);
+                    state.typing = null;
+                    finishStreaming();
+                    appendMessage('error', String(msg.errorMessage));
+                    return;
+                }
+                if (!state.streaming) {
+                    const fullText = extractMessageText(msg);
+                    if (fullText.trim()) {
+                        stopTyping(state.typing);
+                        state.typing = null;
+                        appendMessage('assistant', fullText);
+                    }
+                }
+                finishStreaming();
+            }
+            return;
+        }
         if (type === 'tool_execution_start') {
             const name = event.toolName || event.name || '';
             if (name && name.startsWith('canvas_')) {
-                upsertToolCard({ id: `evt_${event._seq}`, tool: name, label: toolLabel(name), input: event.input || event.args || {}, status: 'running' });
+                const existing = findUnboundToolCard(name, '', 'evtSeen');
+                if (existing) {
+                    existing.dataset.evtSeen = '1';
+                } else {
+                    const card = upsertToolCard({
+                        id: `evt_${event._seq}`,
+                        tool: name,
+                        label: toolLabel(name),
+                        input: event.input || event.args || {},
+                        status: 'running',
+                        evtSeen: true,
+                    });
+                    // evt_ 占位只用于映射，真正结果到达时按 call.id 绑定同一张卡。
+                    delete card.dataset.callId;
+                    state.toolCards.delete(`evt_${event._seq}`);
+                }
             }
             return;
         }
         if (type === 'tool_execution_end') {
             const name = event.toolName || event.name || '';
             if (!name || !name.startsWith('canvas_')) return;
-            if (event.isError) {
-                const card = [...state.toolCards.values()].pop();
+            if (event.isError && el.messages) {
+                const cards = [...el.messages.querySelectorAll('.ca-tool-card')].filter((c) => c.dataset.tool === name);
+                const card = cards[cards.length - 1];
                 if (card) card.classList.add('is-error');
             }
             return;
         }
-        if (type === 'agent_end' || type === 'turn_end') {
+        if (type === 'turn_end') {
+            // 工具调用结束后只是单轮结束，模型还要接着总结/继续下一轮，不能在这里结束对话。
+            finishStreaming();
+            if (state.talking && !state.typing) {
+                state.typing = appendTyping();
+            }
+            return;
+        }
+        if (type === 'agent_end') {
+            stopTyping(state.typing);
+            state.typing = null;
             finishStreaming();
             setTalking(false);
             return;
@@ -364,6 +456,13 @@
     }
 
     function extractDelta(event) {
+        // pi RPC 模式的 message_update 把增量包在 assistantMessageEvent 里，只取正文 text_delta，
+        // 避免把 thinking_delta / toolcall_delta 混进气泡里。
+        const ame = event && event.assistantMessageEvent;
+        if (ame && typeof ame === 'object') {
+            if (ame.type === 'text_delta' && typeof ame.delta === 'string') return ame.delta;
+            return '';
+        }
         const candidates = [event.delta, event.text, event.content];
         for (const value of candidates) {
             if (typeof value === 'string' && value) return value;
@@ -561,6 +660,8 @@
     async function stopTalking() {
         if (!state.session) return;
         try { await api(`/session/${encodeURIComponent(state.session.id)}/abort`, { method: 'POST' }); } catch (_) { /* 忽略 */ }
+        stopTyping(state.typing);
+        state.typing = null;
         setTalking(false);
         finishStreaming();
     }
