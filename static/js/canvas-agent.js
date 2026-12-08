@@ -119,11 +119,14 @@
 
     function appendMessage(role, text = '') {
         clearEmpty();
+        // 新一轮对话开始时，工具活动重新分组，避免所有调用堆进同一个长列表。
+        if (role === 'user' || role === 'assistant') state.actGroup = null;
         const wrap = document.createElement('div');
         wrap.className = `ca-msg ca-msg-${role}`;
         const bubble = document.createElement('div');
         bubble.className = 'ca-bubble';
-        bubble.textContent = text;
+        if (role === 'assistant') renderRichText(bubble, text);
+        else bubble.textContent = text;
         wrap.appendChild(bubble);
         el.messages.appendChild(wrap);
         scrollToBottom();
@@ -167,17 +170,243 @@
         return map[name] || name;
     }
 
+    const NODE_TYPE_LABELS = {
+        'smart-image-generation': '图片生成',
+        'smart-video-generation': '视频生成',
+        'smart-image-upload': '图片上传',
+        'smart-prompt': '提示词',
+        'smart-loop': '循环',
+        'smart-note': '便签',
+        'smart-workflow-group': '组织框',
+    };
+
+    function typeLabel(kind) {
+        if (!kind) return '';
+        return NODE_TYPE_LABELS[kind] || String(kind).replace(/^smart-/, '').replace(/-/g, ' ');
+    }
+
     function summarizeInput(input) {
         if (!input || typeof input !== 'object') return '';
         const bits = [];
-        if (input.node_ids) bits.push(`节点：${[].concat(input.node_ids).join('、')}`);
-        if (input.node_id) bits.push(`节点：${input.node_id}`);
+        // 括号写清楚：id 是给模型看的，用户只需要知道动了哪个节点。
+        const nodeIds = input.node_ids
+            ? [].concat(input.node_ids)
+            : (input.node_id ? [input.node_id] : []);
+        if (nodeIds.length) bits.push(`节点 ${nodeIds.join('、')}`);
         const kind = input.type || input.kind;
-        if (kind) bits.push(`类型：${kind}`);
-        if (input.title) bits.push(`标题：${input.title}`);
+        if (kind) bits.push(typeLabel(kind));
+        if (input.title) {
+            const title = String(input.title).replace(/\s+/g, ' ').trim();
+            bits.push(`「${title.slice(0, 36)}${title.length > 36 ? '…' : ''}」`);
+        }
         if (input.from_node_id && input.to_node_id) bits.push(`${input.from_node_id} → ${input.to_node_id}`);
-        if (input.prompt) bits.push(`提示词：${String(input.prompt).slice(0, 60)}`);
-        return bits.join('　');
+        if (input.prompt) {
+            const prompt = String(input.prompt).replace(/\s+/g, ' ').trim();
+            bits.push(`「${prompt.slice(0, 46)}${prompt.length > 46 ? '…' : ''}」`);
+        }
+        return bits.join(' · ');
+    }
+
+    // ------------------------------------------------------------------
+    // 轻量 Markdown：只处理粗体、行内代码、围栏代码、列表和标题。
+    // 全部用 createElement/textContent 拼，不把模型输出直接塞 innerHTML。
+    // ------------------------------------------------------------------
+    function appendInline(parent, text) {
+        const pattern = /(\*\*[^*\n]+\*\*|`[^`\n]+`)/g;
+        let last = 0;
+        let match;
+        while ((match = pattern.exec(text))) {
+            if (match.index > last) parent.appendChild(document.createTextNode(text.slice(last, match.index)));
+            const token = match[0];
+            if (token.startsWith('**')) {
+                const strong = document.createElement('strong');
+                strong.textContent = token.slice(2, -2);
+                parent.appendChild(strong);
+            } else {
+                const code = document.createElement('code');
+                code.textContent = token.slice(1, -1);
+                parent.appendChild(code);
+            }
+            last = pattern.lastIndex;
+        }
+        if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+    }
+
+    function renderRichText(container, text) {
+        const raw = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+        container.textContent = '';
+        if (!raw) return;
+
+        let list = null;
+        let paraLines = [];
+        let codeBlock = null;
+
+        const flushParagraph = () => {
+            if (!paraLines.length) return;
+            const paragraph = document.createElement('p');
+            paraLines.forEach((line, index) => {
+                if (index) paragraph.appendChild(document.createElement('br'));
+                appendInline(paragraph, line);
+            });
+            container.appendChild(paragraph);
+            paraLines = [];
+        };
+        const closeList = () => { list = null; };
+        const closeCode = () => {
+            if (codeBlock) container.appendChild(codeBlock);
+            codeBlock = null;
+        };
+
+        raw.split('\n').forEach((line) => {
+            if (/^\s*```/.test(line)) {
+                flushParagraph();
+                closeList();
+                if (codeBlock) closeCode();
+                else {
+                    codeBlock = document.createElement('pre');
+                    const code = document.createElement('code');
+                    codeBlock.appendChild(code);
+                }
+                return;
+            }
+            if (codeBlock) {
+                const code = codeBlock.firstChild;
+                code.textContent += (code.textContent ? '\n' : '') + line;
+                return;
+            }
+            if (!line.trim()) {
+                flushParagraph();
+                closeList();
+                return;
+            }
+            const heading = line.match(/^(#{1,6})\s+(.*)$/);
+            if (heading) {
+                flushParagraph();
+                closeList();
+                const node = document.createElement('div');
+                node.className = 'ca-md-h';
+                appendInline(node, heading[2]);
+                container.appendChild(node);
+                return;
+            }
+            const bullet = line.match(/^\s*[-*•]\s+(.*)$/);
+            const ordered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+            if (bullet || ordered) {
+                flushParagraph();
+                const tag = bullet ? 'ul' : 'ol';
+                if (!list || list.tagName.toLowerCase() !== tag) {
+                    list = document.createElement(tag);
+                    container.appendChild(list);
+                }
+                const item = document.createElement('li');
+                appendInline(item, (bullet || ordered)[1]);
+                list.appendChild(item);
+                return;
+            }
+            closeList();
+            paraLines.push(line);
+        });
+
+        flushParagraph();
+        closeCode();
+    }
+
+    // ------------------------------------------------------------------
+    // 工具活动
+    // ------------------------------------------------------------------
+    const TOOL_STATUS_ICONS = {
+        running: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.2-8.56"/></svg>',
+        done: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>',
+        error: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>',
+    };
+
+    function setToolStatus(card, status) {
+        if (!card) return;
+        const next = status === 'done' ? 'done' : (status === 'error' ? 'error' : 'running');
+        card.classList.remove('is-running', 'is-done', 'is-error');
+        card.classList.add(`is-${next}`);
+        const icon = card.querySelector('.ca-tool-ico');
+        if (icon) icon.innerHTML = TOOL_STATUS_ICONS[next];
+    }
+
+    function toggleToolCard(card, open) {
+        if (!card) return;
+        const body = card.querySelector('.ca-tool-body');
+        const head = card.querySelector('.ca-tool-head');
+        if (!body) return;
+        const next = typeof open === 'boolean' ? open : body.hidden;
+        body.hidden = !next;
+        card.classList.toggle('is-open', next);
+        if (head) head.setAttribute('aria-expanded', next ? 'true' : 'false');
+    }
+
+    function ensureActGroup() {
+        if (state.actGroup && state.actGroup.parentNode === el.messages) return state.actGroup;
+        const group = document.createElement('div');
+        group.className = 'ca-acts';
+        el.messages.appendChild(group);
+        state.actGroup = group;
+        return group;
+    }
+
+    // ------------------------------------------------------------------
+    // 错误
+    // ------------------------------------------------------------------
+    function describeError(raw) {
+        const text = String(raw || '');
+        if (/no provider|没有可用(渠道|渠道)|unsupported provider|model.*not.*available/i.test(text)) {
+            return {
+                title: '这个模型暂时没有可用渠道',
+                body: '这条消息没有发出去。换一个模型再试，或稍后重新发送。',
+            };
+        }
+        if (/401|403|unauthorized|forbidden|api key|密钥|凭据|credential/i.test(text)) {
+            return { title: '模型凭据不可用', body: '当前配置组里的密钥可能失效了。换一个模型，或让管理员检查配置。' };
+        }
+        if (/timeout|timed out|超时/i.test(text)) {
+            return { title: '等太久，请求超时了', body: '可以重试一次；如果一直超时，换一个更快的模型。' };
+        }
+        if (/ECONN|fetch failed|network|网络|connection/i.test(text)) {
+            return { title: '连不上服务', body: '检查服务是否在运行、网络是否正常，然后重试。' };
+        }
+        return { title: '这次没有跑成功', body: '可以重试一次；如果一直失败，展开详情看看具体原因。' };
+    }
+
+    function appendError(message) {
+        clearEmpty();
+        state.actGroup = null;
+        const raw = String(message || '助手出错了');
+        const info = describeError(raw);
+
+        const wrap = document.createElement('div');
+        wrap.className = 'ca-msg ca-msg-error';
+        const card = document.createElement('div');
+        card.className = 'ca-error-card';
+        card.innerHTML = `
+            <div class="ca-error-head">
+                <span class="ca-error-ico" aria-hidden="true"><i data-lucide="alert-triangle"></i></span>
+                <div class="ca-error-copy">
+                    <p class="ca-error-title"></p>
+                    <p class="ca-error-body"></p>
+                </div>
+            </div>
+            <div class="ca-error-actions">
+                <button type="button" class="ca-error-action" data-ca-action="models">换个模型</button>
+                <button type="button" class="ca-error-action" data-ca-action="retry">重试</button>
+                <button type="button" class="ca-error-action" data-ca-action="raw">查看详情</button>
+            </div>
+            <pre class="ca-error-raw" hidden></pre>`;
+
+        card.querySelector('.ca-error-title').textContent = info.title;
+        card.querySelector('.ca-error-body').textContent = info.body;
+        card.querySelector('.ca-error-raw').textContent = raw;
+        const retry = card.querySelector('[data-ca-action="retry"]');
+        if (retry && !state.lastSent) retry.disabled = true;
+
+        wrap.appendChild(card);
+        el.messages.appendChild(wrap);
+        refreshIcons();
+        scrollToBottom();
     }
 
     function findUnboundToolCard(toolName, requireAttr, forbidAttr) {
@@ -213,17 +442,31 @@
             card.dataset.tool = call.tool || '';
             card.dataset.callId = call.id || '';
             card.innerHTML = `
-                <div class="ca-tool-head"><i data-lucide="wrench"></i><span class="ca-tool-name"></span></div>
-                <div class="ca-tool-body"></div>`;
-            el.messages.appendChild(card);
+                <button type="button" class="ca-tool-head" aria-expanded="false">
+                    <span class="ca-tool-ico" aria-hidden="true"></span>
+                    <span class="ca-tool-main">
+                        <span class="ca-tool-name"></span>
+                        <span class="ca-tool-sum"></span>
+                    </span>
+                    <span class="ca-tool-chevron" aria-hidden="true"></span>
+                </button>
+                <div class="ca-tool-body" hidden></div>`;
+            ensureActGroup().appendChild(card);
+            setToolStatus(card, 'running');
             keepTypingAtBottom();
-            refreshIcons();
             state.toolCards.set(call.id, card);
         }
         if (call.evtSeen) card.dataset.evtSeen = '1';
         card.querySelector('.ca-tool-name').textContent = call.label || toolLabel(call.tool);
-        card.querySelector('.ca-tool-body').textContent = summarizeInput(call.input);
-        if (call.status === 'done') card.classList.add('is-done');
+        const summary = summarizeInput(call.input);
+        const sumEl = card.querySelector('.ca-tool-sum');
+        if (sumEl) {
+            sumEl.textContent = summary;
+            sumEl.hidden = !summary;
+        }
+        if (call.status === 'done') setToolStatus(card, 'done');
+        else if (call.status === 'error') setToolStatus(card, 'error');
+        else if (!card.classList.contains('is-done') && !card.classList.contains('is-error')) setToolStatus(card, 'running');
         scrollToBottom();
         return card;
     }
@@ -231,9 +474,11 @@
     function setToolResult(callId, ok, text) {
         const card = state.toolCards.get(callId);
         if (!card) return;
-        card.classList.add(ok ? 'is-done' : 'is-error');
+        setToolStatus(card, ok ? 'done' : 'error');
         const body = card.querySelector('.ca-tool-body');
-        if (text) body.textContent = String(text).slice(0, 400);
+        if (body && text) body.textContent = String(text).slice(0, 600);
+        // 失败时自动展开详情，用户不用再猜是哪一步炸了。
+        if (!ok && text) toggleToolCard(card, true);
         scrollToBottom();
     }
 
@@ -358,9 +603,12 @@
             if (!state.streaming) {
                 stopTyping(state.typing);
                 state.typing = null;
-                state.streaming = appendMessage('assistant', '');
+                const view = appendMessage('assistant', '');
+                view.bubble.classList.add('is-streaming');
+                state.streaming = { wrap: view.wrap, bubble: view.bubble, raw: '' };
             }
-            state.streaming.bubble.textContent += text;
+            state.streaming.raw += text;
+            renderRichText(state.streaming.bubble, state.streaming.raw);
             scrollToBottom();
             return;
         }
@@ -371,7 +619,7 @@
                     stopTyping(state.typing);
                     state.typing = null;
                     finishStreaming();
-                    appendMessage('error', String(msg.errorMessage));
+                    appendError(String(msg.errorMessage));
                     return;
                 }
                 if (!state.streaming) {
@@ -414,7 +662,7 @@
             if (event.isError && el.messages) {
                 const cards = [...el.messages.querySelectorAll('.ca-tool-card')].filter((c) => c.dataset.tool === name);
                 const card = cards[cards.length - 1];
-                if (card) card.classList.add('is-error');
+                if (card) setToolStatus(card, 'error');
             }
             return;
         }
@@ -438,7 +686,7 @@
             stopTyping(state.typing);
             state.typing = null;
             finishStreaming();
-            appendMessage('error', message);
+            appendError(message);
             setTalking(false);
             return;
         }
@@ -446,7 +694,7 @@
             stopTyping(state.typing);
             state.typing = null;
             finishStreaming();
-            appendMessage('error', String(event.message || '助手进程退出了'));
+            appendError(String(event.message || '助手进程退出了'));
             setTalking(false);
             return;
         }
@@ -483,8 +731,10 @@
 
     function finishStreaming() {
         if (state.streaming) {
-            const text = state.streaming.bubble.textContent || '';
-            if (!text.trim()) state.streaming.wrap.remove();
+            const raw = state.streaming.raw || '';
+            if (!raw.trim()) state.streaming.wrap.remove();
+            else renderRichText(state.streaming.bubble, raw);
+            state.streaming.bubble.classList.remove('is-streaming');
             state.streaming = null;
         }
     }
@@ -551,7 +801,7 @@
     async function ensureSession() {
         state.canvasId = currentCanvasId();
         if (!state.canvasId) {
-            if (el.subtitle) el.subtitle.textContent = '当前页面没有打开画布';
+            setSubtitle('当前页面没有打开画布', 'warn');
             return null;
         }
         try {
@@ -578,21 +828,27 @@
             updateModelLabel();
             return state.session;
         } catch (err) {
-            if (el.subtitle) el.subtitle.textContent = '助手连不上，检查服务是否在运行';
+            setSubtitle('助手连不上，检查服务是否在运行', 'warn');
             toast(`画布助手没启动起来：${err.message}`);
             return null;
         }
     }
 
+    function setSubtitle(text, tone = 'ok') {
+        if (!el.subtitle) return;
+        el.subtitle.textContent = text;
+        const sub = el.subtitle.closest('.ca-sub');
+        if (sub) sub.dataset.tone = tone;
+    }
+
     function updateHeader() {
         const session = state.session;
         if (!session) return;
-        if (el.subtitle) {
-            const model = session.model || '';
-            el.subtitle.textContent = model
-                ? `模型：${session.model_label || model}`
-                : '还没选模型，点下方「选模型」';
-        }
+        const model = session.model || '';
+        setSubtitle(
+            model ? `模型：${session.model_label || model}` : '还没选模型，点下方「选模型」',
+            model ? 'ok' : 'warn'
+        );
     }
 
     function updateModelLabel() {
@@ -636,6 +892,7 @@
         state.sending = true;
         state.sendingAt = Date.now();
         state.session.hasRun = true;
+        state.lastSent = text;
         el.input.value = '';
         autoGrow(el.input);
         appendMessage('user', text);
@@ -651,7 +908,7 @@
             stopTyping(state.typing);
             state.typing = null;
             setTalking(false);
-            appendMessage('error', `发不出去：${err.message}`);
+            appendError(`发不出去：${err.message}`);
         } finally {
             state.sending = false;
         }
@@ -997,6 +1254,8 @@
             state.session = null;
             state.cursor = 0;
             state.toolCards.clear();
+            state.actGroup = null;
+            state.lastSent = '';
             if (state.executing) state.executing.clear();
             el.messages.textContent = '';
             restartEmptyHint();
@@ -1057,6 +1316,38 @@
         });
 
         el.messages.addEventListener('click', (event) => {
+            const toolHead = event.target.closest('.ca-tool-head');
+            if (toolHead) {
+                const card = toolHead.closest('.ca-tool-card');
+                const body = card && card.querySelector('.ca-tool-body');
+                if (body && body.textContent.trim()) toggleToolCard(card);
+                return;
+            }
+
+            const action = event.target.closest('[data-ca-action]');
+            if (action) {
+                const kind = action.dataset.caAction;
+                if (kind === 'models') {
+                    openModelPopover();
+                } else if (kind === 'retry') {
+                    if (!state.lastSent) {
+                        toast('没有可以重发的消息。');
+                        return;
+                    }
+                    el.input.value = state.lastSent;
+                    autoGrow(el.input);
+                    send();
+                } else if (kind === 'raw') {
+                    const card = action.closest('.ca-error-card');
+                    const raw = card && card.querySelector('.ca-error-raw');
+                    if (raw) {
+                        raw.hidden = !raw.hidden;
+                        action.textContent = raw.hidden ? '查看详情' : '收起详情';
+                    }
+                }
+                return;
+            }
+
             const suggestion = event.target.closest('[data-ca-suggest]');
             if (!suggestion) return;
             el.input.value = suggestion.dataset.caSuggest || '';
@@ -1069,10 +1360,11 @@
     }
 
     function restartEmptyHint() {
+        state.actGroup = null;
         el.messages.innerHTML = `
             <div class="ca-empty" id="caEmpty">
                 <p class="ca-empty-title">让助手帮你搭画布</p>
-                <p class="ca-empty-hint">它能建节点、连线、跑生成。不会改你的项目和已有内容——除非你点头。</p>
+                <p class="ca-empty-hint">能建节点、连线、跑生成。改动前会先征求你同意，不会动你的项目和已有内容。</p>
                 <div class="ca-suggestions">
                     <button type="button" data-ca-suggest="看看我现在画布上有什么">看看画布上有什么</button>
                     <button type="button" data-ca-suggest="帮我建一个文生图节点，提示词先空着">建一个文生图节点</button>

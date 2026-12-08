@@ -113,9 +113,10 @@
         <button id="rhAgentToggle" class="rh-agent-toggle" type="button" title="AI 对话" aria-label="打开 AI 对话"><span class="rh-agent-face"><i data-lucide="sparkles"></i></span></button>
         <aside id="rhAgentPanel" class="rh-agent-panel" aria-hidden="true">
             <header class="ca-head">
+                <span class="ca-mark" aria-hidden="true"><i data-lucide="sparkles"></i></span>
                 <div class="ca-head-text">
-                    <strong id="caTitle">新会话</strong>
-                    <span id="caSubtitle">正在读画布…</span>
+                    <strong id="caTitle">画布助手</strong>
+                    <span class="ca-sub"><i class="ca-dot" aria-hidden="true"></i><span id="caSubtitle">正在读画布…</span></span>
                 </div>
                 <div class="ca-head-actions">
                     <button id="caNewChat" type="button" title="新会话" aria-label="新会话"><i data-lucide="message-square-plus"></i></button>
@@ -125,7 +126,7 @@
             <div id="caMessages" class="ca-messages" role="log" aria-live="polite">
                 <div class="ca-empty" id="caEmpty">
                     <p class="ca-empty-title">让助手帮你搭画布</p>
-                    <p class="ca-empty-hint">它能建节点、连线、跑生成。不会改你的项目和已有内容——除非你点头。</p>
+                    <p class="ca-empty-hint">能建节点、连线、跑生成。改动前会先征求你同意，不会动你的项目和已有内容。</p>
                     <div class="ca-suggestions">
                         <button type="button" data-ca-suggest="看看我现在画布上有什么">看看画布上有什么</button>
                         <button type="button" data-ca-suggest="帮我建一个文生图节点，提示词先空着">建一个文生图节点</button>
@@ -140,8 +141,8 @@
                 <div class="ca-toolbar">
                     <button id="caAddRef" class="ca-tool" type="button" title="添加参考（@ 画布节点/资产）" aria-label="添加参考"><i data-lucide="at-sign"></i></button>
                     <button id="caSkills" class="ca-tool" type="button" title="技能（/）" aria-label="技能"><i data-lucide="sparkles"></i></button>
-                    <button id="caSettings" class="ca-tool ca-tool-text" type="button" title="创作设置"><i data-lucide="sliders-horizontal"></i><span>创作设置</span></button>
-                    <button id="caModel" class="ca-tool ca-tool-text" type="button" title="选择模型"><span id="caModelLabel">选模型</span><i data-lucide="chevron-down"></i></button>
+                    <button id="caSettings" class="ca-tool ca-tool-text" type="button" title="创作设置" aria-label="创作设置"><i data-lucide="sliders-horizontal"></i></button>
+                    <button id="caModel" class="ca-tool ca-tool-text" type="button" title="选择模型"><i class="ca-model-dot" aria-hidden="true"></i><span id="caModelLabel">选模型</span><i data-lucide="chevron-down"></i></button>
                     <span class="ca-toolbar-spacer"></span>
                     <button id="caStop" class="ca-send ca-stop" type="button" title="停止" aria-label="停止" hidden><i data-lucide="square"></i></button>
                     <button id="caSend" class="ca-send" type="button" title="发送" aria-label="发送"><i data-lucide="arrow-up"></i></button>
