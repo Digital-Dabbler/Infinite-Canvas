@@ -126,5 +126,52 @@ class CanvasShellInitContractTests(unittest.TestCase):
             )
 
 
+class CanvasAgentEntryBallTests(unittest.TestCase):
+    """入口按钮是小球角色后，标记、动作与降级必须成套存在。
+
+    小球靠 CSS 三组动画（呼吸 / 眨眼 / 观望）立住观感，任何一组被删掉，
+    按钮就会退化成一颗静止的白点；移动端和“减少动态效果”也必须有对应结果。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (ROOT / "static" / "smart-canvas.html").read_text(encoding="utf-8")
+        css = (ROOT / "static" / "css" / "smart-canvas-shell.css").read_text(encoding="utf-8")
+        cls.css = css
+        match = re.search(r'<button id="rhAgentToggle".*?</button>', cls.html, re.S)
+        if not match:
+            raise AssertionError("找不到入口按钮 #rhAgentToggle 的标记")
+        cls.toggle = match.group(0)
+        # 只看“减少动态效果”那一段，避免关键词在别处命中造成假通过。
+        cls.reduced = re.search(r"@media\(prefers-reduced-motion:reduce\)\s*\{(.*?)\n\}", css, re.S).group(1)
+
+    def test_entry_is_a_ball_with_two_dot_eyes(self):
+        self.assertIn('class="rh-agent-ball"', self.toggle)
+        self.assertIn('class="rh-agent-eyes"', self.toggle)
+        self.assertEqual(2, len(re.findall(r"<i></i>", self.toggle)), "必须正好两只眼睛")
+
+    def test_sparkles_icon_is_gone(self):
+        # 换成小球后不该再残留旧图标，否则 lucide 会把它画在球上。
+        self.assertNotIn("data-lucide", self.toggle)
+        self.assertNotIn("rh-agent-face", self.html)
+
+    def test_three_animations_are_defined(self):
+        for name in ("rh-agent-bob", "rh-agent-blink", "rh-agent-gaze"):
+            self.assertIn(f"@keyframes {name}", self.css, f"缺少 {name} 关键帧，小球会变成静止图形")
+            self.assertIn(f"animation:rh-agent", self.css)
+
+    def test_open_state_stops_the_ball_and_looks_up(self):
+        self.assertIn('.rh-agent-toggle[aria-expanded="true"] .rh-agent-ball', self.css)
+        self.assertIn('.rh-agent-toggle[aria-expanded="true"] .rh-agent-eyes', self.css)
+        self.assertIn("animation-play-state:paused", self.css)
+
+    def test_reduced_motion_disables_ball_motion(self):
+        for selector in (".rh-agent-ball", ".rh-agent-eyes", ".rh-agent-eyes i"):
+            self.assertIn(selector, self.reduced, f"{selector} 未纳入减少动态效果降级")
+
+    def test_mobile_breakpoint_shrinks_the_ball(self):
+        self.assertIn(".rh-agent-ball { width:50px; height:50px; }", self.css)
+
+
 if __name__ == "__main__":
     unittest.main()
