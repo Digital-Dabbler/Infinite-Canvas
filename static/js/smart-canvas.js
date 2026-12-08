@@ -428,7 +428,7 @@ let settings = {
     provider_id:'',
     model:'',
     ratio:'square',
-    resolution:'2k',
+    resolution:'1k',
     customRatio:'',
     customRatioWidth:'',
     customRatioHeight:'',
@@ -1407,6 +1407,34 @@ function loadRecentSmartSettings(){
 function saveRecentSmartSettings(){
     localStorage.setItem(RECENT_SMART_SETTINGS_KEY, JSON.stringify(recentSmartSettingsByMode));
 }
+// 分辨率默认值从 2k 改成 1k 之后，旧画布和浏览器缓存里躺着的「2k」其实是以前的默认值。
+// 每张画布只在第一次打开时降一次，并在 canvas.settings 里留标记；之后用户主动选 2k 不会被改回来。
+function migrateStoredImageResolutionDefault(){
+    try {
+        const stored = canvas && canvas.settings;
+        if(!stored || stored.resolutionDefaultMigrated === true) return false;
+        let changed = false;
+        const downgrade = target => {
+            if(target && typeof target === 'object' && String(target.resolution || '').toLowerCase() === '2k'){
+                target.resolution = '1k';
+                changed = true;
+            }
+        };
+        downgrade(stored);
+        downgrade(settings);
+        downgrade(canvasDefaultSmartSettings);
+        Object.keys(recentSmartSettingsByMode || {}).forEach(key => {
+            downgrade(recentSmartSettingsByMode[key]);
+        });
+        if(changed) saveRecentSmartSettings();
+        // 标记要写进会被保存的那份设置里，否则下次打开又会把用户主动选的 2k 降掉。
+        stored.resolutionDefaultMigrated = true;
+        if(canvasDefaultSmartSettings) canvasDefaultSmartSettings.resolutionDefaultMigrated = true;
+        return changed;
+    } catch(e) {
+        return false;
+    }
+}
 function recentSmartSettingsForMode(modeKey=''){
     const key = modeKey || recentSmartSettingsByMode.__lastKey || smartSettingsModeKey(settings);
     const saved = recentSmartSettingsByMode[key];
@@ -1874,6 +1902,9 @@ function smartFreshImageResolution(source){
     const capability = imageModelCapabilityFor(source?.provider_id || '', source?.model || '');
     const field = videoCapabilityField(capability, 'resolution');
     const options = videoCapabilityOptions(field);
+    // 默认落在 1k：出图更快、成本更低，要高清再手动往上选。
+    const oneK = options.find(option => String(option.value || '').toLowerCase() === '1k');
+    if(oneK) return String(oneK.value);
     const twoK = options.find(option => String(option.value || '').toLowerCase() === '2k');
     if(twoK) return String(twoK.value);
     if(capability?.discovered && field) return String(field.default ?? options[0]?.value ?? source?.resolution ?? '1k');
@@ -9178,6 +9209,7 @@ async function loadCanvas(){
         });
         canvasDefaultSmartSettings = cloneSmartSettings(settings);
         loadRecentSmartSettings();
+        if(migrateStoredImageResolutionDefault()) scheduleSave();
         if(settings.comfy_workflow && !settings.comfyWorkflow) settings.comfyWorkflow = settings.comfy_workflow;
         if(settings.comfy_params && !settings.comfyParams) settings.comfyParams = settings.comfy_params;
         updateProviderModels();
