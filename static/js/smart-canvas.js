@@ -1640,7 +1640,7 @@ function normalizeLegacySmartNode(node){
     if(!node || typeof node !== 'object') return node;
     if(node.type === 'smart-group'){
         node.type = legacyGenerationNodeType(node);
-        node.title = isSmartVideoGenerationNode(node) ? '视频生成' : '图片生成';
+        node.title = isSmartVideoGenerationNode(node) ? '视频生成' : imageNodeTitleLabel(node);
         node.activeImageIndex = Math.max(0, Math.min((node.images || []).length - 1, Number(node.activeImageIndex) || 0));
         delete node.items;
     }
@@ -11157,6 +11157,32 @@ function imageNameBadgeHtml(img, options={}){
     const outsideClass = options.outside ? ' image-name-badge-outside' : '';
     return `<span class="image-name-badge${outsideClass}" data-image-name="1" title="${escapeAttr(label)}">${escapeHtml(label)}</span>`;
 }
+// 图片生成节点的标题跟随当前显示的那张图：上传/素材图用图片名；
+// 模型出的图名字是 online_xxx 这类系统名，换成人能读的「生成时间 · 第几张」，
+// 否则一张画布里几十个节点全叫「图片生成」，@ 的时候分不清谁是谁。
+const SYSTEM_IMAGE_NAME_RE = /^(online|tmp_ai_ref|tmp|canvas)_[0-9a-z-]{6,}$/i;
+function imageBatchTimeLabel(img){
+    const stamp = Number(img?.canvasBatchStartedAt);
+    if(!Number.isFinite(stamp) || stamp <= 0) return '';
+    const date = new Date(stamp);
+    if(Number.isNaN(date.getTime())) return '';
+    return `${String(date.getHours()).padStart(2,'0')}:${String(date.getMinutes()).padStart(2,'0')}`;
+}
+function imageNodeTitleLabel(node){
+    const images = (node && node.images) || [];
+    const total = images.length;
+    if(!total) return '图片生成';
+    const index = Math.max(0, Math.min(total - 1, Number(node.activeImageIndex) || 0));
+    const img = images[index] || {};
+    const fromUrl = String(img.url || '').split('?')[0].split('/').pop() || '';
+    const rawName = String(img.name || fromUrl).trim();
+    const base = rawName.replace(/\.[a-z0-9]{1,5}$/i, '');
+    const systemNamed = !img.name || SYSTEM_IMAGE_NAME_RE.test(base) || /^[0-9a-f]{10,}$/i.test(base);
+    if(base && !systemNamed) return base;
+    const time = imageBatchTimeLabel(img);
+    if(time) return total > 1 ? `${time} · ${index + 1}/${total}` : time;
+    return total > 1 ? `第 ${index + 1}/${total} 张` : '图片生成';
+}
 function thumbDisplaySize(img, maxSize){
     const limit = Math.max(28, Math.round(Number(maxSize) || 96));
     const size = mediaLayoutSize(img);
@@ -15929,10 +15955,12 @@ function render(){
         .map(node => {
         if(isCanvasOrganizerNode(node)) return {node, html:canvasOrganizerHtml(node)};
         const imgs = node.images || [];
+        // 标题是派生值：跟着当前显示的图片走，翻页/换图后立即反映到节点头和助手那边。
+        if(isSmartImageGenerationNode(node) && imgs.length) node.title = imageNodeTitleLabel(node);
         const isBackgroundRemoval = isSmartBackgroundRemovalNode(node);
         const isTranslucentMatting = isSmartTranslucentMattingNode(node);
         const isErase = isSmartEraseNode(node);
-        const title = isSmart3dDirectorNode(node) ? (node.title || tr('smart.directorNodeTitle') || '3D导演台') : node.type === 'smart-group' ? (node.title === '万能分组' ? '智能分组' : (node.title || '智能分组')) : node.type === 'smart-prompt' ? tr('smart.textNode') : node.type === 'smart-loop' ? '循环' : isSmartPromptMattingNode(node) ? tr('smart.mattingTargeted') : isTranslucentMatting ? tr('smart.translucentProduct') : isBackgroundRemoval ? tr('smart.removeBackground') : isErase ? (isSmartRemoveRedrawNode(node) ? tr('smart.removeRedraw') : tr('smart.erase')) : isSmartComfyUpscaleNode(node) ? tr('smart.comfyUpscaleOutputMain') : isSmartPsdNode(node) ? escapeHtml(node.title || tr('smart.psd.nodeTitle')) : isSmartVideoGenerationNode(node) ? '视频生成' : isSmartImageGenerationNode(node) ? '图片生成' : isSmartUploadNode(node) ? uploadNodeLabel(uploadMediaKindForNode(node)) : (imgs.length ? '上传' : escapeHtml(tr('smart.createImportNode')));
+        const title = isSmart3dDirectorNode(node) ? (node.title || tr('smart.directorNodeTitle') || '3D导演台') : node.type === 'smart-group' ? (node.title === '万能分组' ? '智能分组' : (node.title || '智能分组')) : node.type === 'smart-prompt' ? tr('smart.textNode') : node.type === 'smart-loop' ? '循环' : isSmartPromptMattingNode(node) ? tr('smart.mattingTargeted') : isTranslucentMatting ? tr('smart.translucentProduct') : isBackgroundRemoval ? tr('smart.removeBackground') : isErase ? (isSmartRemoveRedrawNode(node) ? tr('smart.removeRedraw') : tr('smart.erase')) : isSmartComfyUpscaleNode(node) ? tr('smart.comfyUpscaleOutputMain') : isSmartPsdNode(node) ? escapeHtml(node.title || tr('smart.psd.nodeTitle')) : isSmartVideoGenerationNode(node) ? '视频生成' : isSmartImageGenerationNode(node) ? (node.title || '图片生成') : isSmartUploadNode(node) ? uploadNodeLabel(uploadMediaKindForNode(node)) : (imgs.length ? '上传' : escapeHtml(tr('smart.createImportNode')));
         const scale = nodeScale(node);
         const layout = imageLayout(imgs, scale, node);
         const isPrompt = node.type === 'smart-prompt';
@@ -18199,7 +18227,7 @@ function clearNodeMediaBeforeDelete(id){
     node.pending = 0;
     node.running = false;
     node.activeImageIndex = 0;
-    node.title = isSmartVideoGenerationNode(node) ? '视频生成' : isSmartImageGenerationNode(node) ? '图片生成' : tr('smart.createImportNode');
+    node.title = isSmartVideoGenerationNode(node) ? '视频生成' : isSmartImageGenerationNode(node) ? imageNodeTitleLabel(node) : tr('smart.createImportNode');
     delete node.w;
     delete node.h;
     const history = historyGroupForNode(node);
@@ -18400,7 +18428,7 @@ function deleteImage(id, imageIndex){
     pushUndo();
     node.images = (node.images || []).filter((_, index) => index !== imageIndex);
     node.activeImageIndex = Math.max(0, Math.min(Number(node.activeImageIndex) || 0, node.images.length - 1));
-    if(isSmartGenerationNode(node)) node.title = isSmartVideoGenerationNode(node) ? '视频生成' : '图片生成';
+    if(isSmartGenerationNode(node)) node.title = isSmartVideoGenerationNode(node) ? '视频生成' : imageNodeTitleLabel(node);
     else if(node.images.length <= 1) node.title = node.images.length ? '上传' : tr('smart.createImportNode');
     if(selectedImage.nodeId === id) selectedImage = {nodeId:id, index:Math.min(selectedImage.index, node.images.length - 1)};
     if(selectedImage.index < 0) selectedImage = {nodeId:'', index:-1};
@@ -25792,7 +25820,7 @@ function finalizePendingNode(pendingNode, urls, meta, kind='image'){
     pendingNode.activeImageIndex = pendingNode.images.length ? Math.max(0, Math.min(pendingNode.images.length - 1, isSmartGenerationNode(pendingNode) ? appendedAt : 0)) : 0;
     markSmartNodeComplete(pendingNode, meta);
     pendingNode.outputKind = kind;
-    if(isSmartGenerationNode(pendingNode)) pendingNode.title = isSmartVideoGenerationNode(pendingNode) ? '视频生成' : '图片生成';
+    if(isSmartGenerationNode(pendingNode)) pendingNode.title = isSmartVideoGenerationNode(pendingNode) ? '视频生成' : imageNodeTitleLabel(pendingNode);
     else if(imgs.length > 1) pendingNode.title = kind === 'video' ? 'Videos' : kind === 'audio' ? 'Audios' : kind === 'text' ? 'Texts' : 'Group';
     else pendingNode.title = kind === 'video' ? 'Video' : kind === 'audio' ? 'Audio' : kind === 'text' ? 'Text' : kind === 'file' ? 'File' : 'Image';
     pendingNode.scale = mediaNodeDefaultScale(pendingNode);
@@ -26252,7 +26280,7 @@ function replaceOutputsToNodeWithHistory(node, additions, kind='image', meta=nul
         node.activeImageIndex = existing.length;
         markSmartNodeComplete(node, meta);
         node.outputKind = kind;
-        node.title = isSmartVideoGenerationNode(node) ? '视频生成' : '图片生成';
+        node.title = isSmartVideoGenerationNode(node) ? '视频生成' : imageNodeTitleLabel(node);
         if(meta) attachRunMeta(node, meta);
         selectedImage = {nodeId:node.id, index:node.activeImageIndex};
         return next;
@@ -28202,7 +28230,7 @@ function finalizeSmartPendingTask(node, taskId, images, kind='image'){
         node.runElapsedMs = Math.max(0, node.runFinishedAt - Number(node.runStartedAt || node.runFinishedAt));
         node.runTimerHidden = false;
         node.running = false;
-        node.title = isSmartGenerationResultKind(node, kind) ? (isSmartVideoGenerationNode(node) ? '视频生成' : '图片生成') : (node.images.length > 1 ? (kind === 'video' ? 'Videos' : kind === 'audio' ? 'Audios' : kind === 'text' ? 'Texts' : 'Group') : (kind === 'video' ? 'Video' : kind === 'audio' ? 'Audio' : kind === 'text' ? 'Text' : 'Image'));
+        node.title = isSmartGenerationResultKind(node, kind) ? (isSmartVideoGenerationNode(node) ? '视频生成' : (isSmartImageGenerationNode(node) ? imageNodeTitleLabel(node) : '图片生成')) : (node.images.length > 1 ? (kind === 'video' ? 'Videos' : kind === 'audio' ? 'Audios' : kind === 'text' ? 'Texts' : 'Group') : (kind === 'video' ? 'Video' : kind === 'audio' ? 'Audio' : kind === 'text' ? 'Text' : 'Image'));
         if(isSmartGenerationResultKind(node, kind)) node.scale = MEDIA_NODE_DEFAULT_SCALE;
         else if(node.images.length > 1 && (!Number.isFinite(Number(node.scale)) || Number(node.scale) === MEDIA_NODE_DEFAULT_SCALE || Number(node.scale) === MEDIA_GROUP_PREVIOUS_DEFAULT_SCALE)) node.scale = MEDIA_GROUP_DEFAULT_SCALE;
         else node.scale = mediaNodeDefaultScale(node);

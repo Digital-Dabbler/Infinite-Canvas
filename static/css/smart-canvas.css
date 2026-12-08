@@ -197,6 +197,9 @@ body.smart-node-drag .image-wrap:hover .image-resolution-badge { opacity:0 !impo
 .image-node.selected { outline:0; }
 .node-role-label { position:absolute; left:0; top:-28px; z-index:10; height:22px; max-width:100%; display:inline-flex; align-items:center; gap:6px; padding:0 8px; border:1px solid var(--line); border-radius:8px; background:color-mix(in srgb, var(--panel) 92%, transparent); color:var(--muted); box-shadow:0 8px 20px rgba(15,23,42,.1); backdrop-filter:blur(12px); font-size:calc(10.5px * var(--canvas-font-scale, 1)); font-weight:800; line-height:1; white-space:nowrap; opacity:0; transform:translateY(2px); pointer-events:none; transition:opacity .14s ease, transform .14s ease; }
 .node-role-label i,.node-role-label svg { width:13px; height:13px; flex:0 0 auto; }
+    /* 角标现在会显示图片名，长文件名必须收敛在节点宽度内，不能溢出到画布上。 */
+    .node-role-label { overflow:hidden; }
+    .node-role-label span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .image-node.selected > .node-role-label { opacity:1; transform:translateY(0); }
 .media-upload-node > .node-role-label { opacity:.88; transform:translateY(0); }
 .image-node.dragging > .node-role-label { opacity:0 !important; }
