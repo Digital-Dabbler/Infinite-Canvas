@@ -428,7 +428,7 @@ let settings = {
     provider_id:'',
     model:'',
     ratio:'square',
-    resolution:'2k',
+    resolution:'1k',
     customRatio:'',
     customRatioWidth:'',
     customRatioHeight:'',
@@ -1407,6 +1407,34 @@ function loadRecentSmartSettings(){
 function saveRecentSmartSettings(){
     localStorage.setItem(RECENT_SMART_SETTINGS_KEY, JSON.stringify(recentSmartSettingsByMode));
 }
+// 分辨率默认值从 2k 改成 1k 之后，旧画布和浏览器缓存里躺着的「2k」其实是以前的默认值。
+// 每张画布只在第一次打开时降一次，并在 canvas.settings 里留标记；之后用户主动选 2k 不会被改回来。
+function migrateStoredImageResolutionDefault(){
+    try {
+        const stored = canvas && canvas.settings;
+        if(!stored || stored.resolutionDefaultMigrated === true) return false;
+        let changed = false;
+        const downgrade = target => {
+            if(target && typeof target === 'object' && String(target.resolution || '').toLowerCase() === '2k'){
+                target.resolution = '1k';
+                changed = true;
+            }
+        };
+        downgrade(stored);
+        downgrade(settings);
+        downgrade(canvasDefaultSmartSettings);
+        Object.keys(recentSmartSettingsByMode || {}).forEach(key => {
+            downgrade(recentSmartSettingsByMode[key]);
+        });
+        if(changed) saveRecentSmartSettings();
+        // 标记要写进会被保存的那份设置里，否则下次打开又会把用户主动选的 2k 降掉。
+        stored.resolutionDefaultMigrated = true;
+        if(canvasDefaultSmartSettings) canvasDefaultSmartSettings.resolutionDefaultMigrated = true;
+        return changed;
+    } catch(e) {
+        return false;
+    }
+}
 function recentSmartSettingsForMode(modeKey=''){
     const key = modeKey || recentSmartSettingsByMode.__lastKey || smartSettingsModeKey(settings);
     const saved = recentSmartSettingsByMode[key];
@@ -1640,7 +1668,7 @@ function normalizeLegacySmartNode(node){
     if(!node || typeof node !== 'object') return node;
     if(node.type === 'smart-group'){
         node.type = legacyGenerationNodeType(node);
-        node.title = isSmartVideoGenerationNode(node) ? '视频生成' : '图片生成';
+        node.title = isSmartVideoGenerationNode(node) ? '视频生成' : imageNodeTitleLabel(node);
         node.activeImageIndex = Math.max(0, Math.min((node.images || []).length - 1, Number(node.activeImageIndex) || 0));
         delete node.items;
     }
@@ -1874,6 +1902,9 @@ function smartFreshImageResolution(source){
     const capability = imageModelCapabilityFor(source?.provider_id || '', source?.model || '');
     const field = videoCapabilityField(capability, 'resolution');
     const options = videoCapabilityOptions(field);
+    // 默认落在 1k：出图更快、成本更低，要高清再手动往上选。
+    const oneK = options.find(option => String(option.value || '').toLowerCase() === '1k');
+    if(oneK) return String(oneK.value);
     const twoK = options.find(option => String(option.value || '').toLowerCase() === '2k');
     if(twoK) return String(twoK.value);
     if(capability?.discovered && field) return String(field.default ?? options[0]?.value ?? source?.resolution ?? '1k');
@@ -2777,14 +2808,22 @@ function imageLayout(images, scale=1, node=null){
     // 让盒子贴合合成图本身——端口/删除按钮/缩放手柄才会贴着图边缘，而不是钉在方形盒边角离图很远；
     // pending/失败态没有 psd 尺寸可依据，保持创建时的显式 w/h（420×420 方形占位）不变。
     if(isSmartPsdNode(node)){
-        const psdBoxW = Math.max(48, Math.round(Number(node.w) || 420));
+        // 下限 460：这是「画布 + 抽屉」并排的面板，再窄就不是压缩而是互相挤死（画布只剩一条缝）。
+        const psdBoxW = Math.max(460, Math.round(Number(node.w) || 620));
         const psdSize = node.psd && node.psd.size;
         const psdSrcW = Number(psdSize?.width) || 0;
         const psdSrcH = Number(psdSize?.height) || 0;
-        const psdBoxH = psdSrcW > 0 && psdSrcH > 0
-            ? Math.max(48, Math.round(psdBoxW * psdSrcH / psdSrcW))
-            : Math.max(48, Math.round(Number(node.h) || 420));
-        return {cols:1, rows:1, width:psdBoxW, height:psdBoxH, thumb:Math.round(96 * (Number.isFinite(scale) && scale > 0 ? scale : 1)), single:true};
+        if(psdSrcW > 0 && psdSrcH > 0){
+            // 有拆分结果时，盒高由「画布实际可用宽度」反推：抽屉展开会占掉一列，
+            // 若仍按整体盒宽算高，contain 后画布上下会留出大片棋盘空带（图变窄、盒没变短）。
+            // 抽屉开关是本地视图态，因此节点高度也只在本机视图变化，不写回 node.h。
+            const psdDrawer = psdDrawerNodeId === node.id ? PSD_DRAWER_W + 8 : 0;
+            const psdInner = Math.max(120, psdBoxW - PSD_NODE_PAD * 2 - psdDrawer);
+            const psdChrome = PSD_NODE_PAD * 2 + PSD_NODE_HEAD_H + PSD_NODE_BAR_H + PSD_NODE_GAP * 2;
+            // 下限 160：卡片要容纳标题栏 + 操作条，极端长图不能把画布压成一条缝。
+            return {cols:1, rows:1, width:psdBoxW, height:Math.max(160, Math.round(psdInner * psdSrcH / psdSrcW) + psdChrome), thumb:Math.round(96 * (Number.isFinite(scale) && scale > 0 ? scale : 1)), single:true};
+        }
+        return {cols:1, rows:1, width:psdBoxW, height:Math.max(140, Math.round(Number(node.h) || 440)), thumb:Math.round(96 * (Number.isFinite(scale) && scale > 0 ? scale : 1)), single:true};
     }
     if(node?.type === 'smart-group'){
         const groupThumbLayout = smartGroupThumbLayout(node);
@@ -9170,6 +9209,7 @@ async function loadCanvas(){
         });
         canvasDefaultSmartSettings = cloneSmartSettings(settings);
         loadRecentSmartSettings();
+        if(migrateStoredImageResolutionDefault()) scheduleSave();
         if(settings.comfy_workflow && !settings.comfyWorkflow) settings.comfyWorkflow = settings.comfy_workflow;
         if(settings.comfy_params && !settings.comfyParams) settings.comfyParams = settings.comfy_params;
         updateProviderModels();
@@ -11149,6 +11189,32 @@ function imageNameBadgeHtml(img, options={}){
     const outsideClass = options.outside ? ' image-name-badge-outside' : '';
     return `<span class="image-name-badge${outsideClass}" data-image-name="1" title="${escapeAttr(label)}">${escapeHtml(label)}</span>`;
 }
+// 图片生成节点的标题跟随当前显示的那张图：上传/素材图用图片名；
+// 模型出的图名字是 online_xxx 这类系统名，换成人能读的「生成时间 · 第几张」，
+// 否则一张画布里几十个节点全叫「图片生成」，@ 的时候分不清谁是谁。
+const SYSTEM_IMAGE_NAME_RE = /^(online|tmp_ai_ref|tmp|canvas)_[0-9a-z-]{6,}$/i;
+function imageBatchTimeLabel(img){
+    const stamp = Number(img?.canvasBatchStartedAt);
+    if(!Number.isFinite(stamp) || stamp <= 0) return '';
+    const date = new Date(stamp);
+    if(Number.isNaN(date.getTime())) return '';
+    return `${String(date.getHours()).padStart(2,'0')}:${String(date.getMinutes()).padStart(2,'0')}`;
+}
+function imageNodeTitleLabel(node){
+    const images = (node && node.images) || [];
+    const total = images.length;
+    if(!total) return '图片生成';
+    const index = Math.max(0, Math.min(total - 1, Number(node.activeImageIndex) || 0));
+    const img = images[index] || {};
+    const fromUrl = String(img.url || '').split('?')[0].split('/').pop() || '';
+    const rawName = String(img.name || fromUrl).trim();
+    const base = rawName.replace(/\.[a-z0-9]{1,5}$/i, '');
+    const systemNamed = !img.name || SYSTEM_IMAGE_NAME_RE.test(base) || /^[0-9a-f]{10,}$/i.test(base);
+    if(base && !systemNamed) return base;
+    const time = imageBatchTimeLabel(img);
+    if(time) return total > 1 ? `${time} · ${index + 1}/${total}` : time;
+    return total > 1 ? `第 ${index + 1}/${total} 张` : '图片生成';
+}
 function thumbDisplaySize(img, maxSize){
     const limit = Math.max(28, Math.round(Number(maxSize) || 96));
     const size = mediaLayoutSize(img);
@@ -12079,6 +12145,11 @@ function psdContainBox(boxW, boxH, w, h){
     const scale = Math.min(bw / iw, bh / ih);
     return {width:Math.max(1, Math.round(iw * scale)), height:Math.max(1, Math.round(ih * scale))};
 }
+function psdLayerFlipStyle(layer){
+    const fx = layer?.flipX === true ? -1 : 1;
+    const fy = layer?.flipY === true ? -1 : 1;
+    return fx === 1 && fy === 1 ? '' : `;transform:scale(${fx},${fy});transform-origin:center center`;
+}
 function psdStackHtml(psd, options={}){
     const size = psd?.size || {width:1, height:1};
     const layers = Array.isArray(psd?.layers) ? psd.layers : [];
@@ -12096,7 +12167,7 @@ function psdStackHtml(psd, options={}){
             const fh = Math.max(1, Number(options.fitH));
             sizeStyle = `aspect-ratio:${ratio};width:${(box.width / fw * 100).toFixed(4)}%;height:${(box.height / fh * 100).toFixed(4)}%`;
         } else {
-            // 编辑弹窗舞台保持像素值：弹窗有自己的 resize 监听会重新渲染，且舞台容器高度确定。
+            // 编辑弹窗舞台与节点画布用像素值：容器高度确定，由渲染侧 contain 计算后给死。
             sizeStyle = `aspect-ratio:${ratio};width:${box.width}px;height:${box.height}px`;
         }
     }
@@ -12108,25 +12179,161 @@ function psdStackHtml(psd, options={}){
     const layerImgs = layers.map((layer, index) => {
         const visible = layer.visible !== false;
         const selected = options.interactive && options.selectedLayerId === layer.id ? ' psd-layer-selected' : '';
-        return `<img class="psd-layer${selected}" data-psd-layer-id="${escapeAttr(layer.id || '')}" src="${escapeAttr(layer.url || '')}" alt="${escapeAttr(layer.name || '')}" title="${escapeAttr(layer.name || '')}" draggable="false" style="${psdLayerPositionStyle(layer, size)};z-index:${index + 1};${visible ? '' : 'display:none;'}">`;
+        const style = `${psdLayerPositionStyle(layer, size)};z-index:${index + 1}${psdLayerFlipStyle(layer)};${visible ? '' : 'display:none;'}`;
+        return `<img class="psd-layer${selected}" data-psd-layer-id="${escapeAttr(layer.id || '')}" src="${escapeAttr(layer.url || '')}" alt="${escapeAttr(layer.name || '')}" title="${escapeAttr(layer.name || '')}" draggable="false" style="${style}">`;
     }).join('');
-    return `<div class="psd-stack${interactive}"${options.id ? ` id="${options.id}"` : ''} style="${sizeStyle}">${compareBase}${layerImgs}</div>`;
+    const attrs = options.attrs ? ` ${options.attrs}` : '';
+    return `<div class="psd-stack${interactive}"${options.id ? ` id="${options.id}"` : ''}${attrs} style="${sizeStyle}">${compareBase}${layerImgs}${options.overlayHtml || ''}</div>`;
+}
+// —— 图层拆分节点：画布内可交互的分层输出端点 ——
+// 坐标唯一事实源是 node.psd.size（原图像素）；图层 x/y/width/height 都以它为单位，
+// 交互只做「容器像素 ↔ 原图像素」换算，绝不引入第二套坐标，也不把视图态写进节点。
+var psdSelected = psdSelected || {nodeId:'', layerId:''};
+var psdDrawerNodeId = psdDrawerNodeId || '';
+var psdNodeGesture = null;
+var psdMergeTimers = psdMergeTimers || new Map();
+var psdMergeInFlight = psdMergeInFlight || new Set();
+var psdLayersExporting = psdLayersExporting || new Set();
+var psdMergeFailed = psdMergeFailed || new Set();
+// 与 CSS 的 .psd-card 布局一一对应：padding 8 / gap 6 / 标题栏 20 / 操作条 26 / 抽屉 168。
+const PSD_NODE_HEAD_H = 20;
+const PSD_NODE_BAR_H = 26;
+const PSD_NODE_PAD = 8;
+const PSD_NODE_GAP = 6;
+const PSD_DRAWER_W = 184;
+const PSD_HANDLE_DIRS = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+function psdSelectedLayerIdFor(node){
+    return node && psdSelected.nodeId === node.id ? psdSelected.layerId : '';
+}
+function psdSelectedLayer(node){
+    const id = psdSelectedLayerIdFor(node);
+    return id ? (node?.psd?.layers || []).find(layer => layer.id === id) || null : null;
+}
+function psdNodeStem(node){
+    const sourceName = String(node?.psd?.source?.name || '').trim();
+    const fromSource = sourceName.replace(/\.[^.]+$/, '').trim();
+    if(fromSource) return fromSource;
+    const title = String(node?.title || '').trim();
+    const fromTitle = title.replace(/_?图层(拆分)?$/, '').trim();
+    return fromTitle || tr('smart.psd.nodeTitle');
+}
+function psdNodeStageBox(node, layout){
+    // 节点盒扣除内边距、标题栏、操作条与两条 gap，再扣掉展开的抽屉，剩下的才是画布盒；
+    // 原图按 contain 放进这个盒子，长图短图都按统一比例居中，不会被拉伸。
+    const drawer = psdDrawerNodeId === node?.id ? PSD_DRAWER_W + 8 : 0;
+    const boxW = Math.max(40, (Number(layout?.width) || 480) - PSD_NODE_PAD * 2 - drawer);
+    const boxH = Math.max(40, (Number(layout?.height) || 440) - PSD_NODE_PAD * 2 - PSD_NODE_HEAD_H - PSD_NODE_BAR_H - PSD_NODE_GAP * 2);
+    return psdContainBox(boxW, boxH, node?.psd?.size?.width, node?.psd?.size?.height);
+}
+function psdSelectionHtml(node){
+    const layer = psdSelectedLayer(node);
+    if(!layer) return '';
+    const size = node.psd?.size || {width:1, height:1};
+    const handles = PSD_HANDLE_DIRS.map(dir => `<span class="psd-sel-handle" data-psd-handle="${dir}" data-psd-dir="${dir}"></span>`).join('');
+    return `<div class="psd-sel-box" data-psd-sel-box style="${psdLayerPositionStyle(layer, size)}">${handles}</div>`;
+}
+function psdSelToolsHtml(node){
+    if(!psdSelectedLayer(node)) return '';
+    // 工具条钉在画布底部居中：跟随选中框会在贴边时被裁，也让点击目标随图层跳动。
+    return `<div class="psd-float">
+        <button type="button" data-psd-op="flip-x" title="${escapeAttr(tr('smart.psd.flipX'))}" aria-label="${escapeAttr(tr('smart.psd.flipX'))}"><i data-lucide="flip-horizontal-2"></i></button>
+        <button type="button" data-psd-op="flip-y" title="${escapeAttr(tr('smart.psd.flipY'))}" aria-label="${escapeAttr(tr('smart.psd.flipY'))}"><i data-lucide="flip-vertical-2"></i></button>
+        <span class="psd-float-sep"></span>
+        <button type="button" data-psd-op="reset" title="${escapeAttr(tr('smart.psd.resetBox'))}" aria-label="${escapeAttr(tr('smart.psd.resetBox'))}"><i data-lucide="maximize"></i></button>
+    </div>`;
+}
+function psdRowThumbHtml(layer, size){
+    const url = String(layer?.url || '');
+    if(!url) return '<span class="psd-row-thumb"></span>';
+    // 图层图是整幅画布大小、大量像素透明：整图 cover/contain 都会缩成一片黑。
+    // 正确做法是把「图层自己的包围盒」放大到铺满缩略图——缩略图裁切盒用包围盒宽高比，
+    // 内部整图按 画布/包围盒 的百分比反向偏移，正好只露出这一层的内容。
+    const sw = Math.max(1, Number(size?.width) || 1);
+    const sh = Math.max(1, Number(size?.height) || 1);
+    const lw = Math.max(1, Number(layer.width) || sw);
+    const lh = Math.max(1, Number(layer.height) || sh);
+    const left = Math.min(0, Number(layer.x) || 0);
+    const top = Math.min(0, Number(layer.y) || 0);
+    const imgW = (sw / lw * 100).toFixed(3);
+    const imgH = (sh / lh * 100).toFixed(3);
+    const imgL = (-left / lw * 100).toFixed(3);
+    const imgT = (-top / lh * 100).toFixed(3);
+    const flip = layer?.flipX === true || layer?.flipY === true
+        ? `;transform:scale(${layer?.flipX === true ? -1 : 1},${layer?.flipY === true ? -1 : 1})`
+        : '';
+    return `<span class="psd-row-thumb"><span class="psd-row-crop" style="aspect-ratio:${lw}/${lh}"><img src="${escapeAttr(url)}" alt="" loading="lazy" decoding="async" draggable="false" style="width:${imgW}%;height:${imgH}%;left:${imgL}%;top:${imgT}%${flip}"></span></span>`;
+}
+function psdDrawerRowsHtml(node){
+    const layers = Array.isArray(node.psd?.layers) ? node.psd.layers : [];
+    const selectedId = psdSelectedLayerIdFor(node);
+    // 列表自上而下 = 顶层在上；layers[0] 恒为底图，所以倒序渲染。
+    return layers.map((layer, index) => ({layer, index})).reverse().map(({layer, index}) => {
+        const visible = layer.visible !== false;
+        const selected = selectedId === layer.id ? ' selected' : '';
+        return `<div class="psd-drawer-row${selected}" data-psd-row-id="${escapeAttr(layer.id || '')}">
+            ${psdRowThumbHtml(layer, node.psd?.size)}
+            <span class="psd-drawer-name" data-psd-rename="${escapeAttr(layer.id || '')}" title="${escapeAttr(layer.name || '')} · ${escapeAttr(tr('smart.psd.renameHint'))}">${escapeHtml(layer.name || '')}</span>
+            <span class="psd-drawer-order">
+                <button type="button" data-psd-row-op="up" title="${escapeAttr(tr('smart.psd.moveUp'))}" ${index >= layers.length - 1 || layer.isBase ? 'disabled' : ''}><i data-lucide="chevron-up"></i></button>
+                <button type="button" data-psd-row-op="down" title="${escapeAttr(tr('smart.psd.moveDown'))}" ${index <= 0 || layer.isBase ? 'disabled' : ''}><i data-lucide="chevron-down"></i></button>
+            </span>
+            <button type="button" class="psd-drawer-eye" data-psd-row-op="toggle" title="${escapeAttr(visible ? tr('smart.psd.hide') : tr('smart.psd.show'))}"><i data-lucide="${visible ? 'eye' : 'eye-off'}"></i></button>
+        </div>`;
+    }).join('');
+}
+function psdDrawerHtml(node){
+    const layers = Array.isArray(node.psd?.layers) ? node.psd.layers : [];
+    return `<div class="psd-drawer" data-psd-drawer>
+        <div class="psd-drawer-head"><span>${escapeHtml(tr('smart.psd.layerTag'))} <b>${layers.length}</b></span><span class="psd-drawer-spacer"></span><button type="button" data-psd-action="drawer-close" title="${escapeAttr(tr('smart.psd.collapse'))}" aria-label="${escapeAttr(tr('smart.psd.collapse'))}"><i data-lucide="chevron-left"></i></button></div>
+        <div class="psd-drawer-list">${psdDrawerRowsHtml(node)}</div>
+    </div>`;
+}
+function psdCardHeadHtml(node){
+    const layers = Array.isArray(node.psd?.layers) ? node.psd.layers : [];
+    const exported = node?.psd?.exportedFile;
+    const drawerOpen = psdDrawerNodeId === node.id;
+    const link = exported?.url
+        ? `<a class="psd-head-link" href="${escapeAttr(exported.url)}" target="_blank" rel="noopener" data-psd-action="open-exported" title="${escapeAttr(exported.name || tr('smart.psd.export'))}"><i data-lucide="file-check-2"></i></a>`
+        : '';
+    // 图层抽屉开关放在标题栏最右侧：它开的抽屉就在右下，按钮跟它贴边才顺手；
+    // 左端留给文件名，标题栏读起来才像「这个作品 + 操作」，而不是一排并列控件。
+    return `<div class="psd-card-head">
+        <span class="psd-head-name" title="${escapeAttr(psdNodeStem(node))}">${escapeHtml(psdNodeStem(node))}</span>
+        <span class="psd-head-tag">${escapeHtml(tr('smart.psd.layerTag'))}</span>
+        <span class="psd-head-count">${layers.length}</span>
+        <span class="psd-head-spacer"></span>
+        ${link}
+        <button type="button" class="psd-head-btn" data-psd-action="open-editor" title="${escapeAttr(tr('smart.psd.openEditor'))}" aria-label="${escapeAttr(tr('smart.psd.openEditor'))}"><i data-lucide="maximize-2"></i></button>
+        <button type="button" class="psd-head-ico${drawerOpen ? ' active' : ''}" data-psd-action="drawer-toggle" title="${escapeAttr(drawerOpen ? tr('smart.psd.collapse') : tr('smart.psd.openDrawer'))}" aria-label="${escapeAttr(tr('smart.psd.openDrawer'))}" aria-expanded="${drawerOpen ? 'true' : 'false'}"><i data-lucide="layers"></i></button>
+    </div>`;
+}
+function psdCardBarHtml(node){
+    // 导出走格式按钮而不是下拉菜单：两个格式都只有一步，藏进菜单只会多一次点击。
+    return `<div class="psd-bar">
+        <span class="psd-bar-hint" title="${escapeAttr(tr('smart.psd.barHint'))}">${escapeHtml(tr('smart.psd.barHint'))}</span>
+        <span class="psd-bar-spacer"></span>
+        <button type="button" class="psd-bar-btn" data-psd-action="export-images" title="${escapeAttr(tr('smart.psd.exportImages'))}"><i data-lucide="folder-down"></i><span>ZIP</span></button>
+        <button type="button" class="psd-bar-btn" data-psd-action="export-psd" title="${escapeAttr(tr('smart.psd.exportPsd'))}"><i data-lucide="file-down"></i><span>PSD</span></button>
+        <button type="button" class="psd-bar-btn primary" data-psd-action="merge" title="${escapeAttr(tr('smart.psd.mergeHint'))}"><i data-lucide="combine"></i><span>${escapeHtml(tr('smart.psd.merge'))}</span></button>
+    </div>`;
 }
 function smartPsdBodyHtml(node, layout){
     if(node.psd && Array.isArray(node.psd.layers) && node.psd.layers.length){
-        const layers = node.psd.layers;
-        const exported = node.psd.exportedFile && node.psd.exportedFile.url;
-        // 盒子=合成图本身（与普通图片节点观感一致）：卡片 padding 归零，内容盒即节点盒 layout.width × layout.height，
-        // fitW/fitH 百分比分母与之严格一致；底栏改悬浮覆盖层（absolute+渐变底，见 css），不再预留布局高度。
-        const boxW = Math.max(40, Number(layout.width) || 420);
-        const boxH = Math.max(40, Number(layout.height) || 420);
-        return `<div class="psd-card">
-            ${psdStackHtml(node.psd, {fitW:boxW, fitH:boxH, fitPercent:true})}
-            <div class="psd-card-foot">
-                <span class="psd-layer-count">${escapeHtml(trf('smart.psd.layerCount', {n:layers.length}))}</span>
-                <button type="button" class="psd-edit-btn" data-smart-action="psd-edit" data-node-id="${escapeAttr(node.id)}"><i data-lucide="layers"></i><span>${escapeHtml(tr('smart.psd.edit'))}</span></button>
-                ${exported ? `<a class="psd-exported-link" data-smart-action="psd-save" data-node-id="${escapeAttr(node.id)}" href="${escapeAttr(node.psd.exportedFile.url)}" download="${escapeAttr(node.psd.exportedFile.name || 'layers.psd')}" title="${escapeAttr(tr('smart.psd.saveAs'))}"><i data-lucide="download"></i><span>PSD</span></a>` : ''}
+        const box = psdNodeStageBox(node, layout);
+        const drawerOpen = psdDrawerNodeId === node.id;
+        // 下游连线取的是合成图：有图层但还没合成过时，渲染期补一次静默合成。
+        // 只在没有排队任务时排期——持续 re-render 不能不断把定时器往后推，否则永远不合成。
+        if(!node.psd.mergedFile && !psdMergeTimers.has(node.id)) schedulePsdMergeSync(node.id, 1200);
+        return `<div class="psd-card${drawerOpen ? ' drawer-open' : ''}" data-psd-card="${escapeAttr(node.id)}">
+            ${psdCardHeadHtml(node)}
+            <div class="psd-main">
+                <div class="psd-canvas" data-psd-stage>
+                    ${psdStackHtml(node.psd, {interactive:true, fitW:box.width, fitH:box.height, attrs:'data-psd-stack="1"', overlayHtml:psdSelectionHtml(node)})}
+                    ${psdSelToolsHtml(node)}
+                </div>
+                ${drawerOpen ? psdDrawerHtml(node) : ''}
             </div>
+            ${psdCardBarHtml(node)}
         </div>`;
     }
     if(node.lastRunError && !node.pending) return failedGenerationCellHtml(node, layout);
@@ -12135,6 +12342,379 @@ function smartPsdBodyHtml(node, layout){
     }
     return `<div class="generation-empty-state"><i data-lucide="layers-3"></i><span>${escapeHtml(tr('smart.psd.emptyHint'))}</span></div>`;
 }
+// —— 节点内手势：拖移 / 8 手柄缩放 / 选层 / 抽屉；全部在 pointerup 时一次性落盘 ——
+function psdSelectNodeForEdit(node){
+    if(!node) return;
+    if(selectedId !== node.id){
+        selectedId = node.id;
+        selectedIds = [];
+        syncSelectionUi();
+    }
+}
+function psdSelectLayer(node, layerId){
+    if(!node) return;
+    psdSelected = {nodeId:node.id, layerId:layerId || ''};
+    psdSelectNodeForEdit(node);
+    render();
+}
+function psdNodeElement(nodeId){
+    return world.querySelector?.(`.image-node[data-id="${CSS.escape(nodeId)}"]`) || null;
+}
+function psdGestureStackMetrics(stackEl, node){
+    const rect = stackEl?.getBoundingClientRect?.();
+    const size = node?.psd?.size || {width:1, height:1};
+    const sw = Math.max(1, Number(size.width) || 1);
+    const sh = Math.max(1, Number(size.height) || 1);
+    if(!rect || !rect.width || !rect.height) return null;
+    return {kx:sw / rect.width, ky:sh / rect.height};
+}
+function beginPsdLayerGesture(node, layerId, handle, event, stackEl){
+    const layer = (node?.psd?.layers || []).find(item => item.id === layerId);
+    if(!layer) return;
+    const metrics = psdGestureStackMetrics(stackEl, node);
+    if(!metrics) return;
+    const size = node.psd.size || {width:1, height:1};
+    psdSelected = {nodeId:node.id, layerId:layer.id};
+    psdSelectNodeForEdit(node);
+    psdNodeGesture = {
+        nodeId:node.id,
+        layerId:layer.id,
+        handle:handle || '',
+        pointerId:event.pointerId,
+        startX:event.clientX,
+        startY:event.clientY,
+        orig:{
+            x:Number(layer.x) || 0,
+            y:Number(layer.y) || 0,
+            w:Number(layer.width) || Number(size.width) || 1,
+            h:Number(layer.height) || Number(size.height) || 1,
+        },
+        kx:metrics.kx,
+        ky:metrics.ky,
+        changed:false,
+        undoed:false,
+    };
+    window.addEventListener('pointermove', onPsdNodeGestureMove);
+    window.addEventListener('pointerup', onPsdNodeGestureEnd);
+    window.addEventListener('pointercancel', onPsdNodeGestureEnd);
+}
+function onPsdNodeGestureMove(event){
+    const gesture = psdNodeGesture;
+    if(!gesture || event.pointerId !== gesture.pointerId) return;
+    const node = nodes.find(item => item.id === gesture.nodeId);
+    const layer = (node?.psd?.layers || []).find(item => item.id === gesture.layerId);
+    if(!node?.psd || !layer) return;
+    const dx = (event.clientX - gesture.startX) * gesture.kx;
+    const dy = (event.clientY - gesture.startY) * gesture.ky;
+    if(!gesture.handle && !dx && !dy) return;
+    if(!gesture.undoed){
+        // 撤销快照必须在任何坐标改动之前：Ctrl+Z 精确回到手势起始状态。
+        pushUndo();
+        gesture.undoed = true;
+    }
+    gesture.changed = true;
+    const orig = gesture.orig;
+    if(!gesture.handle){
+        layer.x = Math.round(orig.x + dx);
+        layer.y = Math.round(orig.y + dy);
+    } else {
+        const dir = gesture.handle;
+        let x = orig.x;
+        let y = orig.y;
+        let w = orig.w;
+        let h = orig.h;
+        if(dir.includes('e')) w = orig.w + dx;
+        if(dir.includes('s')) h = orig.h + dy;
+        if(dir.includes('w')){ w = orig.w - dx; x = orig.x + (orig.w - w); }
+        if(dir.includes('n')){ h = orig.h - dy; y = orig.y + (orig.h - h); }
+        const minSide = 8;
+        if(w < minSide){ if(dir.includes('w')) x -= minSide - w; w = minSide; }
+        if(h < minSide){ if(dir.includes('n')) y -= minSide - h; h = minSide; }
+        layer.x = Math.round(x);
+        layer.y = Math.round(y);
+        layer.width = Math.max(minSide, Math.round(w));
+        layer.height = Math.max(minSide, Math.round(h));
+    }
+    // 手势期间不重渲染（重渲染会打断 pointer 序列），直接改活元素的样式：观感即时、数据已同步。
+    const el = psdNodeElement(node.id);
+    const stackEl = el?.querySelector?.('[data-psd-stack]');
+    const imgEl = stackEl?.querySelector?.(`img.psd-layer[data-psd-layer-id="${CSS.escape(layer.id)}"]`);
+    const boxEl = stackEl?.querySelector?.('[data-psd-sel-box]');
+    const zIndex = (node.psd.layers || []).indexOf(layer) + 1;
+    if(imgEl) imgEl.style.cssText = `${psdLayerPositionStyle(layer, node.psd.size)};z-index:${zIndex}${psdLayerFlipStyle(layer)};${layer.visible === false ? 'display:none;' : ''}`;
+    if(boxEl) boxEl.style.cssText = psdLayerPositionStyle(layer, node.psd.size);
+}
+function onPsdNodeGestureEnd(event){
+    const gesture = psdNodeGesture;
+    if(!gesture || (event && event.pointerId !== gesture.pointerId)) return;
+    psdNodeGesture = null;
+    window.removeEventListener('pointermove', onPsdNodeGestureMove);
+    window.removeEventListener('pointerup', onPsdNodeGestureEnd);
+    window.removeEventListener('pointercancel', onPsdNodeGestureEnd);
+    if(!gesture.changed) return;
+    psdMergeFailed.delete(gesture.nodeId);
+    render();
+    scheduleSave();
+    schedulePsdMergeSync(gesture.nodeId);
+}
+function mutatePsdNodeLayer(node, layerId, mutate){
+    const layers = node?.psd?.layers || [];
+    const index = layers.findIndex(layer => layer.id === layerId);
+    if(index < 0) return;
+    pushUndo();
+    psdMergeFailed.delete(node.id);
+    mutate(layers[index], index, layers);
+    render();
+    scheduleSave();
+    schedulePsdMergeSync(node.id);
+}
+function runPsdLayerOp(node, op){
+    const layer = psdSelectedLayer(node);
+    if(!layer || !node?.psd) return;
+    if(op === 'flip-x' || op === 'flip-y'){
+        mutatePsdNodeLayer(node, layer.id, target => {
+            if(op === 'flip-x') target.flipX = target.flipX !== true;
+            else target.flipY = target.flipY !== true;
+        });
+        return;
+    }
+    if(op === 'reset'){
+        mutatePsdNodeLayer(node, layer.id, target => {
+            const size = node.psd.size || {};
+            target.x = 0;
+            target.y = 0;
+            target.width = Math.max(1, Number(size.width) || Number(target.width) || 1);
+            target.height = Math.max(1, Number(size.height) || Number(target.height) || 1);
+        });
+    }
+}
+function schedulePsdMergeSync(nodeId, delay=700){
+    if(!nodeId) return;
+    if(!(psdMergeTimers instanceof Map)) psdMergeTimers = new Map();
+    if(!(psdMergeFailed instanceof Set)) psdMergeFailed = new Set();
+    // 合成失败（缺图/权限/服务端错误）不再自动重试：由下一次图层改动或手动合并解锁，
+    // 否则渲染期会每 1.2s 打一次必然失败的请求。
+    if(psdMergeFailed.has(nodeId)) return;
+    const existing = psdMergeTimers.get(nodeId);
+    if(existing) clearTimeout(existing);
+    psdMergeTimers.set(nodeId, setTimeout(() => {
+        psdMergeTimers.delete(nodeId);
+        mergePsdLayers(nodeId, {createNode:false, silent:true}).catch(() => {});
+    }, Math.max(0, Number(delay) || 0)));
+}
+async function mergePsdLayers(nodeId, options={}){
+    const node = nodes.find(item => item.id === nodeId);
+    if(!isSmartPsdNode(node) || !(node.psd?.layers || []).length) return null;
+    if(!(psdMergeInFlight instanceof Set)) psdMergeInFlight = new Set();
+    if(psdMergeInFlight.has(nodeId)) return null;
+    psdMergeInFlight.add(nodeId);
+    try {
+        const data = await fetch('/api/canvas-psd-merge', {
+            method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({canvas_id:canvasId, node_id:nodeId, create_node:options.createNode !== false}),
+        }).then(async response => {
+            if(!response.ok) throw new Error((await response.text()).slice(0, 300));
+            return response.json();
+        });
+        if(!data?.ok) throw new Error(data?.error || tr('smart.psd.mergeFailed'));
+        if(options.createNode !== false && data.node){
+            const created = data.node;
+            if(!nodes.some(item => item.id === created.id)){
+                nodes.push(created);
+                localUnsyncedNodeIds.delete(created.id);
+                localDeletedNodeIds.delete(created.id);
+            }
+            selectedId = created.id;
+            selectedIds = [];
+            if(canvas && data.canvas_updated_at) canvas.updated_at = data.canvas_updated_at;
+        } else if(!options.createNode && data.merged && node.psd){
+            // 静默合成只补缓存：按 mergedAt 单调推进，避免慢请求覆盖更新的结果。
+            const previous = Number(node.psd.mergedFile?.mergedAt) || 0;
+            if((Number(data.merged.mergedAt) || 0) >= previous) node.psd.mergedFile = data.merged;
+        }
+        render();
+        if(typeof updateComposer === 'function') updateComposer();
+        if(options.createNode !== false) toast(tr('smart.psd.merged'));
+        psdMergeFailed.delete(nodeId);
+        return data;
+    } catch(error){
+        psdMergeFailed.add(nodeId);
+        throw error;
+    } finally {
+        psdMergeInFlight.delete(nodeId);
+    }
+}
+async function exportPsdLayersZip(node){
+    if(!isSmartPsdNode(node) || !(node.psd?.layers || []).length) return null;
+    if(!(psdLayersExporting instanceof Set)) psdLayersExporting = new Set();
+    if(psdLayersExporting.has(node.id)) return null;
+    psdLayersExporting.add(node.id);
+    try {
+        const response = await fetch('/api/canvas-psd-layers-export', {
+            method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({canvas_id:canvasId, node_id:node.id}),
+        });
+        if(!response.ok) throw new Error((await response.text()).slice(0, 300));
+        const blob = await response.blob();
+        await saveBlobWithPicker(blob, `${psdNodeStem(node)}_图层.zip`, {description:'ZIP', accept:{'application/zip':['.zip']}});
+        return blob;
+    } finally {
+        psdLayersExporting.delete(node.id);
+    }
+}
+function bindPsdNodeInteractions(el, node){
+    const card = el.querySelector('[data-psd-card]');
+    if(!card) return;
+    const stage = card.querySelector('[data-psd-stage]');
+    // 画布内手势属于图层，不属于节点：先挡住 mousedown，beginNodeDrag 就不会把节点拖走。
+    stage?.addEventListener('mousedown', event => event.stopPropagation());
+    stage?.addEventListener('pointerdown', event => {
+        const live = nodes.find(item => item.id === el.dataset.id);
+        if(!live?.psd) return;
+        const opEl = event.target.closest?.('[data-psd-op]');
+        if(opEl){
+            event.preventDefault();
+            event.stopPropagation();
+            runPsdLayerOp(live, opEl.dataset.psdOp);
+            return;
+        }
+        const handleEl = event.target.closest?.('[data-psd-handle]');
+        const imgEl = event.target.closest?.('img.psd-layer');
+        if(handleEl || imgEl){
+            event.preventDefault();
+            event.stopPropagation();
+            const stackEl = stage.querySelector('[data-psd-stack]');
+            const layerId = handleEl ? psdSelectedLayerIdFor(live) : (imgEl.dataset.psdLayerId || '');
+            beginPsdLayerGesture(live, layerId, handleEl ? (handleEl.dataset.psdHandle || '') : '', event, stackEl);
+            return;
+        }
+        // 点空白画布：清空选层（视图态，不进节点数据）。
+        if(psdSelected.nodeId === live.id && psdSelected.layerId){
+            psdSelected = {nodeId:'', layerId:''};
+            render();
+        }
+    });
+    card.querySelectorAll('[data-psd-action]').forEach(button => {
+        button.addEventListener('mousedown', event => event.stopPropagation());
+        button.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            const live = nodes.find(item => item.id === el.dataset.id);
+            if(!live?.psd) return;
+            const action = button.dataset.psdAction;
+            if(action === 'drawer-toggle'){
+                psdDrawerNodeId = psdDrawerNodeId === live.id ? '' : live.id;
+                psdSelectNodeForEdit(live);
+                render();
+                return;
+            }
+            if(action === 'open-editor'){
+                openPsdEditor(live.id);
+                return;
+            }
+            if(action === 'drawer-close'){
+                psdDrawerNodeId = '';
+                render();
+                return;
+            }
+            if(action === 'export-images'){
+                exportPsdLayersZip(live).catch(error => toast((error?.message || tr('smart.psd.exportFailed')).slice(0, 180)));
+                return;
+            }
+            if(action === 'export-psd'){
+                exportAndSavePsd(live).catch(error => toast((error?.message || tr('smart.psd.exportFailed')).slice(0, 180)));
+                return;
+            }
+            if(action === 'open-exported'){
+                const exportedUrl = live.psd?.exportedFile?.url;
+                if(exportedUrl) window.open(exportedUrl, '_blank', 'noopener');
+                return;
+            }
+            if(action === 'merge'){
+                mergePsdLayers(live.id, {createNode:true}).catch(error => toast((error?.message || tr('smart.psd.mergeFailed')).slice(0, 180)));
+            }
+        });
+    });
+    card.querySelectorAll('[data-psd-drawer]').forEach(drawer => {
+        drawer.addEventListener('mousedown', event => event.stopPropagation());
+        drawer.addEventListener('pointerdown', event => event.stopPropagation());
+    });
+    card.querySelectorAll('[data-psd-row-id]').forEach(row => {
+        row.addEventListener('mousedown', event => event.stopPropagation());
+        row.addEventListener('click', event => {
+            const live = nodes.find(item => item.id === el.dataset.id);
+            if(!live?.psd) return;
+            const layerId = row.dataset.psdRowId || '';
+            const opEl = event.target.closest?.('[data-psd-row-op]');
+            if(opEl){
+                event.preventDefault();
+                event.stopPropagation();
+                const op = opEl.dataset.psdRowOp;
+                if(op === 'toggle') mutatePsdNodeLayer(live, layerId, layer => { layer.visible = layer.visible === false; });
+                else if(op === 'up') mutatePsdNodeLayer(live, layerId, (layer, index, layers) => {
+                    if(index >= layers.length - 1) return;
+                    layers.splice(index, 1);
+                    layers.splice(index + 1, 0, layer);
+                });
+                else if(op === 'down') mutatePsdNodeLayer(live, layerId, (layer, index, layers) => {
+                    if(index <= 0) return;
+                    layers.splice(index, 1);
+                    layers.splice(index - 1, 0, layer);
+                });
+                return;
+            }
+            event.stopPropagation();
+            psdSelectLayer(live, layerId);
+        });
+        row.addEventListener('dblclick', event => {
+            const nameEl = event.target.closest?.('[data-psd-rename]');
+            if(!nameEl) return;
+            const live = nodes.find(item => item.id === el.dataset.id);
+            const layer = (live?.psd?.layers || []).find(item => item.id === nameEl.dataset.psdRename);
+            if(!layer) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.className = 'psd-rename-input';
+            input.maxLength = 60;
+            input.value = String(layer.name || '');
+            input.setAttribute('aria-label', tr('smart.psd.renameHint'));
+            nameEl.replaceWith(input);
+            input.focus();
+            input.select();
+            const commit = keep => {
+                const next = String(input.value || '').trim();
+                if(keep && next && next !== String(layer.name || '')) mutatePsdNodeLayer(live, layer.id, target => { target.name = next; });
+            };
+            input.addEventListener('blur', () => commit(true));
+            input.addEventListener('keydown', keyEvent => {
+                if(keyEvent.key === 'Enter'){ keyEvent.preventDefault(); input.blur(); }
+                else if(keyEvent.key === 'Escape'){ keyEvent.preventDefault(); commit(false); input.blur(); }
+            });
+        });
+    });
+}
+// 抽屉是视图态：点节点外任意位置或按 Esc 收起（先收起再渲染，避免在事件链里销毁当前节点 DOM）。
+document.addEventListener('click', event => {
+    if(!psdDrawerNodeId) return;
+    // 触发 render 的按钮在点击后已脱离文档，contains() 判断会误判成「点了外面」把刚打开的抽屉关掉。
+    if(event.target.closest?.('[data-psd-action], [data-psd-row-op], [data-psd-row-id]')) return;
+    const card = world.querySelector?.(`.psd-card[data-psd-card="${CSS.escape(psdDrawerNodeId)}"]`);
+    if(card && card.contains(event.target)) return;
+    setTimeout(() => {
+        if(!psdDrawerNodeId) return;
+        psdDrawerNodeId = '';
+        render();
+    }, 0);
+});
+document.addEventListener('keydown', event => {
+    if(event.key !== 'Escape' || !psdDrawerNodeId) return;
+    psdDrawerNodeId = '';
+    render();
+});
 function jimengPendingBodyHtml(node, layout){
     const jp = node.jimengPending || {};
     const querying = Boolean(jp.querying);
@@ -13349,7 +13929,7 @@ function psdSourceInfo(node){
 }
 function createSmartPsdNodeAt(point, options={}){
     if(!options.skipUndo) pushUndo();
-    const node = {id:uid('psd'), type:'smart-psd', x:Math.round((point?.x || 0) - 210), y:Math.round((point?.y || 0) - 210), w:420, h:420, title:tr('smart.psd.nodeTitle'), images:[], activeImageIndex:0, psd:null, created_at:Date.now()};
+    const node = {id:uid('psd'), type:'smart-psd', x:Math.round((point?.x || 0) - 310), y:Math.round((point?.y || 0) - 230), w:620, h:380, title:tr('smart.psd.nodeTitle'), images:[], activeImageIndex:0, psd:null, created_at:Date.now()};
     nodes.push(node);
     localUnsyncedNodeIds.add(node.id);
     localDeletedNodeIds.delete(node.id);
@@ -13638,38 +14218,36 @@ function mutatePsdLayer(layerId, mutate){
     if(index < 0) return false;
     // 统一「先 pushUndo 快照 → 修改 node.psd → 窄操作保存」的编辑路径。
     pushUndo();
+    psdMergeFailed.delete(node.id);
     mutate(layers[index], index, layers);
     renderPsdEditor();
     render();
     scheduleSave();
+    schedulePsdMergeSync(node.id);
     return true;
 }
 // PSD 保存助手：服务运行在本机安全上下文（http://127.0.0.1:3000），优先用浏览器原生
 // 「另存为」对话框（showSaveFilePicker）让用户自选落盘路径；不支持的浏览器（如 Firefox）
 // 回退为程序化 <a download> 点击（落到浏览器默认下载目录）并提示服务器副本文件名。
 // url 拉取整包 blob（~18MB 本机局域网可接受）；用户在系统对话框取消（AbortError）只提示不报错。
-async function savePsdFileWithPicker(url, name){
-    if(!url) return;
-    const fileName = name || 'layers.psd';
-    // 程序化下载兜底：落到浏览器默认下载目录，同时提示服务器副本文件名。
+async function saveBlobWithPicker(blob, fileName, options={}){
+    const accept = options.accept || {'image/vnd.adobe.photoshop':['.psd']};
+    const types = Object.keys(accept).length ? [{description: options.description || 'File', accept}] : [];
     const anchorDownload = () => {
+        const href = URL.createObjectURL(blob);
         const a = document.createElement('a');
-        a.href = url;
+        a.href = href;
         a.download = fileName;
         document.body.appendChild(a);
         a.click();
         a.remove();
+        setTimeout(() => URL.revokeObjectURL(href), 4000);
         toast(trf('smart.psd.saveFallback', { name: fileName }));
     };
     try {
-        if(window.showSaveFilePicker){
-            // 先取整包 blob 再进系统对话框（~18MB 本机局域网可接受）。
-            const blob = await fetch(url).then(async r => { if(!r.ok) throw new Error(tr('smart.psd.exportFailed')); return r.blob(); });
+        if(window.showSaveFilePicker && types.length){
             try {
-                const handle = await window.showSaveFilePicker({
-                    suggestedName: fileName,
-                    types: [{ description: 'Photoshop', accept: { 'image/vnd.adobe.photoshop': ['.psd'] } }],
-                });
+                const handle = await window.showSaveFilePicker({ suggestedName: fileName, types });
                 const writable = await handle.createWritable();
                 await writable.write(blob);
                 await writable.close();
@@ -13682,6 +14260,21 @@ async function savePsdFileWithPicker(url, name){
         } else {
             anchorDownload();
         }
+    } catch(e){
+        toast((e?.message || tr('smart.psd.exportFailed')).slice(0, 180));
+    }
+}
+// PSD 保存助手：优先浏览器原生「另存为」对话框让用户自选落盘路径；不支持的浏览器回退
+// 程序化 <a download>（落到浏览器默认下载目录）并提示服务器副本文件名。
+// 用户在系统对话框取消（AbortError）只提示不报错。
+async function savePsdFileWithPicker(url, name){
+    if(!url) return;
+    try {
+        const blob = await fetch(url).then(async response => {
+            if(!response.ok) throw new Error(tr('smart.psd.exportFailed'));
+            return response.blob();
+        });
+        await saveBlobWithPicker(blob, name || 'layers.psd');
     } catch(e){
         toast((e?.message || tr('smart.psd.exportFailed')).slice(0, 180));
     }
@@ -13730,6 +14323,17 @@ psdEditModal?.addEventListener('click', event => { if(event.target === psdEditMo
 psdCompareToggle?.addEventListener('change', () => { psdEditorCompare = Boolean(psdCompareToggle.checked); renderPsdEditor(); });
 document.getElementById('psdUndoBtn')?.addEventListener('click', () => { performUndo(); });
 psdExportButton?.addEventListener('click', () => { exportPsdFromEditor(); });
+// 弹窗内的「导出全部图片」与节点内操作条同源：同一个 ZIP 端点，viewer 也可用。
+document.getElementById('psdExportLayersBtn')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    const node = psdEditorNode();
+    if(!node?.psd || !(node.psd.layers || []).length) return;
+    button?.classList.add('busy');
+    try { await exportPsdLayersZip(node); }
+    catch(e){ toast((e?.message || tr('smart.psd.exportFailed')).slice(0, 180)); }
+    finally { button?.classList.remove('busy'); }
+});
+
 // 图层列表：眼睛开关、↑↓ 调序（委托绑定，重建 innerHTML 不丢监听）。
 psdLayerListEl?.addEventListener('click', event => {
     const eye = event.target.closest?.('[data-psd-eye]');
@@ -15383,10 +15987,12 @@ function render(){
         .map(node => {
         if(isCanvasOrganizerNode(node)) return {node, html:canvasOrganizerHtml(node)};
         const imgs = node.images || [];
+        // 标题是派生值：跟着当前显示的图片走，翻页/换图后立即反映到节点头和助手那边。
+        if(isSmartImageGenerationNode(node) && imgs.length) node.title = imageNodeTitleLabel(node);
         const isBackgroundRemoval = isSmartBackgroundRemovalNode(node);
         const isTranslucentMatting = isSmartTranslucentMattingNode(node);
         const isErase = isSmartEraseNode(node);
-        const title = isSmart3dDirectorNode(node) ? (node.title || tr('smart.directorNodeTitle') || '3D导演台') : node.type === 'smart-group' ? (node.title === '万能分组' ? '智能分组' : (node.title || '智能分组')) : node.type === 'smart-prompt' ? tr('smart.textNode') : node.type === 'smart-loop' ? '循环' : isSmartPromptMattingNode(node) ? tr('smart.mattingTargeted') : isTranslucentMatting ? tr('smart.translucentProduct') : isBackgroundRemoval ? tr('smart.removeBackground') : isErase ? (isSmartRemoveRedrawNode(node) ? tr('smart.removeRedraw') : tr('smart.erase')) : isSmartComfyUpscaleNode(node) ? tr('smart.comfyUpscaleOutputMain') : isSmartPsdNode(node) ? escapeHtml(tr('smart.psd.nodeTitle')) : isSmartVideoGenerationNode(node) ? '视频生成' : isSmartImageGenerationNode(node) ? '图片生成' : isSmartUploadNode(node) ? uploadNodeLabel(uploadMediaKindForNode(node)) : (imgs.length ? '上传' : escapeHtml(tr('smart.createImportNode')));
+        const title = isSmart3dDirectorNode(node) ? (node.title || tr('smart.directorNodeTitle') || '3D导演台') : node.type === 'smart-group' ? (node.title === '万能分组' ? '智能分组' : (node.title || '智能分组')) : node.type === 'smart-prompt' ? tr('smart.textNode') : node.type === 'smart-loop' ? '循环' : isSmartPromptMattingNode(node) ? tr('smart.mattingTargeted') : isTranslucentMatting ? tr('smart.translucentProduct') : isBackgroundRemoval ? tr('smart.removeBackground') : isErase ? (isSmartRemoveRedrawNode(node) ? tr('smart.removeRedraw') : tr('smart.erase')) : isSmartComfyUpscaleNode(node) ? tr('smart.comfyUpscaleOutputMain') : isSmartPsdNode(node) ? escapeHtml(node.title || tr('smart.psd.nodeTitle')) : isSmartVideoGenerationNode(node) ? '视频生成' : isSmartImageGenerationNode(node) ? (node.title || '图片生成') : isSmartUploadNode(node) ? uploadNodeLabel(uploadMediaKindForNode(node)) : (imgs.length ? '上传' : escapeHtml(tr('smart.createImportNode')));
         const scale = nodeScale(node);
         const layout = imageLayout(imgs, scale, node);
         const isPrompt = node.type === 'smart-prompt';
@@ -15414,13 +16020,13 @@ function render(){
         const html = `<div class="image-node ${isSmart3dDirectorNode(node) ? 'director3d-node' : ''} ${(isSmartGenerationNode(node) || isPrompt) ? 'generation-card-node' : ''} ${isSmartGenerationNode(node) ? 'media-generation-card-node' : ''} ${isPrompt ? 'text-generation-card-node' : ''} ${isEmpty ? 'empty-node' : ''} ${isHistory ? 'history-group-node' : ''} ${isPrompt ? 'prompt-smart-node' : ''} ${isLoop ? 'loop-smart-node' : ''} ${isSmartGroup ? 'smart-group-node' : ''} ${isSmartUploadNode(node) ? 'media-upload-node' : ''} ${isSmartImageUploadNode(node) ? 'image-upload-node' : ''} ${isSmartVideoUploadNode(node) ? 'video-upload-node' : ''} ${isSmartAudioUploadNode(node) ? 'audio-upload-node' : ''} ${uploadResourceHeader ? 'has-upload-resource-header' : ''} ${isSmartVideoGenerationNode(node) ? 'video-generation-node' : ''} ${isSmartPsdNode(node) ? 'smart-psd-node' : ''} ${isCompactMember ? 'smart-group-member-node' : ''} ${isNodeSelected(node.id) ? 'selected' : ''} ${(dragState?.groupIds?.includes(node.id) || dragState?.id === node.id) ? 'dragging' : ''} ${node.running ? 'node-running' : ''} ${isPending ? 'node-pending' : ''}" data-id="${escapeHtml(node.id)}" tabindex="${isPrompt ? '0' : '-1'}" style="left:${node.x || 0}px;top:${node.y || 0}px;width:${layout.width}px;--node-port-y:${Number(layout.portY || layout.height / 2)}px;height:${renderedNodeHeight}px">
             <div class="node-role-label"><i data-lucide="${roleIcon}"></i><span>${escapeHtml(roleTitle)}</span></div>
             <div class="node-head">${uploadResourceHeader || `<div class="node-title">${title}</div><div class="node-actions">${deleteBtn}</div>`}</div>
-            ${!isEmpty && !isGroup && !(isSmartGenerationNode(node) && imgs.length) && !(isSmartUploadNode(node) && imgs.length) ? `<div class="floating-node-actions"><button class="mini-x node-delete" type="button" title="${escapeHtml(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button></div>` : ''}
+            ${!isEmpty && !isGroup && !isSmartPsdNode(node) && !(isSmartGenerationNode(node) && imgs.length) && !(isSmartUploadNode(node) && imgs.length) ? `<div class="floating-node-actions"><button class="mini-x node-delete" type="button" title="${escapeHtml(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button></div>` : ''}
             ${smartNodeToolbarHtml(node)}${smartGroupToolbarHtml(node)}
             ${runTimePillHtml(node)}
             <div class="node-body">${body}</div>
             ${isCompactMember && (isPrompt || isLoop) ? '<div class="smart-group-member-grab" title="拖动移出分组"></div>' : ''}
             <div class="node-hint">${hint}</div>
-            ${imgs.length || node.pending || isQueued || isJimengPending || isPrompt || isLoop || isSmartGroup ? '<div class="node-resize-handle" data-resize="1"></div>' : ''}
+            ${imgs.length || node.pending || isQueued || isJimengPending || isPrompt || isLoop || isSmartGroup || isSmartPsdNode(node) ? '<div class="node-resize-handle" data-resize="1"></div>' : ''}
             <div class="node-port port-in" data-port="in" title="点击选择上游节点，或拖拽连线"></div>
             <div class="node-port port-out" data-port="out" title="点击选择下游节点，或拖拽连线"></div>
         </div>`;
@@ -16781,6 +17387,7 @@ function bindNodeEvents(){
     world.querySelectorAll('.image-node').forEach(el => {
         const id = el.dataset.id;
         const nodeForControls = nodes.find(n => n.id === id);
+        if(isSmartPsdNode(nodeForControls)) bindPsdNodeInteractions(el, nodeForControls);
         const replacementNode = existingSmartMediaReplacementNode(id);
         if(replacementNode){
             const replacementKind = uploadMediaKindForNode(replacementNode);
@@ -17445,8 +18052,8 @@ function canAutoConnectDraggedNode(sourceNode, targetNode){
     if(isHistoryGroupNode(sourceNode) || isHistoryGroupNode(targetNode)) return false;
     if(isSmartGroupNode(targetNode)) return false;
     if(isSmartImageNode(sourceNode)) return isSmartImageNode(targetNode) || isSmartPsdNode(targetNode) || targetNode.type === 'smart-loop' || targetNode.type === 'smart-prompt';
-    // 图层拆分只作为图片的下游功能节点存在：不把自己连到任何节点的上游去驱动生成。
-    if(isSmartPsdNode(sourceNode)) return false;
+    // 图层拆分节点的输出是「合成图」：可以拖到任何吃图的节点下游，与普通图片源等价。
+    if(isSmartPsdNode(sourceNode)) return isSmartImageNode(targetNode) || isSmartPsdNode(targetNode) || targetNode.type === 'smart-loop' || targetNode.type === 'smart-prompt';
     if(sourceNode.type === 'smart-prompt') return isSmartImageNode(targetNode) || targetNode.type === 'smart-loop' || targetNode.type === 'smart-prompt';
     if(sourceNode.type === 'smart-loop') return isSmartImageNode(targetNode);
     if(sourceNode.type === 'smart-group') return isSmartImageNode(targetNode) || targetNode.type === 'smart-loop';
@@ -17652,7 +18259,7 @@ function clearNodeMediaBeforeDelete(id){
     node.pending = 0;
     node.running = false;
     node.activeImageIndex = 0;
-    node.title = isSmartVideoGenerationNode(node) ? '视频生成' : isSmartImageGenerationNode(node) ? '图片生成' : tr('smart.createImportNode');
+    node.title = isSmartVideoGenerationNode(node) ? '视频生成' : isSmartImageGenerationNode(node) ? imageNodeTitleLabel(node) : tr('smart.createImportNode');
     delete node.w;
     delete node.h;
     const history = historyGroupForNode(node);
@@ -17853,7 +18460,7 @@ function deleteImage(id, imageIndex){
     pushUndo();
     node.images = (node.images || []).filter((_, index) => index !== imageIndex);
     node.activeImageIndex = Math.max(0, Math.min(Number(node.activeImageIndex) || 0, node.images.length - 1));
-    if(isSmartGenerationNode(node)) node.title = isSmartVideoGenerationNode(node) ? '视频生成' : '图片生成';
+    if(isSmartGenerationNode(node)) node.title = isSmartVideoGenerationNode(node) ? '视频生成' : imageNodeTitleLabel(node);
     else if(node.images.length <= 1) node.title = node.images.length ? '上传' : tr('smart.createImportNode');
     if(selectedImage.nodeId === id) selectedImage = {nodeId:id, index:Math.min(selectedImage.index, node.images.length - 1)};
     if(selectedImage.index < 0) selectedImage = {nodeId:'', index:-1};
@@ -24326,6 +24933,12 @@ function smartLoopPreviewImages(node){
     }).filter(img => img?.url);
 }
 function outputImagesForNode(node, consume=false, ctx=smartLoopContext){
+    if(node?.type === 'smart-psd'){
+        // 下游只认合成图：它是全部图层的最终叠加结果，不是某一个图层。
+        const merged = node.psd?.mergedFile;
+        if(merged?.url) return [{...merged, nodeId:node.id, imageIndex:0, psdMerged:true}];
+        return [];
+    }
     if(node?.type === 'smart-group') return imagesForNode(node).filter(img => img?.url);
     if(node?.type === 'smart-loop') return smartLoopInputImages(node, ctx);
     const roundOutputs = ctx?.roundOutputs;
@@ -25239,7 +25852,7 @@ function finalizePendingNode(pendingNode, urls, meta, kind='image'){
     pendingNode.activeImageIndex = pendingNode.images.length ? Math.max(0, Math.min(pendingNode.images.length - 1, isSmartGenerationNode(pendingNode) ? appendedAt : 0)) : 0;
     markSmartNodeComplete(pendingNode, meta);
     pendingNode.outputKind = kind;
-    if(isSmartGenerationNode(pendingNode)) pendingNode.title = isSmartVideoGenerationNode(pendingNode) ? '视频生成' : '图片生成';
+    if(isSmartGenerationNode(pendingNode)) pendingNode.title = isSmartVideoGenerationNode(pendingNode) ? '视频生成' : imageNodeTitleLabel(pendingNode);
     else if(imgs.length > 1) pendingNode.title = kind === 'video' ? 'Videos' : kind === 'audio' ? 'Audios' : kind === 'text' ? 'Texts' : 'Group';
     else pendingNode.title = kind === 'video' ? 'Video' : kind === 'audio' ? 'Audio' : kind === 'text' ? 'Text' : kind === 'file' ? 'File' : 'Image';
     pendingNode.scale = mediaNodeDefaultScale(pendingNode);
@@ -25699,7 +26312,7 @@ function replaceOutputsToNodeWithHistory(node, additions, kind='image', meta=nul
         node.activeImageIndex = existing.length;
         markSmartNodeComplete(node, meta);
         node.outputKind = kind;
-        node.title = isSmartVideoGenerationNode(node) ? '视频生成' : '图片生成';
+        node.title = isSmartVideoGenerationNode(node) ? '视频生成' : imageNodeTitleLabel(node);
         if(meta) attachRunMeta(node, meta);
         selectedImage = {nodeId:node.id, index:node.activeImageIndex};
         return next;
@@ -27649,7 +28262,7 @@ function finalizeSmartPendingTask(node, taskId, images, kind='image'){
         node.runElapsedMs = Math.max(0, node.runFinishedAt - Number(node.runStartedAt || node.runFinishedAt));
         node.runTimerHidden = false;
         node.running = false;
-        node.title = isSmartGenerationResultKind(node, kind) ? (isSmartVideoGenerationNode(node) ? '视频生成' : '图片生成') : (node.images.length > 1 ? (kind === 'video' ? 'Videos' : kind === 'audio' ? 'Audios' : kind === 'text' ? 'Texts' : 'Group') : (kind === 'video' ? 'Video' : kind === 'audio' ? 'Audio' : kind === 'text' ? 'Text' : 'Image'));
+        node.title = isSmartGenerationResultKind(node, kind) ? (isSmartVideoGenerationNode(node) ? '视频生成' : (isSmartImageGenerationNode(node) ? imageNodeTitleLabel(node) : '图片生成')) : (node.images.length > 1 ? (kind === 'video' ? 'Videos' : kind === 'audio' ? 'Audios' : kind === 'text' ? 'Texts' : 'Group') : (kind === 'video' ? 'Video' : kind === 'audio' ? 'Audio' : kind === 'text' ? 'Text' : 'Image'));
         if(isSmartGenerationResultKind(node, kind)) node.scale = MEDIA_NODE_DEFAULT_SCALE;
         else if(node.images.length > 1 && (!Number.isFinite(Number(node.scale)) || Number(node.scale) === MEDIA_NODE_DEFAULT_SCALE || Number(node.scale) === MEDIA_GROUP_PREVIOUS_DEFAULT_SCALE)) node.scale = MEDIA_GROUP_DEFAULT_SCALE;
         else node.scale = mediaNodeDefaultScale(node);
@@ -29887,3 +30500,383 @@ window.onload = async () => {
     syncApiKindToggleVisibility();
     render();
 };
+
+/* ===========================================================================
+   画布助手桥（供 static/js/canvas-agent.js 调用）
+
+   为什么放在这个文件末尾：画布的所有真实操作都是这里的函数，助手只应该
+   "请求"这些操作，而不是自己造一套画布逻辑。这里只做参数校验和结果描述，
+   不改动上面任何既有函数。
+   =========================================================================== */
+window.CanvasAgentBridge = (function () {
+    const NODE_TYPE_TITLES = {
+        text: '文本',
+        prompt: '文本',
+        image: '图片生成',
+        video: '视频生成',
+        upload: '素材',
+        note: '便签',
+        loop: '循环',
+    };
+    const MEDIA_TYPES = new Set(['smart-image-generation', 'smart-video-generation']);
+
+    function asIdList(value) {
+        if (!value) return [];
+        return (Array.isArray(value) ? value : [value]).map((item) => String(item || '').trim()).filter(Boolean);
+    }
+
+    function findNode(id) {
+        const nodeId = String(id || '');
+        if (!nodeId) return null;
+        return (Array.isArray(nodes) ? nodes : []).find((node) => node && node.id === nodeId) || null;
+    }
+
+    function nodeSummary(node) {
+        if (!node) return null;
+        return {
+            id: node.id,
+            type: node.type,
+            title: node.title || '',
+            x: Math.round(node.x || 0),
+            y: Math.round(node.y || 0),
+            running: Boolean(node.running || node.pending),
+            has_output: Array.isArray(node.images) && node.images.length > 0,
+        };
+    }
+
+    function canvasConnections() {
+        return (canvas && Array.isArray(canvas.connections)) ? canvas.connections : [];
+    }
+
+    function ensureCanvasReady() {
+        if (!Array.isArray(nodes)) throw new Error('画布还没加载完，稍等一下再试。');
+        if (!canvas) throw new Error('画布还没加载完，稍等一下再试。');
+    }
+
+    function centerPoint() {
+        if (typeof viewportCenter === 'function') {
+            try {
+                const point = viewportCenter();
+                if (point && Number.isFinite(point.x) && Number.isFinite(point.y)) return point;
+            } catch (_) { /* 用下面的兜底 */ }
+        }
+        const scale = (viewport && viewport.scale) || 1;
+        return {
+            x: Math.round(((window.innerWidth / 2) - ((viewport && viewport.x) || 0)) / scale),
+            y: Math.round(((window.innerHeight / 2) - ((viewport && viewport.y) || 0)) / scale),
+        };
+    }
+
+    function clampInt(value, fallback) {
+        const num = Number(value);
+        return Number.isFinite(num) ? Math.round(num) : fallback;
+    }
+
+    return {
+        /* ---------- 只读 ---------- */
+        getState() {
+            ensureCanvasReady();
+            const list = nodes.map(nodeSummary).filter(Boolean);
+            const selected = typeof selectedIds !== 'undefined' && Array.isArray(selectedIds) ? selectedIds.slice() : [];
+            if (typeof selectedId !== 'undefined' && selectedId) selected.unshift(selectedId);
+            const unique = [...new Set(selected)];
+            const lines = list.slice(0, 60).map((node) => {
+                const title = node.title ? `「${node.title}」` : '';
+                const flag = node.running ? '（运行中）' : '';
+                return `- ${node.id} ${title}${flag}`;
+            });
+            const head = `画布上有 ${list.length} 个节点、${canvasConnections().length} 条连线。`;
+            const tail = list.length > 60 ? `\n（只列出前 60 个，共 ${list.length} 个）` : '';
+            return {
+                text: [head, lines.length ? `\n节点：\n${lines.join('\n')}` : '', tail].join('') + (
+                    unique.length ? `\n\n当前选中：${unique.join('、')}` : ''
+                ),
+                canvas_id: (typeof canvasId !== 'undefined' ? canvasId : ''),
+                node_count: list.length,
+                connection_count: canvasConnections().length,
+                nodes: list,
+                selected: unique,
+            };
+        },
+
+        getSelection() {
+            ensureCanvasReady();
+            const ids = asIdList((() => {
+                const list = [];
+                if (typeof selectedIds !== 'undefined' && Array.isArray(selectedIds)) list.push(...selectedIds);
+                if (typeof selectedId !== 'undefined' && selectedId) list.push(selectedId);
+                return [...new Set(list)];
+            })());
+            const found = ids.map(findNode).filter(Boolean);
+            return {
+                text: found.length
+                    ? `选中 ${found.length} 个节点：\n` + found.map((node) => `- ${node.id}「${node.title || node.type}」`).join('\n')
+                    : '现在没有选中任何节点。',
+                ids,
+                nodes: found.map(nodeSummary),
+            };
+        },
+
+        getNode(input) {
+            ensureCanvasReady();
+            const node = findNode(input && input.node_id);
+            if (!node) throw new Error('找不到这个节点。');
+            const outgoing = canvasConnections().filter((item) => item.from === node.id).map((item) => item.to);
+            const incoming = canvasConnections().filter((item) => item.to === node.id).map((item) => item.from);
+            const rawText = node.text || node.promptDraftText || node.runPrompt || '';
+            const text = rawText ? `\n提示词/文本：${String(rawText).slice(0, 400)}` : '';
+            return {
+                text: `节点 ${node.id}「${node.title || node.type}」位于 (${Math.round(node.x)}, ${Math.round(node.y)})。`
+                    + `\n输入来自：${incoming.length ? incoming.join('、') : '无'}`
+                    + `\n输出到：${outgoing.length ? outgoing.join('、') : '无'}${text}`,
+                node: nodeSummary(node),
+                incoming,
+                outgoing,
+            };
+        },
+
+        listAssets(input) {
+            const query = String((input && input.query) || '').trim().toLowerCase();
+            const limit = Math.min(Math.max(clampInt(input && input.limit, 20), 1), 50);
+            const items = [];
+            const categories = (typeof assetLibrary !== 'undefined' && assetLibrary && Array.isArray(assetLibrary.categories))
+                ? assetLibrary.categories : [];
+            categories.forEach((category) => {
+                (Array.isArray(category.items) ? category.items : []).forEach((item) => {
+                    const name = String(item.name || item.title || item.label || '').trim();
+                    if (!name) return;
+                    if (query && !name.toLowerCase().includes(query)) return;
+                    items.push({
+                        id: String(item.id || name),
+                        name,
+                        category: category.name || category.id || '',
+                        url: item.url || item.thumb || '',
+                    });
+                });
+            });
+            const picked = items.slice(0, limit);
+            return {
+                text: picked.length
+                    ? `资产库匹配 ${picked.length} 项（共 ${items.length} 项）：\n`
+                        + picked.map((item) => `- ${item.name}${item.category ? `（${item.category}）` : ''}`).join('\n')
+                    : (query ? `资产库里没有匹配「${query}」的内容。` : '资产库目前是空的。'),
+                items: picked,
+                total: items.length,
+            };
+        },
+
+        focusNode(input) {
+            ensureCanvasReady();
+            const node = findNode(input && input.node_id);
+            if (!node) throw new Error('找不到这个节点。');
+            if (typeof nodeRect === 'function' && viewport) {
+                const rect = nodeRect(node);
+                const scale = Number(viewport.scale) || 1;
+                viewport.x = Math.round((window.innerWidth / 2) - (rect.x + rect.width / 2) * scale);
+                viewport.y = Math.round((window.innerHeight / 2) - (rect.y + rect.height / 2) * scale);
+                if (typeof applyViewport === 'function') applyViewport();
+            }
+            if (typeof selectNode === 'function') {
+                try { selectNode(node.id); } catch (_) { /* 选中失败不影响定位 */ }
+            }
+            return { text: `已经把视图移到「${node.title || node.type}」。`, node: nodeSummary(node) };
+        },
+
+        /* ---------- 写操作（默认都要用户批准） ---------- */
+        createNode(input) {
+            ensureCanvasReady();
+            const type = String((input && (input.type || input.kind)) || 'text').toLowerCase();
+            const point = centerPoint();
+            const offset = nodes.length % 6;
+            const x = clampInt(input && input.x, point.x + offset * 40);
+            const y = clampInt(input && input.y, point.y + offset * 40);
+            let node = null;
+            if (type === 'text' || type === 'prompt' || type === 'smart-prompt') {
+                node = createPromptNode(x, y, {});
+            } else if (type === 'image' || type === 'smart-image-generation') {
+                node = createImageGenerationNode({ x, y }, { deferRender: true, deferSave: true });
+            } else if (type === 'video' || type === 'smart-video-generation') {
+                node = createVideoGenerationNode({ x, y }, { deferRender: true, deferSave: true });
+            } else if (type === 'loop' || type === 'smart-loop') {
+                node = createLoopNode(x, y, {});
+            } else if (type === 'upload') {
+                node = createNode(x, y, [], {});
+            } else {
+                throw new Error(`不支持创建这种节点：${type}。可用：text、image、video、loop、upload。`);
+            }
+            if (!node) throw new Error('节点没有建成功。');
+            if (input && input.title) {
+                node.title = String(input.title).slice(0, 60);
+            }
+            if (input && typeof input.prompt === 'string' && input.prompt) {
+                if (node.type === 'smart-prompt') {
+                    node.text = input.prompt;
+                } else if (typeof setPromptDraftForNode === 'function' && typeof isSmartRunnableNode === 'function' && isSmartRunnableNode(node)) {
+                    setPromptDraftForNode(node, input.prompt);
+                } else {
+                    node.promptDraftText = input.prompt;
+                    node.promptDraftHtml = typeof escapeHtml === 'function' ? escapeHtml(input.prompt) : input.prompt;
+                    node.promptDraftTouched = true;
+                }
+            }
+            if (input && input.settings && typeof input.settings === 'object') {
+                node.runSettings = Object.assign({}, node.runSettings || {}, input.settings);
+            }
+            if (typeof updateComposer === 'function') updateComposer();
+            if (typeof render === 'function') render();
+            if (typeof scheduleSave === 'function') scheduleSave();
+            return { text: `已新建一个「${node.title || NODE_TYPE_TITLES[type] || type}」节点，id 是 ${node.id}。`, node: nodeSummary(node) };
+        },
+
+        updateNode(input) {
+            ensureCanvasReady();
+            const node = findNode(input && input.node_id);
+            if (!node) throw new Error('找不到这个节点。');
+            // 工具 schema 用 {node_id, patch}，这里也接受扁平写法，少一层错配。
+            const patch = (input && input.patch && typeof input.patch === 'object') ? input.patch : (input || {});
+            const changes = [];
+            const title = patch.title !== undefined ? patch.title : patch.name;
+            if (typeof title === 'string') {
+                node.title = title.slice(0, 60);
+                changes.push('标题');
+            }
+            if (Number.isFinite(Number(patch.x))) {
+                node.x = clampInt(patch.x, node.x);
+                changes.push('位置');
+            }
+            if (Number.isFinite(Number(patch.y))) {
+                node.y = clampInt(patch.y, node.y);
+                changes.push('位置');
+            }
+            if (typeof patch.text === 'string' && node.type === 'smart-prompt') {
+                node.text = patch.text;
+                changes.push('文本');
+            }
+            if (typeof patch.prompt === 'string') {
+                if (node.type === 'smart-prompt') {
+                    node.text = patch.prompt;
+                    changes.push('文本');
+                } else if (typeof setPromptDraftForNode === 'function' && typeof isSmartRunnableNode === 'function' && isSmartRunnableNode(node)) {
+                    setPromptDraftForNode(node, patch.prompt);
+                    changes.push('提示词');
+                } else {
+                    node.promptDraftText = patch.prompt;
+                    node.promptDraftHtml = typeof escapeHtml === 'function' ? escapeHtml(patch.prompt) : patch.prompt;
+                    node.promptDraftTouched = true;
+                    changes.push('提示词');
+                }
+            }
+            const settingsPatch = Object.assign(
+                {},
+                (patch.runSettings && typeof patch.runSettings === 'object') ? patch.runSettings : {},
+                (patch.settings && typeof patch.settings === 'object') ? patch.settings : {},
+            );
+            ['provider', 'model', 'ratio', 'aspectRatio', 'resolution', 'count'].forEach((key) => {
+                if (patch[key] !== undefined) settingsPatch[key] = patch[key];
+            });
+            if (Object.keys(settingsPatch).length) {
+                node.runSettings = Object.assign({}, node.runSettings || {}, settingsPatch);
+                changes.push('生成参数');
+            }
+            if (!changes.length) {
+                return { text: '没有可改的字段（支持 title/name、x、y、text、prompt、runSettings）。' };
+            }
+            if (typeof updateComposer === 'function') updateComposer();
+            if (typeof render === 'function') render();
+            if (typeof scheduleSave === 'function') scheduleSave();
+            return { text: `已更新节点 ${node.id} 的${[...new Set(changes)].join('、')}。`, node: nodeSummary(node) };
+        },
+
+        connect(input) {
+            ensureCanvasReady();
+            const fromId = String((input && (input.from_node_id || input.from_id)) || '');
+            const toId = String((input && (input.to_node_id || input.to_id)) || '');
+            const from = findNode(fromId);
+            const to = findNode(toId);
+            if (!from || !to) throw new Error('连线的两端必须都是画布上已有的节点。');
+            if (from.id === to.id) throw new Error('不能把一个节点连到它自己。');
+            if (canvasConnections().some((item) => item.from === fromId && item.to === toId)) {
+                return { text: `这两个节点本来就连着（${fromId} → ${toId}）。` };
+            }
+            let ok = true;
+            if (typeof connectInputNode === 'function') {
+                ok = connectInputNode(fromId, toId);
+            } else if (typeof addConnection === 'function') {
+                addConnection(fromId, toId);
+            }
+            if (!ok) throw new Error('这条连线不被画布接受（可能节点类型不匹配）。');
+            if (typeof pushUndo === 'function') pushUndo();
+            if (typeof render === 'function') render();
+            if (typeof scheduleSave === 'function') scheduleSave();
+            return { text: `已连接：${from.title || fromId} → ${to.title || toId}。` };
+        },
+
+        disconnect(input) {
+            ensureCanvasReady();
+            const fromId = String((input && (input.from_node_id || input.from_id)) || '');
+            const toId = String((input && (input.to_node_id || input.to_id)) || '');
+            if (!fromId && !toId) throw new Error('至少要给一端节点 id。');
+            const before = canvasConnections().length;
+            canvas.connections = canvasConnections().filter((item) => {
+                if (fromId && item.from !== fromId) return true;
+                if (toId && item.to !== toId) return true;
+                return false;
+            });
+            const removed = before - canvas.connections.length;
+            if (!removed) return { text: '没有找到符合条件的连线。' };
+            nodes.forEach((node) => {
+                if (!Array.isArray(node.inputNodeIds)) return;
+                if (toId && node.id === toId && fromId) {
+                    node.inputNodeIds = node.inputNodeIds.filter((id) => id !== fromId);
+                }
+            });
+            if (typeof pushUndo === 'function') pushUndo();
+            if (typeof render === 'function') render();
+            if (typeof scheduleSave === 'function') scheduleSave();
+            return { text: `已断开 ${removed} 条连线。` };
+        },
+
+        deleteNode(input) {
+            ensureCanvasReady();
+            const ids = asIdList(input && input.node_ids ? input.node_ids : input && input.node_id);
+            if (!ids.length) throw new Error('没有指定要删哪个节点。');
+            const existing = ids.map(findNode).filter(Boolean);
+            if (!existing.length) throw new Error('这些节点已经不在了。');
+            const names = existing.map((node) => `「${node.title || node.type}」`).join('、');
+            if (typeof deleteNode === 'function') {
+                existing.forEach((node) => deleteNode(node.id));
+            } else {
+                throw new Error('画布没有提供删除节点的能力。');
+            }
+            if (typeof render === 'function') render();
+            if (typeof scheduleSave === 'function') scheduleSave();
+            return { text: `已删除 ${existing.length} 个节点：${names}。` };
+        },
+
+        async runNode(input) {
+            ensureCanvasReady();
+            const ids = asIdList(input && input.node_ids ? input.node_ids : input && input.node_id);
+            if (!ids.length) throw new Error('没有指定要运行哪个节点。');
+            if (typeof runGeneration !== 'function') throw new Error('画布没有提供运行节点的能力。');
+            const results = [];
+            for (const id of ids) {
+                const node = findNode(id);
+                if (!node) {
+                    results.push(`${id}：不存在`);
+                    continue;
+                }
+                if (!MEDIA_TYPES.has(node.type)) {
+                    results.push(`${node.title || node.type}：不是可运行的生成节点`);
+                    continue;
+                }
+                try {
+                    await runGeneration(node);
+                    results.push(`${node.title || node.type}：已提交`);
+                } catch (err) {
+                    results.push(`${node.title || node.type}：失败（${err && err.message ? err.message : err}）`);
+                }
+            }
+            return { text: `运行结果：\n- ${results.join('\n- ')}` };
+        },
+    };
+}());

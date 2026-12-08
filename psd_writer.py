@@ -51,16 +51,30 @@ def _luni_block(name: str) -> bytes:
     return b"8BIMluni" + struct.pack(">I", len(payload)) + payload
 
 
-def _decode_layer_png(png_bytes: bytes, w: int, h: int) -> Image.Image:
-    """打开图层 PNG、统一转 RGBA，并整幅等比拉伸铺满目标盒 (w, h)。
+def _layer_flip(layer: dict):
+    """读取图层的水平/垂直翻转标志（与前端 psd 图层字段 flipX/flipY 同名）。"""
+    return bool(layer.get("flipX")), bool(layer.get("flipY"))
+
+
+def _decode_layer_png(png_bytes: bytes, w: int, h: int,
+                      flip_x: bool = False, flip_y: bool = False) -> Image.Image:
+    """打开图层 PNG、统一转 RGBA，按需镜像翻转，并整幅拉伸铺满目标盒 (w, h)。
 
     渲染语义与层分解 API 预览一致：不管原 PNG 画布尺寸，直接 resize 到盒尺寸
     （宽高比误差实测 <1%，无需保比居中）。w/h 必须为正。
+    翻转语义与 CSS `transform: scale(-1, -1)` 一致：先镜像再拉伸，导出/合成/预览
+    看到的是同一张图；翻转不改变盒坐标（x/y/w/h 不变）。
     """
     if w <= 0 or h <= 0:
         raise ValueError("图层目标盒尺寸必须为正：w=%r h=%r" % (w, h))
     img = Image.open(io.BytesIO(png_bytes))
     img = img.convert("RGBA")
+    if flip_x and flip_y:
+        img = img.transpose(Image.Transpose.ROTATE_180)
+    elif flip_x:
+        img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    elif flip_y:
+        img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
     if img.size != (w, h):
         img = img.resize((w, h))
     return img
@@ -135,6 +149,46 @@ def _merge_image(width: int, height: int, layers: list, images: list) -> Image.I
     return canvas
 
 
+def _decode_all_layers(layers) -> list:
+    return [
+        _decode_layer_png(
+            layer["png_bytes"], int(layer["w"]), int(layer["h"]),
+            *_layer_flip(layer),
+        )
+        for layer in layers
+    ]
+
+
+def compose_png(width: int, height: int, layers) -> bytes:
+    """把图层列表合成为一张整幅 PNG（透明底，忽略 visible）。
+
+    与 ``build_psd`` 的 ImageData 合并预览使用同一套拉伸/翻转/裁剪语义，
+    供「合并为新图片」与「全部图层 ZIP 里的 merged.png」复用；不涉及计费。
+    """
+    width, height = int(width), int(height)
+    if width <= 0 or height <= 0:
+        raise ValueError("画布尺寸必须为正：width=%r height=%r" % (width, height))
+    images = _decode_all_layers(layers)
+    merged = _merge_image(width, height, layers, images)
+    buffer = io.BytesIO()
+    merged.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def layer_pngs(layers) -> list:
+    """逐层输出独立 PNG（按该层自身盒尺寸，保留翻转，不带画布偏移）。
+
+    返回 ``[(name, png_bytes), ...]``，顺序与传入 layers 一致（自底向上）。
+    """
+    result = []
+    images = _decode_all_layers(layers)
+    for layer, img in zip(layers, images):
+        buffer = io.BytesIO()
+        img.save(buffer, format="PNG")
+        result.append((str(layer.get("name") or ""), buffer.getvalue()))
+    return result
+
+
 def build_psd(width: int, height: int, layers) -> bytes:
     """把图层列表打包为 Photoshop PSD（版本1，平面图层）。
 
@@ -145,6 +199,7 @@ def build_psd(width: int, height: int, layers) -> bytes:
         等比拉伸铺满该盒（宽高比≈盒，实测误差<1%，直接 resize 到 (w,h) 即可）
       - name: str（可含中文）
       - visible: bool，默认 True
+      - flipX / flipY: bool，默认 False（镜像翻转，导出与画布预览保持一致）
     返回 PSD 文件字节。x/y 允许为负或盒超出画布（PSD 边界框是有符号的，
     按原值写入，不要裁剪）。
     """
@@ -156,10 +211,7 @@ def build_psd(width: int, height: int, layers) -> bytes:
         raise ValueError("图层数量超过 PSD 版本1 上限 %d" % _MAX_LAYERS)
 
     # 先统一解码拉伸，合并预览与通道数据共用同一批 RGBA 图
-    images = [
-        _decode_layer_png(layer["png_bytes"], int(layer["w"]), int(layer["h"]))
-        for layer in layers
-    ]
+    images = _decode_all_layers(layers)
 
     # ---- 文件头 + 空 Color Mode Data + 空 Image Resources ----
     chunks = [

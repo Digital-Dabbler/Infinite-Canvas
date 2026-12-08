@@ -274,6 +274,9 @@ def normalize_psd_layers(node_psd: Any) -> Dict[str, Any]:
         layer["width"] = max(1, int(layer.get("width") or 1))
         layer["height"] = max(1, int(layer.get("height") or 1))
         layer["visible"] = bool(layer.get("visible", True))
+        # 翻转是纯渲染开关，不改变盒坐标；缺省 False 保证旧画布行为不变。
+        layer["flipX"] = bool(layer.get("flipX", False))
+        layer["flipY"] = bool(layer.get("flipY", False))
         layer["isBase"] = bool(layer.get("isBase")) or z == 0
     node_psd = dict(node_psd)
     node_psd["layers"] = layers

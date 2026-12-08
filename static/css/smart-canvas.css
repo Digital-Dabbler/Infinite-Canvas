@@ -197,6 +197,9 @@ body.smart-node-drag .image-wrap:hover .image-resolution-badge { opacity:0 !impo
 .image-node.selected { outline:0; }
 .node-role-label { position:absolute; left:0; top:-28px; z-index:10; height:22px; max-width:100%; display:inline-flex; align-items:center; gap:6px; padding:0 8px; border:1px solid var(--line); border-radius:8px; background:color-mix(in srgb, var(--panel) 92%, transparent); color:var(--muted); box-shadow:0 8px 20px rgba(15,23,42,.1); backdrop-filter:blur(12px); font-size:calc(10.5px * var(--canvas-font-scale, 1)); font-weight:800; line-height:1; white-space:nowrap; opacity:0; transform:translateY(2px); pointer-events:none; transition:opacity .14s ease, transform .14s ease; }
 .node-role-label i,.node-role-label svg { width:13px; height:13px; flex:0 0 auto; }
+    /* 角标现在会显示图片名，长文件名必须收敛在节点宽度内，不能溢出到画布上。 */
+    .node-role-label { overflow:hidden; }
+    .node-role-label span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .image-node.selected > .node-role-label { opacity:1; transform:translateY(0); }
 .media-upload-node > .node-role-label { opacity:.88; transform:translateY(0); }
 .image-node.dragging > .node-role-label { opacity:0 !important; }
@@ -2525,3 +2528,110 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
 /* 悬浮底栏内的浅色适配（叠在深色渐变上，主题深字/描边会糊，统一翻浅）。*/
 .psd-card-foot .psd-edit-btn{color:#e2e8f0;border-color:rgba(226,232,240,.45);background:rgba(15,23,42,.38)}.psd-card-foot .psd-edit-btn:hover{border-color:#fff;color:#fff}
 .psd-card-foot .psd-exported-link{color:#9cc3f5}.psd-card-foot .psd-exported-link:hover{color:#fff}
+
+/* 图层拆分节点（v3）：标题栏 + 画布/图层侧栏 + 操作条。
+   参照分层输出面板的读法，三处硬约束：
+   1) 抽屉是流式侧栏（flex 兄弟），展开时压缩画布，绝不覆盖；因此不会把图挤到左边再叠一层半透明面板。
+   2) 操作条只出现一次（抽屉底部不再复制 ZIP/PSD/合并），底栏是流里的一条，不悬浮压图。
+   3) 选中框用独立的蓝色 accent，不用 --rh-brand：图层图片自带 outline 会和它叠成双重描边。 */
+.psd-card{
+    --psd-accent:#5b8cff;--psd-line:rgba(148,163,184,.14);
+    position:relative;display:flex;flex-direction:column;gap:6px;width:100%;height:100%;min-height:0;
+    padding:8px;box-sizing:border-box;border-radius:12px;cursor:default;container-type:inline-size;
+    background:linear-gradient(180deg,#121a26 0%,#0b1119 100%);
+    box-shadow:inset 0 0 0 1px rgba(148,163,184,.10),0 12px 30px rgba(2,6,23,.28);
+}
+.psd-card-head{flex:0 0 20px;display:flex;align-items:center;gap:6px;min-width:0;cursor:move}
+.psd-head-ico{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:6px;background:rgba(91,140,255,.14);color:#b6ccff;cursor:pointer;transition:background .12s ease,color .12s ease}
+.psd-head-ico:hover{background:rgba(91,140,255,.26);color:#e3ecff}
+.psd-head-ico.active{background:rgba(91,140,255,.30);color:#fff}
+.psd-head-ico i{width:12px;height:12px}
+.psd-head-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e8eef7;font-size:calc(11.5px * var(--canvas-font-scale,1));font-weight:650;letter-spacing:.005em}
+.psd-head-tag{flex:0 0 auto;color:#8496b0;font-size:calc(10px * var(--canvas-font-scale,1));font-weight:600}
+.psd-head-count{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 5px;border-radius:999px;background:rgba(148,163,184,.16);color:#c3d0e2;font-size:calc(9.5px * var(--canvas-font-scale,1));font-weight:700;font-variant-numeric:tabular-nums}
+.psd-head-spacer{flex:1 1 auto;min-width:4px}
+.psd-head-btn,.psd-head-link{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border:0;border-radius:6px;background:transparent;color:#8ea1ba;cursor:pointer;text-decoration:none;transition:background .12s ease,color .12s ease}
+.psd-head-btn:hover,.psd-head-link:hover{background:rgba(148,163,184,.18);color:#fff}
+.psd-head-btn i,.psd-head-link i{width:12px;height:12px}
+.psd-main{flex:1 1 auto;display:flex;gap:8px;min-height:0}
+.psd-canvas{position:relative;flex:1 1 auto;min-width:0;min-height:0;display:flex;align-items:center;justify-content:center;border-radius:9px;overflow:hidden;background-color:#0a0f16;background-image:linear-gradient(45deg,rgba(148,163,184,.07) 25%,transparent 25%),linear-gradient(-45deg,rgba(148,163,184,.07) 25%,transparent 25%),linear-gradient(45deg,transparent 75%,rgba(148,163,184,.07) 75%),linear-gradient(-45deg,transparent 75%,rgba(148,163,184,.07) 75%);background-size:14px 14px;background-position:0 0,0 7px,7px -7px,-7px 0}
+.psd-canvas .psd-stack{flex:0 0 auto;max-width:100%;max-height:100%;overflow:visible;border-radius:0;background:transparent}
+.psd-canvas .psd-stack.interactive .psd-layer-selected{outline:none}
+.psd-sel-box{position:absolute;border:1.5px solid var(--psd-accent);box-shadow:0 0 0 1px rgba(6,10,18,.55);pointer-events:none;z-index:900}
+.psd-sel-handle{position:absolute;width:7px;height:7px;border:1.5px solid #fff;border-radius:2px;background:var(--psd-accent);box-shadow:0 1px 3px rgba(0,0,0,.45);pointer-events:auto}
+.psd-sel-handle[data-psd-dir=nw]{left:-4px;top:-4px;cursor:nwse-resize}
+.psd-sel-handle[data-psd-dir=n]{left:calc(50% - 3.5px);top:-4px;cursor:ns-resize}
+.psd-sel-handle[data-psd-dir=ne]{right:-4px;top:-4px;cursor:nesw-resize}
+.psd-sel-handle[data-psd-dir=e]{right:-4px;top:calc(50% - 3.5px);cursor:ew-resize}
+.psd-sel-handle[data-psd-dir=se]{right:-4px;bottom:-4px;cursor:nwse-resize}
+.psd-sel-handle[data-psd-dir=s]{left:calc(50% - 3.5px);bottom:-4px;cursor:ns-resize}
+.psd-sel-handle[data-psd-dir=sw]{left:-4px;bottom:-4px;cursor:nesw-resize}
+.psd-sel-handle[data-psd-dir=w]{left:-4px;top:calc(50% - 3.5px);cursor:ew-resize}
+.psd-float{position:absolute;left:50%;bottom:6px;transform:translateX(-50%);display:flex;align-items:center;gap:2px;padding:3px;border-radius:999px;background:rgba(8,12,19,.92);box-shadow:0 8px 22px rgba(2,6,23,.55),inset 0 0 0 1px rgba(148,163,184,.18);z-index:901}
+.psd-float button{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:999px;background:transparent;color:#c7d4e6;cursor:pointer;transition:background .12s ease,color .12s ease}
+.psd-float button:hover{background:rgba(91,140,255,.26);color:#fff}
+.psd-float button i{width:12px;height:12px}
+.psd-float-sep{width:1px;height:12px;background:rgba(148,163,184,.24)}
+.psd-drawer{flex:0 0 184px;display:flex;flex-direction:column;min-height:0;border-radius:9px;background:rgba(10,15,23,.72);box-shadow:inset 0 0 0 1px var(--psd-line);overflow:hidden}
+.psd-drawer-head{flex:0 0 26px;display:flex;align-items:center;gap:6px;padding:0 5px 0 9px;border-bottom:1px solid var(--psd-line);color:#cfdaea;font-size:calc(10.5px * var(--canvas-font-scale,1));font-weight:700}
+.psd-drawer-head b{margin-left:3px;font-variant-numeric:tabular-nums;font-weight:700;color:#93a6c0}
+.psd-drawer-head b{font-variant-numeric:tabular-nums;color:#fff}
+.psd-drawer-spacer{flex:1 1 auto}
+.psd-drawer-head button{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;border:0;border-radius:5px;background:transparent;color:#8ea1ba;cursor:pointer}
+.psd-drawer-head button:hover{background:rgba(148,163,184,.18);color:#fff}
+.psd-drawer-head i{width:12px;height:12px}
+.psd-drawer-list{flex:1 1 auto;min-height:0;overflow-y:auto;padding:4px;display:flex;flex-direction:column;gap:1px;scrollbar-width:thin;scrollbar-color:rgba(148,163,184,.3) transparent}
+.psd-drawer-list::-webkit-scrollbar{width:8px}
+.psd-drawer-list::-webkit-scrollbar-thumb{background:rgba(148,163,184,.26);border-radius:999px;border:2px solid transparent;background-clip:padding-box}
+.psd-drawer-list::-webkit-scrollbar-thumb:hover{background:rgba(148,163,184,.42);background-clip:padding-box}
+.psd-drawer-row{display:grid;grid-template-columns:24px minmax(0,1fr) auto auto;align-items:center;gap:6px;min-height:26px;padding:2px 4px;border-radius:6px;color:#cbd6e4;font-size:calc(10.5px * var(--canvas-font-scale,1));cursor:pointer;transition:background .12s ease}
+.psd-drawer-row:hover{background:rgba(148,163,184,.12)}
+.psd-drawer-row.selected{background:rgba(91,140,255,.20);color:#fff;box-shadow:inset 0 0 0 1px rgba(91,140,255,.42)}
+.psd-row-thumb{display:grid;place-items:center;width:24px;height:24px;overflow:hidden}
+.psd-row-thumb img{max-width:100%;max-height:100%}
+.psd-row-crop{position:relative;overflow:hidden;height:100%;max-width:24px;border-radius:4px;box-shadow:inset 0 0 0 1px rgba(148,163,184,.20);background:rgba(148,163,184,.08)}
+.psd-row-crop img{position:absolute;display:block;max-width:none;max-height:none}
+.psd-drawer-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.psd-drawer-order{display:flex;gap:0;opacity:0;transition:opacity .12s ease}
+.psd-drawer-row:hover .psd-drawer-order,.psd-drawer-row:focus-within .psd-drawer-order{opacity:1}
+.psd-drawer-eye,.psd-drawer-order button{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;border:0;border-radius:4px;background:transparent;color:inherit;cursor:pointer}
+.psd-drawer-eye:hover,.psd-drawer-order button:hover:not(:disabled){background:rgba(148,163,184,.22);color:#fff}
+.psd-drawer-order button:disabled{opacity:.28;cursor:default}
+.psd-drawer-eye i,.psd-drawer-order i{width:11px;height:11px}
+.psd-drawer .psd-rename-input{grid-column:1 / -1;min-width:0;height:20px;border:1px solid rgba(91,140,255,.75);border-radius:5px;background:#0d1420;color:#eaf1fb;font-size:calc(10.5px * var(--canvas-font-scale,1));padding:0 5px}
+.psd-bar{flex:0 0 26px;display:flex;align-items:center;gap:4px;min-width:0}
+.psd-bar-hint{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#77879e;font-size:calc(10px * var(--canvas-font-scale,1))}
+.psd-bar-spacer{flex:1 1 auto}
+.psd-bar-btn{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border:1px solid rgba(148,163,184,.22);border-radius:7px;background:rgba(148,163,184,.10);color:#d5dfee;font-family:inherit;font-size:calc(10px * var(--canvas-font-scale,1));font-weight:650;letter-spacing:.01em;cursor:pointer;white-space:nowrap;transition:background .12s ease,border-color .12s ease,color .12s ease}
+.psd-bar-btn:hover{background:rgba(148,163,184,.20);border-color:rgba(148,163,184,.42);color:#fff}
+.psd-bar-btn.primary{border-color:transparent;background:#3f6fe0;color:#fff}
+.psd-bar-btn.primary:hover{background:#4d7cf0}
+.psd-bar-btn i{width:12px;height:12px}
+.psd-bar-btn:focus-visible,.psd-head-btn:focus-visible,.psd-head-ico:focus-visible,.psd-float button:focus-visible,.psd-drawer-row:focus-visible{outline:2px solid #7ea6ff;outline-offset:1px}
+#psdExportLayersBtn.busy{opacity:.6;pointer-events:none}
+/* lucide 会把 <i data-lucide> 换成 <svg>，只按 i 写的尺寸对它无效——svg 会留着 24px 默认值，
+   直接压过按钮文字（上一版按钮发灰、工具条变成三个糊掉的圆就是这个原因）。尺寸必须同时命中 svg。 */
+/* 关键：<button> 的半透明/透明背景在 Chrome 里会被判定为「没有自定义外壳」，于是继续用原生
+   appearance 画那个浅灰立体按钮——我的一整排控件（标题栏图标、抽屉眼睛、底部 ZIP/PSD/合并）
+   就是这么变成灰方块的。必须显式关掉原生外观，自定义背景/描边才生效。 */
+.psd-head-ico,.psd-head-btn,.psd-head-link,.psd-float button,.psd-drawer-head button,.psd-drawer-eye,.psd-drawer-order button,.psd-bar-btn{-webkit-appearance:none;appearance:none;font:inherit}
+.psd-head-ico svg,.psd-head-btn svg,.psd-head-link svg,.psd-float button svg,.psd-drawer-head button svg,.psd-bar-btn svg{width:12px;height:12px;flex:0 0 auto;display:block;stroke-width:1.9}
+.psd-drawer-eye svg,.psd-drawer-order button svg{width:11px;height:11px;flex:0 0 auto;display:block;stroke-width:2}
+
+/* 窄节点（用户把盒子拖小）时按容器宽度降级：先丢提示文案和「图层」标签，保住按钮与文件名。
+   用容器查询而不是媒体查询——这里量的是节点盒宽，不是视口。 */
+@container (max-width: 470px){
+    .psd-bar-hint{display:none}
+    .psd-head-tag{display:none}
+}
+@container (max-width: 400px){
+    .psd-head-name{font-size:calc(10.5px * var(--canvas-font-scale,1))}
+    .psd-bar-btn span{display:none}
+    .psd-bar-btn{padding:0 6px}
+}
+/* 图层拆分节点的标题栏自己带着文件名与图层数，外面那层「图层拆分」角色标签就成了重复的一行；
+   右上角还有节点通用的悬浮删除按钮（.floating-node-actions），会正好压住标题栏右侧的控件——
+   这两样在这个节点上都去掉。删节点仍可选中后按 Delete。 */
+.image-node.smart-psd-node .node-role-label,
+.image-node.smart-psd-node .floating-node-actions{display:none}
+.psd-card-head .psd-head-ico{margin-left:2px}
