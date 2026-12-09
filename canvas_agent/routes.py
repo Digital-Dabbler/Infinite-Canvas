@@ -628,15 +628,13 @@ def agent_health():
 
 
 def _pi_cli_path() -> Optional[str]:
-    """找 npm 全局安装的 pi 入口；找不到就返回 None（面板会提示）。"""
-    candidate = Path.home() / "AppData" / "Roaming" / "npm" / "node_modules" / \
-        "@earendil-works" / "pi-coding-agent" / "dist" / "bundle" / "cli.js"
-    if candidate.exists():
-        return str(candidate)
-    override = (os.environ.get("CANVAS_AGENT_PI_CLI") or "").strip()
-    if override and Path(override).exists():
-        return override
-    return None
+    """找 pi 入口：官方安装器（~/.pi/agent）和 npm 全局都认；找不到返回 None。"""
+    from . import pi_manager
+
+    try:
+        return str(pi_manager.pi_cli_path())
+    except pi_manager.PiError:
+        return None
 
 
 @router.post("/session")
@@ -1163,11 +1161,11 @@ async def chat_with_agent(session_id: str, request: Request):
         # 直接在这里调用会把整个事件循环堵住——同一时刻浏览器的 events/pending 轮询
         # 和静态资源全部排队，界面就表现为"一直转圈、点什么都没反应"。放进线程池。
         await asyncio.to_thread(runtime.start)
-        await asyncio.to_thread(runtime.prompt, text)
+        queued = await asyncio.to_thread(runtime.prompt, text)
     except pi_manager.PiError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     append_message(session_id, "user", text)
-    return {"ok": True, "session": session_id}
+    return {"ok": True, "session": session_id, "queued": bool(queued)}
 
 
 @router.get("/session/{session_id}/events")

@@ -33,6 +33,7 @@
         toolCards: new Map(),
         renderedSession: '',  // 已经回显过历史的会话，避免重复渲染
         history: null,        // 最近一次拉到的历史对话列表
+        queuedNotes: [],      // 正在排队的消息气泡上的「已排队」提示
     };
 
     const el = {};
@@ -153,6 +154,26 @@
 
     function stopTyping(wrap) {
         if (wrap && wrap.parentNode) wrap.remove();
+    }
+
+    // 「已排队」只在这一轮跑完之前有意义：pi 会把排队消息放在当前轮之后处理，
+    // 队列空了就把提示收掉，聊天记录里只留正常的用户气泡。
+    function markQueued(wrap) {
+        if (!wrap || !wrap.parentNode) return;
+        const note = document.createElement('div');
+        note.className = 'ca-msg-meta ca-queued-note';
+        note.textContent = '已排队 · 等当前这一轮结束再处理';
+        wrap.appendChild(note);
+        state.queuedNotes.push(note);
+        scrollToBottom();
+    }
+
+    function clearQueuedNotes() {
+        if (!state.queuedNotes.length) return;
+        state.queuedNotes.forEach((note) => {
+            if (note && note.parentNode) note.remove();
+        });
+        state.queuedNotes = [];
     }
 
     function toolLabel(name) {
@@ -680,7 +701,14 @@
             stopTyping(state.typing);
             state.typing = null;
             finishStreaming();
+            clearQueuedNotes();
             setTalking(false);
+            return;
+        }
+        if (type === 'queue_update') {
+            // 队列空了说明排队的那几句已经轮到处理，提示可以收掉了
+            const pending = [...(event.followUp || []), ...(event.steering || [])];
+            if (!pending.length) clearQueuedNotes();
             return;
         }
         if (type === 'error') {
@@ -743,7 +771,13 @@
 
     function setTalking(talking) {
         state.talking = talking;
-        if (el.send) el.send.hidden = talking;
+        // 发送键一直留着：助手说话时再发一句会被排到这一轮后面，
+        // 不是被拒绝，所以没必要把入口藏起来。停止键只在跑的时候出现。
+        if (el.send) {
+            el.send.hidden = false;
+            el.send.title = talking ? '排队发送：等这一轮结束再处理' : '发送';
+            el.send.setAttribute('aria-label', talking ? '排队发送' : '发送');
+        }
         if (el.stop) el.stop.hidden = !talking;
         if (el.input) el.input.setAttribute('aria-busy', talking ? 'true' : 'false');
     }
@@ -1050,25 +1084,38 @@
             openModelPopover();
             return;
         }
+        const wasTalking = state.talking;
         state.sending = true;
         state.sendingAt = Date.now();
         state.session.hasRun = true;
         state.lastSent = text;
         el.input.value = '';
         autoGrow(el.input);
-        appendMessage('user', text);
+        const message = appendMessage('user', text);
         clearRefs();
-        state.typing = appendTyping();
+        // 助手还在说话时又发一句：文字正在往下流，再加个"正在输入"的点点是
+        // 噪音；气泡上的「已排队」已经说明它要等这一轮。只有空闲开新轮才要点点。
+        if (!wasTalking) state.typing = appendTyping();
         setTalking(true);
         try {
-            await api(`/session/${encodeURIComponent(state.session.id)}/chat`, {
+            const data = await api(`/session/${encodeURIComponent(state.session.id)}/chat`, {
                 method: 'POST',
                 body: JSON.stringify({ message: text }),
             });
+            if (data && data.queued) markQueued(message && message.wrap);
         } catch (err) {
-            stopTyping(state.typing);
-            state.typing = null;
-            setTalking(false);
+            // 没发出去就把气泡收回、把这句话放回输入框，别让用户重打一遍
+            if (message && message.wrap && message.wrap.parentNode) message.wrap.remove();
+            if (el.input && !el.input.value) {
+                el.input.value = text;
+                autoGrow(el.input);
+            }
+            // 本来就还在跑的话，这一轮没结束，不能把"正在说话"状态清掉
+            if (!wasTalking) {
+                stopTyping(state.typing);
+                state.typing = null;
+                setTalking(false);
+            }
             appendError(`发不出去：${err.message}`);
         } finally {
             state.sending = false;
@@ -1080,6 +1127,8 @@
         try { await api(`/session/${encodeURIComponent(state.session.id)}/abort`, { method: 'POST' }); } catch (_) { /* 忽略 */ }
         stopTyping(state.typing);
         state.typing = null;
+        // 停止的意思是整批都停：后端会连排队消息一起清掉，提示也跟着收
+        clearQueuedNotes();
         setTalking(false);
         finishStreaming();
     }

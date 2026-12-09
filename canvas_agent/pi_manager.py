@@ -5,9 +5,11 @@ pi 只是"大脑"，它没有任何内置工具（--no-builtin-tools），唯一
 `pi/canvas-bridge.mjs` 注册的画布工具，而工具真正执行在浏览器里。
 
 进程间用 pi 的 RPC 模式（stdin/stdout 一行一条 JSON）：
-    发：{"id": "c1", "type": "prompt", "message": "..."}
+    发：{"id": "c1", "type": "prompt", "message": "...", "streamingBehavior": "followUp"}
+        streamingBehavior 让"上一轮还没答完就又发一句"变成排队，而不是报错；
+        pi 在空闲时会忽略这个字段。
     收：{"id": "c1", "type": "response", "command": "prompt", "success": true, ...}
-        以及各种事件：message_update / tool_execution_start / agent_end / error
+        以及各种事件：message_update / tool_execution_start / queue_update / agent_end / error
 
 设计取舍：
 - 用线程 + 锁，不用 asyncio：项目路由本身就是同步 def，混用只会更难懂。
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -79,26 +82,111 @@ def _node_executable() -> str:
     raise PiError("找不到 Node.js，请先安装 Node.js（画布助手需要它来运行 pi）。")
 
 
-def pi_cli_path() -> Path:
-    """pi 命令行入口。默认在 npm 全局目录，可用环境变量覆盖。"""
+PACKAGE_DIR_PARTS = ("@earendil-works", "pi-coding-agent")
+MANAGED_VERSION_RE = re.compile(r"[0-9A-Za-z._+-]+")
+
+
+def _package_cli(package_dir: Path) -> Path | None:
+    """从一个 pi 包目录里找到 RPC 入口：优先 dist/bundle/cli.js，其次 package.json 的 bin。"""
+    direct = package_dir / "dist" / "bundle" / "cli.js"
+    if direct.is_file():
+        return direct
+    try:
+        meta = json.loads((package_dir / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    bin_field = meta.get("bin")
+    relative = bin_field if isinstance(bin_field, str) else (bin_field or {}).get("pi")
+    if not isinstance(relative, str) or not relative:
+        return None
+    resolved = (package_dir / relative).resolve()
+    try:
+        # 只认包目录内部的文件，避免 package.json 把入口指到别处
+        resolved.relative_to(package_dir.resolve())
+    except ValueError:
+        return None
+    return resolved if resolved.is_file() else None
+
+
+def _managed_install_roots() -> list[Path]:
+    """pi 官方安装器（pi.dev）把发行版放在 <home>/.pi/agent/install 下，按版本分目录。"""
+    roots: list[Path] = []
+    explicit = os.environ.get("PI_MANAGED_INSTALL_ROOT", "").strip()
+    if explicit:
+        roots.append(Path(explicit))
+    roots.append(Path.home() / ".pi" / "agent" / "install")
+    return roots
+
+
+def _managed_install_cli(install_root: Path) -> Path | None:
+    """官方安装器的当前版本入口；布局是 releases/<version>/node_modules/...。"""
+    try:
+        version = (install_root / "current-version").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not version or version in (".", "..") or not MANAGED_VERSION_RE.fullmatch(version):
+        return None
+    package_dir = install_root / "releases" / version / "node_modules"
+    for part in PACKAGE_DIR_PARTS:
+        package_dir = package_dir / part
+    return _package_cli(package_dir)
+
+
+def _node_modules_roots() -> list[Path]:
+    """npm / pnpm 全局安装可能落到的 node_modules 目录。"""
+    roots: list[Path] = []
+    appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+    local_appdata = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    roots.append(Path(appdata) / "npm" / "node_modules")
+    roots.append(Path.home() / ".npm-global" / "lib" / "node_modules")
+    roots.append(Path("/usr/local/lib/node_modules"))
+    roots.append(Path("/usr/lib/node_modules"))
+    # pnpm 的全局目录按主版本分层（global/5/node_modules、global/6/node_modules ...）
+    for base in (
+        Path(local_appdata) / "pnpm" / "global",
+        Path.home() / ".local" / "share" / "pnpm" / "global",
+        Path.home() / "Library" / "pnpm" / "global",
+    ):
+        try:
+            roots.extend(sorted(path for path in base.glob("*/node_modules") if path.is_dir()))
+        except OSError:
+            continue
+    return roots
+
+
+def resolve_pi_install() -> tuple[Path, Path | None]:
+    """找到 pi 的入口，顺便返回官方安装器的 install 根目录（npm 安装则为 None）。
+
+    官方安装器和 npm 全局安装都认，官方安装器优先：它自己负责升级，
+    版本和 launcher 都由它维护，不会和 npm 里那份悄悄分叉。
+    """
     explicit = os.environ.get("CANVAS_AGENT_PI_CLI", "").strip()
     if explicit:
         path = Path(explicit)
-        if path.exists():
-            return path
+        if path.is_file():
+            return path, None
         raise PiError(f"CANVAS_AGENT_PI_CLI 指向的文件不存在：{explicit}")
-    appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-    candidates = [
-        Path(appdata) / "npm" / "node_modules" / "@earendil-works" / "pi-coding-agent"
-        / "dist" / "bundle" / "cli.js",
-        Path.home() / ".npm-global" / "lib" / "node_modules" / "@earendil-works"
-        / "pi-coding-agent" / "dist" / "bundle" / "cli.js",
-        Path("/usr/local/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"),
-    ]
-    for path in candidates:
-        if path.exists():
-            return path
-    raise PiError("没找到 pi（@earendil-works/pi-coding-agent），请先运行 npm i -g @earendil-works/pi-coding-agent。")
+    for install_root in _managed_install_roots():
+        cli = _managed_install_cli(install_root)
+        if cli:
+            return cli, install_root
+    for node_modules in _node_modules_roots():
+        package_dir = node_modules
+        for part in PACKAGE_DIR_PARTS:
+            package_dir = package_dir / part
+        cli = _package_cli(package_dir)
+        if cli:
+            return cli, None
+    raise PiError(
+        "没找到 pi（@earendil-works/pi-coding-agent）："
+        "可以运行 npm i -g @earendil-works/pi-coding-agent，"
+        "或用 https://pi.dev 的安装器装一份。"
+    )
+
+
+def pi_cli_path() -> Path:
+    """pi 命令行入口；找不到会抛 PiError。"""
+    return resolve_pi_install()[0]
 
 
 def bridge_path() -> Path:
@@ -138,6 +226,10 @@ class PiRuntime:
         self._restarts = 0
         self._started_at = 0.0
         self._last_error = ""
+        # 这一轮是否还在跑、以及有多少条消息排在这一轮后面。
+        # 用来让前端知道"这句是排队进去的"，也让 stop 能把整批排队一起清掉。
+        self._streaming = False
+        self._queued = 0
 
     # ---------- 生命周期 ----------
 
@@ -149,7 +241,7 @@ class PiRuntime:
 
     def _spawn_locked(self) -> None:
         node = _node_executable()
-        cli = pi_cli_path()
+        cli, managed_root = resolve_pi_install()
         bridge = bridge_path()
         prompt_file = system_prompt_path()
         if not bridge.exists():
@@ -180,6 +272,10 @@ class PiRuntime:
         # pi 默认往 ~/.pi/agent 写配置，在子进程里创建锁文件会被系统拒绝（EPERM）；
         # 整个配置目录搬到项目内，既避开权限问题也不污染用户家目录。
         env["PI_CODING_AGENT_DIR"] = str(home_dir)
+        if managed_root is not None:
+            # 官方安装器靠这个变量定位自己的发行版目录（升级/找资源都用它），
+            # 我们直接调 cli.js，不经过它的 launcher，就得自己补上。
+            env["PI_MANAGED_INSTALL_ROOT"] = str(managed_root)
 
         args = [
             node, str(cli),
@@ -215,6 +311,8 @@ class PiRuntime:
         self.dead = False
         self._started_at = time.time()
         self._last_error = ""
+        self._streaming = False
+        self._queued = 0
         threading.Thread(target=self._pump_stdout, args=(proc,), daemon=True).start()
         threading.Thread(target=self._pump_stderr, args=(proc,), daemon=True).start()
         threading.Thread(target=self._watch_exit, args=(proc,), daemon=True).start()
@@ -325,6 +423,18 @@ class PiRuntime:
             self._push_locked(event)
 
     def _push_locked(self, event: dict) -> None:
+        event_type = str(event.get("type") or "")
+        if event_type == "agent_start":
+            self._streaming = True
+        elif event_type == "agent_end":
+            self._streaming = False
+        elif event_type == "queue_update":
+            steering = event.get("steering") or []
+            follow_up = event.get("followUp") or []
+            self._queued = len(steering) + len(follow_up)
+        elif event_type == "proc_exit":
+            self._streaming = False
+            self._queued = 0
         self._event_seq += 1
         item = dict(event)
         item["_seq"] = self._event_seq
@@ -381,14 +491,42 @@ class PiRuntime:
             raise PiError(str(result.get("error") or "pi 执行命令失败"))
         return result
 
-    def prompt(self, text: str) -> None:
-        self.send({"type": "prompt", "message": text}, timeout=PROMPT_TIMEOUT)
+    def prompt(self, text: str) -> bool:
+        """把这句话交给 pi；如果它正在回复，就排到这一轮后面，而不是报错。
+
+        返回 True 表示这句是排队进去的（当前这轮结束后才会被处理）。
+        pi 在空闲时会忽略 streamingBehavior，所以这里可以固定传 followUp。
+        """
+        queued = self.busy()
+        self.send(
+            {"type": "prompt", "message": text, "streamingBehavior": "followUp"},
+            timeout=PROMPT_TIMEOUT,
+        )
+        return queued
+
+    def busy(self) -> bool:
+        """pi 当前是否还在跑一轮对话。"""
+        with self._lock:
+            return bool(self._streaming) and self.proc is not None and not self.dead
+
+    def queued(self) -> int:
+        """排队等待处理的消息条数（steering + followUp）。"""
+        with self._lock:
+            return int(self._queued)
 
     def abort(self) -> None:
+        # 先清排队再中止：用户按「停止」通常是要把这一批都停下，
+        # 否则 abort 之后 pi 会立刻接着处理下一条排队消息，看起来像"停不下来"。
+        try:
+            self.send({"type": "clear_queue"}, timeout=5.0)
+        except PiError:
+            pass
         try:
             self.send({"type": "abort"}, timeout=8.0)
         except PiError:
             pass
+        with self._lock:
+            self._queued = 0
 
     def set_model(self, provider: str, model: str) -> None:
         self.send({"type": "set_model", "provider": provider, "modelId": model}, timeout=8.0)
@@ -402,6 +540,8 @@ class PiRuntime:
                 "model": self.model,
                 "thinking": self.thinking,
                 "restarts": self._restarts,
+                "streaming": bool(self._streaming),
+                "queued": int(self._queued),
                 "started_at": self._started_at,
                 "event_cursor": self._event_seq,
                 "stderr_tail": self.stderr_tail[-800:],
