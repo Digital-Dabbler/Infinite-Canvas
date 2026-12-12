@@ -13077,6 +13077,14 @@ def _write_json_atomic(path, value):
         json.dump(value, f, ensure_ascii=False, indent=2)
     os.replace(temp_path, path)
 
+def _write_bytes_sync(path, content):
+    with open(path, "wb") as f:
+        f.write(content)
+
+async def async_write_bytes(path, content):
+    # 大图写盘放到线程里，避免阻塞事件循环（否则一个人传图，全公司都卡住）。
+    await asyncio.to_thread(_write_bytes_sync, path, content)
+
 def personal_asset_library_id(user_id):
     # Asset library IDs are normalized to 40 characters. Keep the generated ID
     # within that boundary so startup provisioning remains idempotent.
@@ -19642,8 +19650,7 @@ async def upload_ai_reference(files: List[UploadFile] = File(...), temp: str = F
         prefix = "tmp_ai_ref_" if str(temp or "").strip() == "1" else "ai_ref_"
         filename = f"{prefix}{uuid.uuid4().hex[:12]}{ext}"
         path = output_path_for(filename, "input")
-        with open(path, "wb") as f:
-            f.write(content)
+        await async_write_bytes(path, content)
         uploaded.append({"url": output_url_for(filename, "input"), "name": file.filename or filename, "kind": kind, "mime": content_type})
     return {"files": uploaded}
 
@@ -19675,8 +19682,7 @@ async def upload_ai_base64(payload: Base64UploadRequest):
         kind, ext = "image", ".png"
     filename = f"ai_ref_{uuid.uuid4().hex[:12]}{ext}"
     path = output_path_for(filename, "input")
-    with open(path, "wb") as f:
-        f.write(content)
+    await async_write_bytes(path, content)
     return {"files": [{"url": output_url_for(filename, "input"), "name": payload.name or filename, "kind": kind}]}
 
 @app.post("/api/comfyui/upload-base64")
