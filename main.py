@@ -11362,6 +11362,11 @@ async def update_asset_classification_prompt(payload: Dict[str, str], request: R
         detail="旧版分类提示词已设为只读，请在完整资产库的 AI 功能设置中配置。",
     )
 
+# 媒体文件以 uuid 命名，同名不会被覆盖；URL 加浏览器缓存后，多人重复打开画布
+# 不必每次回源取图。文件名本身不标识登录身份，故用 private 仅允许浏览器私有缓存，
+# 不让公司代理等共享缓存保存画布内容。
+MEDIA_CACHE_HEADERS = {"Cache-Control": "private, max-age=86400"}
+
 def media_preview_cache_paths(path: str, width: int):
     stat = os.stat(path)
     key = hashlib.sha1(
@@ -11413,9 +11418,9 @@ async def media_preview(url: str, w: int = 512):
     webp_path, png_path = media_preview_cache_paths(path, width)
 
     if os.path.exists(webp_path):
-        return FileResponse(webp_path, media_type="image/webp")
+        return FileResponse(webp_path, media_type="image/webp", headers=MEDIA_CACHE_HEADERS)
     if os.path.exists(png_path):
-        return FileResponse(png_path, media_type="image/png")
+        return FileResponse(png_path, media_type="image/png", headers=MEDIA_CACHE_HEADERS)
 
     def _build_preview():
         # 同步 PIL 处理 + 落盘，放到线程里执行，避免阻塞事件循环（几十张首次生成会卡死整个 loop → 缩略图全空白）
@@ -11436,10 +11441,10 @@ async def media_preview(url: str, w: int = 512):
 
     try:
         out_path, media_type = await asyncio.to_thread(_build_preview)
-        return FileResponse(out_path, media_type=media_type)
+        return FileResponse(out_path, media_type=media_type, headers=MEDIA_CACHE_HEADERS)
     except Exception as exc:
         if is_video_preview_file(path):
-            return FileResponse(path, media_type=content_type_for_path(path))
+            return FileResponse(path, media_type=content_type_for_path(path), headers=MEDIA_CACHE_HEADERS)
         raise HTTPException(status_code=415, detail=f"无法生成预览图：{exc}") from exc
 
 def trim_local_video(path: str, output_path: str, start: float, duration: float, mute: bool = False):
@@ -11527,7 +11532,7 @@ async def image_jpeg(url: str, w: int = 0):
     key = hashlib.sha1(f"{os.path.realpath(path)}|{stat.st_mtime_ns}|{stat.st_size}|{width}|jpg".encode("utf-8", "ignore")).hexdigest()
     cache_path = os.path.join(MEDIA_PREVIEW_DIR, f"{key}.jpg")
     if os.path.exists(cache_path):
-        return FileResponse(cache_path, media_type="image/jpeg")
+        return FileResponse(cache_path, media_type="image/jpeg", headers=MEDIA_CACHE_HEADERS)
 
     def _build():
         os.makedirs(MEDIA_PREVIEW_DIR, exist_ok=True)
@@ -11547,7 +11552,7 @@ async def image_jpeg(url: str, w: int = 0):
 
     try:
         out_path = await asyncio.to_thread(_build)
-        return FileResponse(out_path, media_type="image/jpeg")
+        return FileResponse(out_path, media_type="image/jpeg", headers=MEDIA_CACHE_HEADERS)
     except Exception as exc:
         raise HTTPException(status_code=415, detail=f"无法转换图片：{exc}") from exc
 
