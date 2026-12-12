@@ -37,7 +37,7 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import List, Dict, Any, Optional, Tuple
-from threading import Lock, RLock, Thread
+from threading import Lock, RLock
 import httpx
 from PIL import Image, ImageOps
 from io import BytesIO
