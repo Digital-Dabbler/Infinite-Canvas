@@ -21,7 +21,7 @@
     <script src="/static/js/theme.js?v=2026.07.29.861c242af5"></script>
     <script src="/static/js/i18n.js?v=2026.07.29.db80413bd4"></script>
     <link rel="stylesheet" href="/static/css/theme.css?v=2026.07.29.caaf426a2c">
-    <link rel="stylesheet" href="/static/css/api-settings.css?v=2026.07.29.3c42472a54">
+    <link rel="stylesheet" href="/static/css/api-settings.css?v=2026.07.29.219fa84929">
 </head>
 <body>
     <div class="page">
@@ -268,6 +268,30 @@
                                     <button class="action-btn" type="button" onclick="openGeminiCliHelp()"><i data-lucide="terminal" class="w-3.5 h-3.5"></i><span>帮助</span></button>
                                 </div>
                                 <div id="geminiCliInfo" class="jimeng-credit"></div>
+                            </div>
+                            <div id="rhModelHealthBar" class="rh-model-health-bar" hidden>
+                                <div class="rh-model-health-text" id="rhModelHealthText">读取模型体检结果中…</div>
+                                <div class="rh-model-health-actions">
+                                    <button class="action-btn" type="button" onclick="closeRhModelHealth()"><i data-lucide="x" class="w-3.5 h-3.5"></i><span>收起</span></button>
+                                </div>
+                            </div>
+                            <div id="rhModelHealthPanel" class="rh-model-health-panel" hidden>
+                                <div class="rh-model-health-head">
+                                    <div>
+                                        <div class="rh-group-title">模型体检</div>
+                                        <div class="block-desc">这里只显示管理员钉死值与快照如实记录之间的差异。参数上限、字段说明、模型是否可用全部写进配置，运行时不再猜、也不再因为一次报错自动改上限。</div>
+                                    </div>
+                                    <div class="rh-model-health-head-actions">
+                                        <input id="rhModelHealthFilter" class="rh-price-input" type="text" placeholder="筛选模型名" oninput="renderRhModelHealthList()">
+                                        <select id="rhModelHealthKind" class="rh-price-input" onchange="loadRhModelHealth()">
+                                            <option value="image">生图模型</option>
+                                            <option value="video">生视频模型</option>
+                                            <option value="chat">对话模型</option>
+                                        </select>
+                                        <button class="action-btn" type="button" onclick="loadRhModelHealth()"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i><span>重新体检</span></button>
+                                    </div>
+                                </div>
+                                <div id="rhModelHealthList" class="rh-model-health-list"></div>
                             </div>
                             <!-- 验证操作行 -->
                             <div class="verify-action-row">
@@ -608,6 +632,6 @@
         </div>
     </div>
 
-    <script src="/static/js/api-settings.js?v=2026.07.29.bd483dfc2c"></script>
+    <script src="/static/js/api-settings.js?v=2026.07.29.721b0f81f6"></script>
 </body>
 </html>
