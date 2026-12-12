@@ -2320,10 +2320,24 @@ def _password_reset_allowed(request):
         attempts.append(now)
         PASSWORD_RESET_ATTEMPTS[address] = attempts
 
+_AUTH_USERS_CACHE = {"key": None, "value": None}
+
 def load_auth_users():
+    # 多人部署时每个请求都要读一次用户表；用文件 (mtime, size) 做缓存键，
+    # 任何写操作改了文件都会让键变化并自动失效，无需在各写入点手动清缓存。
+    try:
+        stat = os.stat(AUTH_USERS_FILE)
+        key = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        key = None
+    cached = _AUTH_USERS_CACHE
+    if cached["key"] == key and cached["value"] is not None:
+        return cached["value"]
     data = _read_json_file(AUTH_USERS_FILE, {"users": []})
     users = data.get("users") if isinstance(data, dict) else []
-    return {"users": users if isinstance(users, list) else []}
+    value = {"users": users if isinstance(users, list) else []}
+    cached["key"], cached["value"] = key, value
+    return value
 
 def save_auth_users(data):
     _write_json_file(AUTH_USERS_FILE, data)
@@ -2423,11 +2437,27 @@ def resolve_department(value, include_disabled=False):
         raise HTTPException(status_code=400, detail="该部门已停用，请联系管理员。")
     return item
 
+_AUTH_SESSIONS_CACHE = {"key": None, "value": None}
+
 def load_auth_sessions():
-    data = _read_json_file(AUTH_SESSIONS_FILE, {"sessions": []})
-    sessions = data.get("sessions") if isinstance(data, dict) else []
+    # 缓存原始会话列表以省去每请求一次磁盘读；过期过滤必须每次按当前时间重做，
+    # 否则缓存里的会话过期后仍会被当作有效。写文件改了 (mtime, size) 即自动失效。
+    try:
+        stat = os.stat(AUTH_SESSIONS_FILE)
+        key = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        key = None
+    cached = _AUTH_SESSIONS_CACHE
+    if cached["key"] == key and cached["value"] is not None:
+        raw_sessions = cached["value"]
+    else:
+        data = _read_json_file(AUTH_SESSIONS_FILE, {"sessions": []})
+        sessions = data.get("sessions") if isinstance(data, dict) else []
+        raw_sessions = sessions if isinstance(sessions, list) else []
+        cached["key"], cached["value"] = key, raw_sessions
     now = time.time()
-    sessions = [item for item in sessions if isinstance(item, dict) and float(item.get("expires_at") or 0) > now]
+    sessions = [item for item in raw_sessions
+                if isinstance(item, dict) and float(item.get("expires_at") or 0) > now]
     return {"sessions": sessions}
 
 def save_auth_sessions(data):
