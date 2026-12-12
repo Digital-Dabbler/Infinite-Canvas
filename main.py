@@ -652,6 +652,8 @@ except Exception:
 VOLCENGINE_DEFAULT_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
 VOLCENGINE_DEFAULT_PROJECT_NAME = "default"
 VOLCENGINE_DEFAULT_REGION = "cn-beijing"
+# 本地快照缺失时的兜底模型（只保留快照里仍然存在、且有定价依据的端点）。
+# 不再默认注入：面板与预估一律以快照清单为准，兜底只在快照不可用时生效。
 RUNNINGHUB_DEFAULT_IMAGE_MODELS = [
     "gpt-image-2.0/text-to-image-channel-low-price",
     "gpt-image-2.0/edit-channel-low-price",
@@ -663,8 +665,6 @@ RUNNINGHUB_DEFAULT_IMAGE_MODELS = [
 RUNNINGHUB_DEFAULT_VIDEO_MODELS = [
     "google/veo3.1-fast/text-to-video-channel-low-price",
     "sora-2/text-to-video-official-stable",
-    "seedance-2.0-global/text-to-video",
-    "seedance-2.0-global/image-to-video",
 ]
 RUNNINGHUB_MODEL_ENDPOINT_ALIASES = {
     # 图层拆分：前端历史上有横线/斜线两种写法，统一归到实际端点。
@@ -1483,6 +1483,38 @@ def load_static_runninghub_provider():
         print(f"加载 static RunningHub 配置失败: {e}")
     return None
 
+RUNNINGHUB_REGISTRY_SNAPSHOT_CACHE = {}
+
+def runninghub_registry_snapshot_items():
+    try:
+        mtime = os.path.getmtime(STATIC_RUNNINGHUB_MODEL_REGISTRY_FILE)
+    except OSError:
+        return []
+    if RUNNINGHUB_REGISTRY_SNAPSHOT_CACHE.get("mtime") != mtime:
+        raw = _read_json_file(STATIC_RUNNINGHUB_MODEL_REGISTRY_FILE, None)
+        items = runninghub_registry_items_from_raw(raw) if raw is not None else []
+        RUNNINGHUB_REGISTRY_SNAPSHOT_CACHE["mtime"] = mtime
+        RUNNINGHUB_REGISTRY_SNAPSHOT_CACHE["items"] = items
+    return list(RUNNINGHUB_REGISTRY_SNAPSHOT_CACHE.get("items") or [])
+
+def load_runninghub_registry_snapshot():
+    """读取随包分发的 RunningHub 模型注册表快照（只读，mtime 变化才重新解析）。
+
+    模型清单以本地快照为准：不在请求链路里访问上游或 GitHub，离线、断网、
+    上游改版都不会让面板和预估变样。需要更新时由管理员在管理页显式刷新，
+    或重新运行抓取脚本生成快照后随版本发布。
+    """
+    return runninghub_registry_snapshot_items()
+
+def runninghub_registry_snapshot_meta():
+    """快照的来源信息：路径、解析出的条目数与修改时间。"""
+    items = load_runninghub_registry_snapshot()
+    try:
+        mtime = int(os.path.getmtime(STATIC_RUNNINGHUB_MODEL_REGISTRY_FILE))
+    except OSError:
+        mtime = 0
+    return {"source": "local", "path": STATIC_RUNNINGHUB_MODEL_REGISTRY_FILE, "count": len(items), "mtime": mtime}
+
 def merge_runninghub_provider_with_static(provider):
     static_provider = load_static_runninghub_provider()
     if not static_provider:
@@ -1665,6 +1697,7 @@ def normalize_provider(item):
         "model_names": normalize_model_name_map(item.get("model_names")),
         "model_protocols": normalize_model_protocols(item.get("model_protocols")),
         "model_capabilities": normalize_model_capability_overrides(item.get("model_capabilities")),
+        "model_overrides": normalize_model_overrides(item.get("model_overrides")),
         "ms_loras": normalize_ms_loras(item.get("ms_loras") or []),
         "ms_defaults_version": int(item.get("ms_defaults_version") or 0),
         "rh_apps": normalize_runninghub_entries(item.get("rh_apps") or [], "app"),
@@ -5480,6 +5513,10 @@ class RunningHubUploadAssetRequest(BaseModel):
 class RunningHubPriceTableRequest(BaseModel):
     table: Dict[str, Any] = {}
 
+class RunningHubModelOverrideRequest(BaseModel):
+    model: str = ""
+    overrides: Dict[str, Any] = {}
+
 class JimengHelpRequest(BaseModel):
     command: str = ""
 
@@ -8829,6 +8866,80 @@ def normalize_model_name_map(value):
             label = re.sub(r"\s+", " ", str(raw_label or "").strip())[:160]
             if model and label and label != model:
                 normalized[model] = label
+    return normalized
+
+def normalize_model_overrides(value):
+    """规整 {模型ID: 手工覆盖}：推荐标记、参数值、提示词上限、详情覆盖。
+
+    这些是管理员对上游声明的**显式修订**，与 ``model_capabilities``（字段级
+    覆盖）不同：它只表达「这个值就是最终值」，不参与运行时学习——自动调整
+    出来的上限会在用户不知情时漂移，管理员钉死的值不会。
+    """
+    normalized = {}
+    if not isinstance(value, dict):
+        return normalized
+    for raw_model, raw_item in list(value.items())[:500]:
+        model = str(raw_model or "").strip()[:200]
+        if not model or not isinstance(raw_item, dict):
+            continue
+        entry = {}
+        if isinstance(raw_item.get("enabled"), bool):
+            entry["enabled"] = raw_item["enabled"]
+        if isinstance(raw_item.get("recommended"), bool):
+            entry["recommended"] = raw_item["recommended"]
+        values = raw_item.get("values")
+        if isinstance(values, dict):
+            clean = {}
+            for raw_key, raw_value in list(values.items())[:64]:
+                key = str(raw_key or "").strip()
+                if (
+                    CAPABILITY_FIELD_KEY_RE.fullmatch(key)
+                    and isinstance(raw_value, (str, int, float, bool))
+                ):
+                    clean[key] = raw_value[:200] if isinstance(raw_value, str) else raw_value
+            if clean:
+                entry["values"] = clean
+        try:
+            prompt_limit = int(raw_item.get("prompt_limit") or 0)
+        except (TypeError, ValueError):
+            prompt_limit = 0
+        if prompt_limit > 0:
+            entry["prompt_limit"] = prompt_limit
+        details = raw_item.get("details")
+        if isinstance(details, dict):
+            labels = {}
+            for raw_key, raw_label in list(details.items())[:64]:
+                key = str(raw_key or "").strip()
+                label = re.sub(r"\s+", " ", str(raw_label or "").strip())[:200]
+                if CAPABILITY_FIELD_KEY_RE.fullmatch(key) and label:
+                    labels[key] = label
+            if labels:
+                entry["details"] = labels
+        size = raw_item.get("size")
+        if isinstance(size, dict):
+            clean_size = {}
+            for numeric_key in ("min_total_pixels", "max_total_pixels"):
+                try:
+                    value = int(size.get(numeric_key) or 0)
+                except (TypeError, ValueError):
+                    value = 0
+                if value > 0:
+                    clean_size[numeric_key] = value
+            for ratio_key in ("min_aspect_ratio", "max_aspect_ratio"):
+                try:
+                    ratio = float(size.get(ratio_key) or 0)
+                except (TypeError, ValueError):
+                    ratio = 0.0
+                if ratio > 0:
+                    clean_size[ratio_key] = ratio
+            for gate_key in ("gate_field", "gate_omit_value"):
+                gate = re.sub(r"\s+", " ", str(size.get(gate_key) or "").strip())[:80]
+                if gate:
+                    clean_size[gate_key] = gate
+            if clean_size:
+                entry["size"] = clean_size
+        if entry:
+            normalized[model] = entry
     return normalized
 
 def effective_protocol(provider, model=""):
@@ -16963,29 +17074,23 @@ def runninghub_registry_model_from_id(model_id, output_type=""):
     return {"name_en": model_id, "endpoint": model_id, "output_type": output_type}
 
 async def fetch_runninghub_llm_models(provider=None):
-    headers = runninghub_api_headers(provider, use_wallet=True)
-    url = runninghub_llm_models_url(provider)
-    try:
-        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
-            resp = await client.get(url, headers=headers)
-        if resp.status_code >= 400 or looks_like_html_response(resp.text):
-            return [], {"source": "", "count": 0, "errors": [f"{url}: HTTP {resp.status_code} {resp.text[:180]}"]}
-        raw = resp.json() if resp.text else {}
-        grouped, ids = parse_upstream_models(raw, "openai")
-        if ids:
-            return [runninghub_registry_model_from_id(mid, "chat") for mid in ids], {"source": url, "count": len(ids)}
-        return [], {"source": "", "count": 0, "errors": [f"{url}: empty"]}
-    except Exception as exc:
-        return [], {"source": "", "count": 0, "errors": [f"{url}: {str(exc)[:180]}"]}
+    """对话模型也走本地快照，不再在请求链路里探测上游模型接口。
 
+    保留函数名与返回结构：调用方拿到的一直是 (items, meta)，只是来源从
+    「上游实时列表」变成「随包快照」。要更新时由管理员显式刷新快照。
+    """
+    items = [
+        runninghub_registry_model_from_id(runninghub_model_id(item), "chat")
+        for item in runninghub_registry_snapshot_items()
+        if str(item.get("output_type") or "").strip().lower() == "chat" and runninghub_model_id(item)
+    ]
+    return items, {"source": "local", "count": len(items)}
 
 async def fetch_runninghub_model_registry(provider=None, include_fallback=True, include_meta=False):
     provider = provider if isinstance(provider, dict) else {}
-    cache_key = "|".join([
-        str(provider.get("_api_profile_id") or LEGACY_API_PROFILE_ID),
-        runninghub_openapi_base_url(provider),
-        runninghub_llm_base_url(provider),
-    ])
+    # 快照随包分发、与配置组无关：缓存键只取快照 mtime，配置组之间不再各存一份。
+    snapshot_meta = runninghub_registry_snapshot_meta()
+    cache_key = f"local:{snapshot_meta.get('mtime') or 0}"
     cached = RUNNINGHUB_MODEL_REGISTRY_CACHE.get(cache_key)
     now = time.monotonic()
     if cached and now - float(cached.get("at") or 0) < RUNNINGHUB_MODEL_REGISTRY_CACHE_TTL:
@@ -16993,38 +17098,14 @@ async def fetch_runninghub_model_registry(provider=None, include_fallback=True, 
         cached_meta = dict(cached.get("meta") or {})
         if cached_items:
             return (cached_items, cached_meta) if include_meta else cached_items
-    urls = [
-        ("openapi", runninghub_openapi_url(provider, "models")),
-        ("github", RUNNINGHUB_MODEL_REGISTRY_URL),
-    ]
-    if os.path.exists(STATIC_RUNNINGHUB_MODEL_REGISTRY_FILE):
-        urls.append(("local", STATIC_RUNNINGHUB_MODEL_REGISTRY_FILE))
-    headers = runninghub_api_headers(provider)
+    # 模型清单只认本地快照：不在请求链路里访问上游或 GitHub。上游改版、
+    # 断网、代理异常都不会让面板、能力预检和预估成本在用户不知情时变样。
+    source = "local"
     errors = []
-    source = ""
-    items = []
-    async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
-        for source_name, url in urls:
-            try:
-                if source_name == "local":
-                    with open(url, "r", encoding="utf-8") as f:
-                        raw = json.load(f)
-                else:
-                    req_headers = headers if source_name == "openapi" else {"Accept": "application/json"}
-                    resp = await client.get(url, headers=req_headers)
-                    if resp.status_code >= 400 or looks_like_html_response(resp.text):
-                        errors.append(f"{source_name}: HTTP {resp.status_code} {resp.text[:180]}")
-                        continue
-                    raw = resp.json() if resp.text else []
-                parsed = runninghub_registry_items_from_raw(raw)
-                if parsed:
-                    items = parsed
-                    source = source_name
-                    break
-                errors.append(f"{source_name}: empty")
-            except Exception as exc:
-                errors.append(f"{source_name}: {str(exc)[:180]}")
-                continue
+    items = runninghub_registry_snapshot_items()
+    if not items:
+        errors.append(f"local: {STATIC_RUNNINGHUB_MODEL_REGISTRY_FILE} 缺失或为空")
+        source = ""
     llm_items, llm_meta = await fetch_runninghub_llm_models(provider)
     combined = [*items]
     seen = {runninghub_model_id(item) for item in combined if runninghub_model_id(item)}
@@ -17035,10 +17116,11 @@ async def fetch_runninghub_model_registry(provider=None, include_fallback=True, 
             seen.add(mid)
     if combined:
         meta = {
-            "source": source or "llm",
+            "source": source or "local",
             "openapi_count": len(items),
             "llm_count": len(llm_items),
             "llm_source": llm_meta.get("source") or "",
+            "snapshot_mtime": snapshot_meta.get("mtime") or 0,
             "errors": [*errors[-3:], *((llm_meta.get("errors") or [])[-3:])],
         }
         RUNNINGHUB_MODEL_REGISTRY_CACHE[cache_key] = {
@@ -17054,6 +17136,7 @@ async def fetch_runninghub_model_registry(provider=None, include_fallback=True, 
             "openapi_count": 0,
             "llm_count": 0,
             "llm_source": "",
+            "snapshot_mtime": snapshot_meta.get("mtime") or 0,
             "errors": [*errors[-3:], *((llm_meta.get("errors") or [])[-3:])],
         }
         return (fallback, meta) if include_meta else fallback
@@ -17081,26 +17164,43 @@ def runninghub_model_display_name(item, model_id=""):
     return ""
 
 def runninghub_registry_payload(items, provider=None):
+    """把快照条目整理成前端要的三类清单，并合并管理员手工修订。
+
+    修订来源（全部由管理员显式设置，不是运行时学习）：
+    - ``model_overrides[model]["enabled"]``：下架快照里已下线的模型；
+    - ``model_overrides[model]["recommended"]``：给常用/稳定模型打推荐标记；
+    - ``model_names``：覆盖快照里的展示名。
+    """
+    overrides = (provider or {}).get("model_overrides")
+    overrides = overrides if isinstance(overrides, dict) else {}
+    configured_names = (provider or {}).get("model_names")
+    configured_names = configured_names if isinstance(configured_names, dict) else {}
     grouped = {"image": [], "chat": [], "video": []}
     model_names = {}
+    recommended = []
     all_ids = []
     for item in items or []:
         mid = runninghub_model_id(item)
         if not mid:
             continue
-        display_name = runninghub_model_display_name(item, mid)
+        override = overrides.get(mid) if isinstance(overrides.get(mid), dict) else {}
+        if override.get("enabled") is False:
+            continue
+        display_name = configured_names.get(mid) or runninghub_model_display_name(item, mid)
         if display_name:
             model_names[mid] = display_name
+        if override.get("recommended") is True:
+            recommended.append(mid)
         output_type = str(item.get("output_type") or item.get("outputType") or "").strip().lower()
         if output_type in ("image", "video", "chat"):
             grouped[output_type].append(mid)
             all_ids.append(mid)
-    for model in RUNNINGHUB_DEFAULT_IMAGE_MODELS:
-        if model not in grouped["image"]:
+    # 兜底模型只在快照整体缺失时补位；快照正常时不再硬塞已下线的端点。
+    if not all_ids:
+        for model in RUNNINGHUB_DEFAULT_IMAGE_MODELS:
             grouped["image"].append(model)
             all_ids.append(model)
-    for model in RUNNINGHUB_DEFAULT_VIDEO_MODELS:
-        if model not in grouped["video"]:
+        for model in RUNNINGHUB_DEFAULT_VIDEO_MODELS:
             grouped["video"].append(model)
             all_ids.append(model)
     if not grouped["chat"]:
@@ -17117,6 +17217,7 @@ def runninghub_registry_payload(items, provider=None):
         "video_models": grouped["video"],
         "all": sorted(set(all_ids)),
         "model_names": model_names,
+        "recommended": sorted(set(recommended) & set(all_ids)),
         "protocol": "runninghub",
     }
 
@@ -17125,7 +17226,9 @@ async def runninghub_models_payload(provider=None):
     payload = runninghub_registry_payload(registry, provider)
     payload["raw"] = {"registry_count": len(registry), **meta}
     if meta.get("source") == "fallback":
-        payload["message"] = "RunningHub 模型接口未返回完整列表，当前显示内置兜底模型。"
+        payload["message"] = "本地 RunningHub 模型快照缺失或损坏，当前显示内置兜底模型；请恢复快照文件或由管理员刷新。"
+    elif meta.get("source") == "local":
+        payload["message"] = f"RunningHub 模型列表来自本地快照（{meta.get('openapi_count') or 0} 个模型）"
     else:
         payload["message"] = f"RunningHub 模型列表来自 {meta.get('source')}"
     return payload
@@ -17159,6 +17262,83 @@ async def runninghub_model_definition(provider, model):
 # 不指定；见 runninghub_adaptive_ratio_fields()。
 RUNNINGHUB_ADAPTIVE_RATIO_VALUES = frozenset({"", "empty", "auto", "adaptive", "source", "keep_ratio"})
 RUNNINGHUB_RATIO_FIELD_KEYS = frozenset({"aspectratio", "aspect_ratio", "ratio"})
+
+# 用 width×height 表达画幅的模型（如 seedream-v5-pro）：注册表既不给
+# aspectRatio，也不给 resolution 选项，只有两个自由整数和一句总像素/比例约束。
+# 换算层要把比例落到能过上游校验的像素对上，见 runninghub_apply_size_constraints()。
+RUNNINGHUB_SIZE_FIELD_KEYS = frozenset({"width", "height"})
+
+# 官方文档声明、但注册表快照没写进 params 的已知模型约束。
+# 只收录有文档依据的条目；快照自带 size_constraints 时以快照为准，
+# 这里也允许管理员用 model_overrides[model]["size"] 显式覆盖。
+RUNNINGHUB_SIZE_CONSTRAINT_OVERRIDES = {
+    "seedream-v5-pro/text-to-image": {
+        "min_total_pixels": 921600,
+        "max_total_pixels": 4194304,
+        "min_aspect_ratio": 0.0625,
+        "max_aspect_ratio": 16,
+        "gate_field": "resolution",
+        "gate_omit_value": "empty",
+    },
+}
+
+def runninghub_size_pair_for_ratio(constraints, ratio, size_field=None, model="", field_keys=None):
+    """把 W:H 比例换成一组合法的 width×height 像素对。
+
+    用 width×height 表达的模型（如 seedream-v5-pro）不认 aspectRatio，只校验
+    总像素区间与宽高比区间。这里按目标总像素取几何平均，再满足总量与比例
+    约束，最后夹到字段的 min/max、按 step 取整。取整后如果压线越界，就沿
+    该方向继续调整，保证返回的像素对一定合法。
+    """
+    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*[:/x]\s*(\d+(?:\.\d+)?)\s*", str(ratio or ""))
+    if not match:
+        return (0, 0)
+    numerator, denominator = float(match.group(1)), float(match.group(2))
+    if numerator <= 0 or denominator <= 0:
+        return (0, 0)
+    ratio_value = numerator / denominator
+    low = float((constraints or {}).get("min_total_pixels") or 0)
+    high = float((constraints or {}).get("max_total_pixels") or 0)
+    min_ratio = float((constraints or {}).get("min_aspect_ratio") or 0)
+    max_ratio = float((constraints or {}).get("max_aspect_ratio") or 0)
+    if low <= 0 and high <= 0:
+        target_area = 0.0
+    elif high <= 0:
+        target_area = low
+    elif low <= 0:
+        target_area = high
+    else:
+        target_area = math.sqrt(low * high)
+    if target_area <= 0:
+        return (0, 0)
+    width = int(round(math.sqrt(target_area * ratio_value)))
+    height = int(round(math.sqrt(target_area / ratio_value)))
+    minimum = max(1, int((size_field or {}).get("min") or 1))
+    maximum = int((size_field or {}).get("max") or 0)
+    step = max(1, int((size_field or {}).get("step") or 1))
+    def clamp(value):
+        value = max(minimum, value)
+        if maximum:
+            value = min(maximum, value)
+        return max(minimum, int(round(value / step)) * step)
+    width, height = clamp(width), clamp(height)
+    for _ in range(40):
+        area = width * height
+        aspect = width / height if height else 0
+        changed = False
+        if low and area < low:
+            scale = math.sqrt(low / area) + 0.01
+            width, height, changed = clamp(width * scale), clamp(height * scale), True
+        elif high and area > high:
+            scale = math.sqrt(high / area) - 0.01
+            width, height, changed = clamp(width * scale), clamp(height * scale), True
+        if max_ratio and width / height > max_ratio:
+            width, changed = clamp(height * max_ratio), True
+        elif min_ratio and width / height < min_ratio:
+            height, changed = clamp(width / min_ratio), True
+        if not changed:
+            break
+    return (int(width), int(height))
 
 def runninghub_adaptive_ratio_fields(fields):
     """给“未声明自适应取值”的图生图能力补一个 Auto 比例选项。
@@ -17237,10 +17417,16 @@ def public_runninghub_model_capabilities(model_def, provider=None, model=""):
     if output_type == "image":
         fields = runninghub_adaptive_ratio_fields(fields)
     runninghub_apply_learned_prompt_limit(fields, provider, model or runninghub_model_id(model_def))
+    if output_type == "image":
+        runninghub_apply_size_constraints(fields, provider, model or runninghub_model_id(model_def), model_def)
+    runninghub_apply_field_detail_overrides(fields, provider, model or runninghub_model_id(model_def))
+    resolved_model = model or runninghub_model_id(model_def)
+    configured_names = (provider or {}).get("model_names")
+    configured_names = configured_names if isinstance(configured_names, dict) else {}
     return {
         "provider": "runninghub",
-        "model": model or runninghub_model_id(model_def),
-        "display_name": runninghub_model_display_name(model_def),
+        "model": resolved_model,
+        "display_name": configured_names.get(resolved_model) or runninghub_model_display_name(model_def),
         "output_type": output_type,
         "fields": fields,
         "discovered": bool(fields),
@@ -17248,13 +17434,14 @@ def public_runninghub_model_capabilities(model_def, provider=None, model=""):
     }
 
 def runninghub_apply_learned_prompt_limit(fields, provider, model):
-    """把上游实际拒绝过的提示词上限写进能力结构，纠正注册表的偏差。
+    """把管理员钉死的提示词上限写进能力结构；没有覆盖时原样返回快照声明。
 
-    注册表声明与实际校验偶尔不一致（例：seedream-v5-pro 声明 5000，上游按
-    2000 拒绝）。一旦被上游拒绝过，就用更严格的那个值，面板与预检随之对齐。
+    上限只来自两处：快照声明和管理员显式覆盖。不再按上游拒绝自动下调——
+    那种「学习」在用户不知情时改拦截线、重启即丢，管理员也无法复现。
+    快照声明与实际校验不符时，由管理员在体检面板里钉死或重新生成快照。
     """
-    learned = runninghub_learned_prompt_limit(provider, model)
-    if not learned:
+    override = runninghub_prompt_limit_override(provider, model)
+    if not override:
         return fields
     for wanted in RUNNINGHUB_PROMPT_FIELD_KEYS:
         target = next(
@@ -17263,10 +17450,101 @@ def runninghub_apply_learned_prompt_limit(fields, provider, model):
         )
         if target is None:
             continue
-        current = target.get("maxLength")
-        if not isinstance(current, (int, float)) or not current or learned < current:
-            target["maxLength"] = learned
+        target["maxLength"] = override
         break
+    return fields
+
+def runninghub_size_constraint(provider, model, model_def=None):
+    """返回模型在 width×height 模式下的像素/比例约束（没有则空字典）。"""
+    entry = runninghub_model_override(provider, model).get("size")
+    source = entry if isinstance(entry, dict) and entry else None
+    if source is None and isinstance(model_def, dict):
+        declared = model_def.get("size_constraints")
+        source = declared if isinstance(declared, dict) and declared else None
+    if source is None:
+        source = RUNNINGHUB_SIZE_CONSTRAINT_OVERRIDES.get(str(model or "").strip())
+    if not isinstance(source, dict):
+        return {}
+    output = {}
+    for key in ("min_total_pixels", "max_total_pixels"):
+        try:
+            value = int(source.get(key) or 0)
+        except (TypeError, ValueError):
+            value = 0
+        if value > 0:
+            output[key] = value
+    for key in ("min_aspect_ratio", "max_aspect_ratio"):
+        try:
+            value = float(source.get(key) or 0)
+        except (TypeError, ValueError):
+            value = 0.0
+        if value > 0:
+            output[key] = value
+    for key in ("gate_field", "gate_omit_value"):
+        value = str(source.get(key) or "").strip()
+        if value:
+            output[key] = value[:80]
+    return output
+
+def runninghub_apply_size_constraints(fields, provider, model, model_def=None):
+    """把像素/比例约束挂到 width、height 字段上，面板据此解读“2K”的真实边界。
+
+    约束本身不改变字段取值，只是让前端能算出某个比例对应的像素对是否合法；
+    真正的换算在提交前由 runninghub_size_pair_for_ratio() 完成。
+    """
+    keys = {str(field.get("key") or "").strip().lower() for field in fields or [] if isinstance(field, dict)}
+    if not keys or not (keys & RUNNINGHUB_SIZE_FIELD_KEYS):
+        return fields
+    constraints = runninghub_size_constraint(provider, model, model_def)
+    if not constraints:
+        return fields
+    for field in fields:
+        if str(field.get("key") or "").strip().lower() in RUNNINGHUB_SIZE_FIELD_KEYS:
+            field["size_constraints"] = dict(constraints)
+    return fields
+
+def runninghub_size_values_for_request(provider, model, model_def, ratio, values=None):
+    """提交前把画幅换成该模型认可的 width×height，并让门控字段按需让路。
+
+    返回 (values, size_pair)：values 是可直接合并进请求参数的字段值，只包含
+    该模型声明过的键；size_pair 是实际下发（或该沿用）的像素对，供面板与
+    预估复用。模型没有像素约束时返回 (values, {})，调用方保持原行为。
+    """
+    constraints = runninghub_size_constraint(provider, model, model_def)
+    if not constraints:
+        return (values or {}, {})
+    fields = {str(field.get("fieldKey") or "").strip().lower(): field for field in (model_def or {}).get("params") or [] if isinstance(field, dict)}
+    width_field = fields.get("width")
+    height_field = fields.get("height")
+    if width_field is None or height_field is None:
+        return (values or {}, {})
+    width, height = runninghub_size_pair_for_ratio(constraints, ratio, width_field, model)
+    if not width or not height:
+        return (values or {}, {})
+    output = dict(values or {})
+    output["width"] = width
+    output["height"] = height
+    gate_field = str(constraints.get("gate_field") or "").strip()
+    gate_value = str(constraints.get("gate_omit_value") or "").strip()
+    if gate_field and gate_field in fields and gate_value:
+        # width×height 只在门控字段取“不指定”时生效：显式钉死门控值，
+        # 免得上游默认档（如 resolution=2k）把用户选的画幅吞掉。
+        output[gate_field] = gate_value
+    return (output, {"width": width, "height": height, "ratio": str(ratio or "")})
+
+def runninghub_apply_field_detail_overrides(fields, provider, model):
+    """用管理员钉死的详情文字替换字段说明（参数含义写清楚，而不是让用户猜）。"""
+    details = runninghub_model_override(provider, model).get("details")
+    if not isinstance(details, dict) or not details:
+        return fields
+    for field in fields or []:
+        if not isinstance(field, dict):
+            continue
+        key = str(field.get("key") or "").strip()
+        text = details.get(key)
+        if text:
+            field["description"] = str(text)[:500]
+            field["description_source"] = "configured"
     return fields
 
 # 图片、视频 Composer 都使用这一份规范化能力结构。RunningHub 仍可从上游
@@ -17641,32 +17919,6 @@ def runninghub_apply_image_aspect(body, params, aspect_ratio="", size=""):
 
 RUNNINGHUB_PROMPT_FIELD_KEYS = ("prompt", "positive", "positiveprompt", "prompttext", "text")
 
-# 上游真正执行过的提示词上限。注册表声明值可能与实际校验不一致（例如声明 5000
-# 实际按 2000 拒绝），被拒绝一次后以此为更严格的上限。键含配置组，避免同名的
-# 模型在不同配置组之间互相污染；仅进程内记忆，重启后重新学习。
-RUNNINGHUB_PROMPT_LIMIT_CACHE = {}
-
-def runninghub_prompt_limit_key(provider, model):
-    provider = provider if isinstance(provider, dict) else {}
-    profile_id = str(provider.get("_api_profile_id") or "").strip()
-    provider_id = str(provider.get("id") or "").strip()
-    return f"{profile_id}|{provider_id}|{str(model or '').strip()}"
-
-def runninghub_learned_prompt_limit(provider, model):
-    try:
-        return int(RUNNINGHUB_PROMPT_LIMIT_CACHE.get(runninghub_prompt_limit_key(provider, model)) or 0)
-    except (TypeError, ValueError):
-        return 0
-
-def runninghub_learn_prompt_limit(provider, model, limit):
-    try:
-        limit = int(limit or 0)
-    except (TypeError, ValueError):
-        return 0
-    if limit > 0:
-        RUNNINGHUB_PROMPT_LIMIT_CACHE[runninghub_prompt_limit_key(provider, model)] = limit
-    return limit
-
 def runninghub_prompt_field(params):
     """返回模型 schema 声明的主提示词字段（带 maxLength 等约束）。
 
@@ -17690,6 +17942,20 @@ def runninghub_field_max_length(field):
         return 0
     return value if value > 0 else 0
 
+def runninghub_model_override(provider, model):
+    """返回某模型的管理员手工覆盖：推荐标记、参数钉值、提示词上限、详情覆盖。"""
+    overrides = (provider or {}).get("model_overrides")
+    if not isinstance(overrides, dict):
+        return {}
+    entry = overrides.get(str(model or "").strip())
+    return entry if isinstance(entry, dict) else {}
+
+def runninghub_prompt_limit_override(provider, model):
+    try:
+        return int(runninghub_model_override(provider, model).get("prompt_limit") or 0)
+    except (TypeError, ValueError):
+        return 0
+
 def runninghub_prompt_too_long_detail(limit, length, model=""):
     """提示词超出上游模型上限时统一的中文说明（后端拦截与上游报错共用）。"""
     limit = max(1, int(limit or 0))
@@ -17703,12 +17969,11 @@ def runninghub_prompt_too_long_detail(limit, length, model=""):
 def runninghub_ensure_prompt_length(field, text, model="", provider=None):
     """预先拦截超长提示词，避免上游 1007 才失败。
 
-    上限取“注册表声明值”与“上游实际拒绝值”里更严格的那个：注册表偶尔把
-    别的长文本字段的上限挂到 prompt 上（或干脆漏写），以上游拒绝为准才准。
+    上限以快照声明（或管理员钉死的覆盖值）为准：schema 生效时用 schema，
+    管理员覆盖时用覆盖值。不再按上游拒绝自动下调——那个学习状态在用户
+    不知情时改变拦截线，且重启即丢，判定和现实对不上。
     """
-    schema_limit = runninghub_field_max_length(field)
-    learned_limit = runninghub_learned_prompt_limit(provider, model)
-    limit = min(v for v in (schema_limit, learned_limit) if v) if (schema_limit or learned_limit) else 0
+    limit = runninghub_prompt_limit_override(provider, model) or runninghub_field_max_length(field)
     length = len(str(text or ""))
     if limit and length > limit:
         raise HTTPException(status_code=400, detail=runninghub_prompt_too_long_detail(limit, length, model))
@@ -17722,8 +17987,8 @@ RUNNINGHUB_FIELD_LENGTH_ERROR_RE = re.compile(
 def runninghub_prompt_payload_error(raw, provider=None, model=""):
     """把上游「prompt 超长」原始 JSON 翻译成可直接展示的中文；其他错误返回空串。
 
-    顺手把上游实际执行的上限记下来：注册表声明与真实校验不一致时（例如声明
-    5000、实际 2000），下一次提交前就能按真实上限拦下，面板也按它显示。
+    只翻译、不记忆：上游实际执行的上限若与快照不符，说明快照该更新了——
+    由管理员在体检面板里钉死或重新生成快照，而不是让拦截线随一次报错漂移。
     """
     if not isinstance(raw, dict):
         return ""
@@ -17738,7 +18003,6 @@ def runninghub_prompt_payload_error(raw, provider=None, model=""):
     limit = int(match.group(3) or 0)
     if field_key.lower() not in RUNNINGHUB_PROMPT_FIELD_KEYS:
         return f"上游参数「{field_key}」超过字数上限 {limit}（当前 {length} 字），请精简后再提交。"
-    runninghub_learn_prompt_limit(provider, model, limit)
     return runninghub_prompt_too_long_detail(limit, length, model)
 
 async def ensure_runninghub_prompt_capability(provider, model, prompt):
@@ -18618,11 +18882,30 @@ async def generate_runninghub_provider_image(
         field = runninghub_schema_field(params, "size")
         body["size"] = runninghub_schema_value(field, size)
     width, height = parse_size_pair(size)
+    if width and height and not explicit_dimensions:
+        # 上游用像素总量/比例约束代替 width/height 的可选值时，按请求比例换算出该模型一定接受的像素对。
+        raw_ratio = str(aspect_ratio or "").strip()
+        ratio = raw_ratio if re.fullmatch(r"\d+\s*[:/x]\s*\d+", raw_ratio) else runninghub_aspect_from_size(size)
+        pair = runninghub_size_pair_for_ratio(
+            runninghub_size_constraint(provider, model, model_def),
+            ratio,
+            None,
+            model,
+            RUNNINGHUB_SIZE_FIELD_KEYS,
+        )
+        if pair[0] and pair[1]:
+            width, height = pair
     if width and height:
         if runninghub_schema_field(params, "width"):
             body["width"] = width
         if runninghub_schema_field(params, "height"):
             body["height"] = height
+        constraints = runninghub_size_constraint(provider, model, model_def)
+        gate_field = str(constraints.get("gate_field") or "").strip()
+        gate_omit = str(constraints.get("gate_omit_value") or "").strip()
+        if gate_omit and (gate_field in body or runninghub_schema_field(params, gate_field)):
+            # 像素对只在门控字段“不指定”时生效，上游默认档会吞掉换算结果。
+            body[gate_field] = gate_omit
     quality_field = runninghub_schema_field(params, "quality")
     if quality_field:
         body["quality"] = runninghub_schema_value(quality_field, str(quality or "").strip() or "medium")
@@ -20614,6 +20897,163 @@ def list_runninghub_workflows(request: Request):
         })
     items.sort(key=lambda item: item["title"])
     return {"workflows": items}
+
+RUNNINGHUB_SIZE_CHECK_RATIOS = ("1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "21:9", "9:21")
+
+def runninghub_model_override_view(provider, model):
+    """管理页要展示的单模型修订视图（当前生效覆盖 + 快照声明上限）。"""
+    override = runninghub_model_override(provider, model)
+    return {
+        "model": model,
+        "overrides": override,
+        "prompt_limit": runninghub_prompt_limit_override(provider, model),
+        "recommended": override.get("recommended") is True,
+        "enabled": override.get("enabled") is not False,
+    }
+
+def runninghub_model_health_report(provider, registry_items=None, kind="image"):
+    """管理员一键体检：把「哪些模型缺参数、哪些参数说不清」一次性摆出来。
+
+    体检只读：不请求上游、不写配置、不改拦截线。所有修订都由管理员在
+    看到报告后显式提交，避免自动调整在用户不知情时改变行为。
+    """
+    provider = provider if isinstance(provider, dict) else {}
+    items = registry_items if isinstance(registry_items, list) else runninghub_registry_snapshot_items()
+    wanted = "video" if str(kind or "").strip().lower() == "video" else "image"
+    snapshot_meta = runninghub_registry_snapshot_meta()
+    rows = []
+    counts = {"models": 0, "no_params": 0, "vague_params": 0, "size_known": 0, "prompt_limited": 0, "recommended": 0}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        mid = runninghub_model_id(item)
+        output_type = str(item.get("output_type") or item.get("outputType") or "").strip().lower()
+        if not mid or output_type != wanted:
+            continue
+        override = runninghub_model_override(provider, mid)
+        if override.get("enabled") is False:
+            continue
+        params = [field for field in item.get("params") or [] if isinstance(field, dict)]
+        capability = public_runninghub_model_capabilities(item, provider, mid)
+        fields = capability.get("fields") or []
+        issues = []
+        if not fields:
+            issues.append("no_params")
+        vague = [
+            str(field.get("key") or "") for field in fields
+            if not str(field.get("description") or "").strip()
+            or str(field.get("description") or "").strip().lower() == str(field.get("key") or "").strip().lower()
+        ]
+        if vague:
+            issues.append("vague_params")
+        prompt_limit = runninghub_prompt_limit_override(provider, mid) or next(
+            (int(field.get("maxLength") or 0) for field in fields
+             if str(field.get("key") or "").strip().lower() in RUNNINGHUB_PROMPT_FIELD_KEYS),
+            0,
+        )
+        constraints = runninghub_size_constraint(provider, mid, item)
+        size_checks = []
+        if constraints:
+            counts["size_known"] += 1
+            size_fields = {str(field.get("key") or "").strip().lower(): field for field in fields}
+            width_field = size_fields.get("width")
+            for ratio in RUNNINGHUB_SIZE_CHECK_RATIOS:
+                width, height = runninghub_size_pair_for_ratio(constraints, ratio, width_field, mid)
+                area = width * height
+                ok = (
+                    bool(width and height)
+                    and (not constraints.get("min_total_pixels") or area >= constraints["min_total_pixels"])
+                    and (not constraints.get("max_total_pixels") or area <= constraints["max_total_pixels"])
+                )
+                size_checks.append({"ratio": ratio, "width": width, "height": height, "ok": bool(ok)})
+            if not all(check["ok"] for check in size_checks):
+                issues.append("size_unreachable")
+        if prompt_limit:
+            counts["prompt_limited"] += 1
+        if override.get("recommended") is True:
+            counts["recommended"] += 1
+        counts["models"] += 1
+        counts["no_params"] += 1 if "no_params" in issues else 0
+        counts["vague_params"] += 1 if "vague_params" in issues else 0
+        rows.append({
+            "model": mid,
+            "display_name": runninghub_model_display_name(item, mid),
+            "output_type": output_type,
+            "field_count": len(params),
+            "field_keys": [str(field.get("fieldKey") or "") for field in params][:16],
+            "prompt_limit": prompt_limit,
+            "size_constraints": constraints,
+            "size_checks": size_checks,
+            "vague_keys": vague[:12],
+            "issues": issues,
+            "recommended": override.get("recommended") is True,
+            "has_override": bool(override),
+            "source": "snapshot" if params else "missing",
+        })
+    return {
+        "success": True,
+        "snapshot": snapshot_meta,
+        "kind": wanted,
+        "counts": counts,
+        "models": rows,
+    }
+
+def runninghub_write_model_override(profile_id, model, overrides):
+    """把单个模型的显式修订写回配置组（整条替换，空字典即删除修订）。"""
+    profile_id = str(profile_id or "").strip().lower()
+    model = str(model or "").strip()[:200]
+    if not profile_id or not model:
+        raise HTTPException(status_code=400, detail="配置组与模型不能为空。")
+    data = load_api_profiles()
+    if data.get("_fallback_reason"):
+        raise HTTPException(status_code=409, detail="API 配置组文件损坏或版本不兼容，请先恢复该文件。")
+    profile = api_profile_by_id(profile_id, data)
+    if not profile:
+        raise HTTPException(status_code=404, detail="API 配置组不存在。")
+    providers = []
+    found = False
+    for provider in profile.get("providers") or []:
+        if str(provider.get("id") or "").strip().lower() == "runninghub":
+            provider = dict(provider)
+            current = dict(provider.get("model_overrides") or {})
+            clean = normalize_model_overrides({model: overrides or {}}).get(model) or {}
+            if clean:
+                current[model] = clean
+            else:
+                current.pop(model, None)
+            provider["model_overrides"] = current
+            found = True
+        providers.append(provider)
+    if not found:
+        raise HTTPException(status_code=404, detail="该配置组没有 RunningHub 平台。")
+    profile["providers"] = [normalize_provider(item) for item in providers]
+    save_api_profiles(data)
+    if profile_id == LEGACY_API_PROFILE_ID:
+        save_api_providers(profile["providers"], sync_legacy=False)
+    updated = next(p for p in profile["providers"] if str(p.get("id") or "").strip().lower() == "runninghub")
+    return runninghub_model_override_view(updated, model)
+
+@app.get("/api/runninghub/model-health")
+def runninghub_model_health(request: Request, kind: str = "image"):
+    provider = runninghub_provider_for_request(request, allow_admin_selection=True)
+    return runninghub_model_health_report(provider, runninghub_registry_snapshot_items(), kind)
+
+@app.get("/api/runninghub/model-override")
+def runninghub_model_override_get(request: Request, model: str = ""):
+    provider = runninghub_provider_for_request(request, allow_admin_selection=True)
+    model = str(model or "").strip()
+    if not model:
+        raise HTTPException(status_code=400, detail="model 必填")
+    return {"success": True, **runninghub_model_override_view(provider, model)}
+
+@app.put("/api/runninghub/model-override")
+def runninghub_model_override_put(payload: RunningHubModelOverrideRequest, request: Request):
+    provider = runninghub_provider_for_request(request, allow_admin_selection=True)
+    profile_id = str(provider.get("_api_profile_id") or LEGACY_API_PROFILE_ID).strip().lower()
+    model = str(payload.model or "").strip()
+    if not model:
+        raise HTTPException(status_code=400, detail="model 必填")
+    return {"success": True, **runninghub_write_model_override(profile_id, model, payload.overrides or {})}
 
 @app.get("/api/runninghub/workflows/{workflow_id:path}")
 def get_runninghub_workflow(workflow_id: str, request: Request):
