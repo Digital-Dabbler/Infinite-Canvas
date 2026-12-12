@@ -60,6 +60,12 @@ const runninghubConfigBlock = document.getElementById('runninghubConfigBlock');
 const rhPasteInput = document.getElementById('rhPasteInput');
 const rhAppsList = document.getElementById('rhAppsList');
 const rhWorkflowsList = document.getElementById('rhWorkflowsList');
+const rhModelHealthBar = document.getElementById('rhModelHealthBar');
+const rhModelHealthText = document.getElementById('rhModelHealthText');
+const rhModelHealthPanel = document.getElementById('rhModelHealthPanel');
+const rhModelHealthList = document.getElementById('rhModelHealthList');
+const rhModelHealthFilter = document.getElementById('rhModelHealthFilter');
+const rhModelHealthKind = document.getElementById('rhModelHealthKind');
 const rhAppsCount = document.getElementById('rhAppsCount');
 const rhWorkflowsCount = document.getElementById('rhWorkflowsCount');
 const settingsContent = document.getElementById('settingsContent');
@@ -2135,7 +2141,11 @@ function bindRhWorkflowEditorPanZoom(){
 }
 function renderRunningHubCards(){
     const item = provider();
-    if(!item || item.id !== 'runninghub'){
+    const rhSelected = Boolean(item && item.id === 'runninghub');
+    if(rhModelHealthBar) rhModelHealthBar.hidden = !rhSelected;
+    if(!rhSelected && rhModelHealthPanel) rhModelHealthPanel.hidden = true;
+    if(rhSelected) void loadRhModelHealth({expand:false});
+    if(!rhSelected){
         if(rhAppsList) rhAppsList.innerHTML = '';
         if(rhWorkflowsList) rhWorkflowsList.innerHTML = '';
         return;
@@ -4418,3 +4428,259 @@ window.onload = () => {
         });
     });
 };
+
+// ── RunningHub 模型体检 ────────────────────────────────────────────────
+// 目的只有一个：让“这个模型的参数到底是什么意思、上限到底多少”在配置里
+// 一次写清楚，运行时不再靠报错反推。体检只读，修订必须由人点保存。
+let rhModelHealthCache = null;
+const RH_ISSUE_LABELS = {
+    no_params: '没有任何参数声明',
+    vague_params: '字段说明缺失或与字段名重复',
+    size_unreachable: '按比例换算不出合法像素',
+};
+
+function rhModelHealthIssueLabels(row){
+    return (row?.issues || []).map(key => RH_ISSUE_LABELS[key] || key);
+}
+
+async function loadRhModelHealth(options){
+    if(!rhModelHealthList) return;
+    if(!options || options.expand !== false){
+        if(rhModelHealthBar) rhModelHealthBar.hidden = false;
+        if(rhModelHealthPanel) rhModelHealthPanel.hidden = false;
+    }
+    const kind = rhModelHealthKind?.value || 'image';
+    rhModelHealthList.innerHTML = '<div class="rh-empty">正在体检模型…</div>';
+    try {
+        const res = await fetch(adminApiProfileUrl(`/api/runninghub/model-health?kind=${encodeURIComponent(kind)}`));
+        const data = await res.json();
+        if(!res.ok || data.success === false){
+            rhModelHealthList.innerHTML = `<div class="rh-empty">${escapeHtml(data.detail || '体检失败')}</div>`;
+            if(rhModelHealthText) rhModelHealthText.textContent = '模型体检失败';
+            return;
+        }
+        const snapshot = data.snapshot || {};
+        rhModelHealthCache = {kind, rows:data.models || [], total:data.counts?.models || 0};
+        if(rhModelHealthText){
+            const when = snapshot.count
+                ? `本地快照 ${snapshot.count} 个模型`
+                : '本地快照缺失';
+            rhModelHealthText.textContent = `模型体检：${data.counts?.models || 0} 个${kind === 'video' ? '视频' : kind === 'chat' ? '对话' : '生图'}模型 · ${when}`;
+        }
+        if(rhModelHealthBar) rhModelHealthBar.hidden = false;
+        renderRhModelHealthList();
+    } catch (e) {
+        rhModelHealthList.innerHTML = `<div class="rh-empty">体检失败：${escapeHtml(e.message || String(e))}</div>`;
+    }
+}
+
+function closeRhModelHealth(){
+    if(rhModelHealthPanel) rhModelHealthPanel.hidden = true;
+}
+
+function renderRhModelHealthList(){
+    if(!rhModelHealthList) return;
+    const cache = rhModelHealthCache;
+    if(!cache){
+        rhModelHealthList.innerHTML = '<div class="rh-empty">还没有体检结果，点“重新体检”。</div>';
+        return;
+    }
+    const keyword = String(rhModelHealthFilter?.value || '').trim().toLowerCase();
+    const rows = cache.rows.filter(row => !keyword
+        || String(row.model || '').toLowerCase().includes(keyword)
+        || String(row.display_name || '').toLowerCase().includes(keyword));
+    if(!rows.length){
+        rhModelHealthList.innerHTML = `<div class="rh-empty">没有匹配的模型（共 ${cache.total} 个）。</div>`;
+        return;
+    }
+    rhModelHealthList.innerHTML = rows.map(row => {
+        const issues = rhModelHealthIssueLabels(row);
+        const sizeText = row.size_constraints
+            ? `像素 ${Number(row.size_constraints.min_total_pixels || 0).toLocaleString()}–${Number(row.size_constraints.max_total_pixels || 0).toLocaleString()}`
+            : '未声明像素约束';
+        const checks = (row.size_checks || [])
+            .filter(check => check.width && check.height)
+            .map(check => `<span class="rh-size-chip ${check.ok ? 'ok' : 'bad'}">${escapeHtml(check.ratio)} ${check.width}×${check.height}</span>`)
+            .join('');
+        return `
+            <details class="rh-model-health-row" data-health-model="${escapeAttr(row.model)}">
+                <summary>
+                    <span class="rh-model-health-name">${escapeHtml(row.display_name || row.model)}</span>
+                    <span class="rh-model-health-meta">${escapeHtml(row.model)}</span>
+                    <span class="rh-model-health-meta">提示词上限 ${row.prompt_limit ? row.prompt_limit : '未声明'} · ${escapeHtml(sizeText)}</span>
+                    ${issues.length
+                        ? `<span class="rh-issue-chip">${escapeHtml(issues.join('；'))}</span>`
+                        : '<span class="rh-size-chip ok">参数已交代清楚</span>'}
+                </summary>
+                <div class="rh-model-health-body">
+                    <div class="rh-model-health-sub">字段：${escapeHtml((row.field_keys || []).join(' / ') || '无')}</div>
+                    ${row.vague_keys?.length ? `<div class="rh-model-health-sub">说不清的字段：${escapeHtml(row.vague_keys.join(' / '))}</div>` : ''}
+                    <div class="rh-model-health-sub"><button class="action-btn" type="button" onclick="openRhModelOverride('${escapeAttr(row.model)}')"><i data-lucide="pencil-line" class="w-3.5 h-3.5"></i><span>钉死这个模型</span></button></div>
+                    ${checks ? `<div class="rh-size-chips">${checks}</div>` : ''}
+                    <div class="rh-model-override-editor" hidden></div>
+                </div>
+            </details>`;
+    }).join('');
+    refreshIcons();
+}
+
+async function openRhModelOverride(model){
+    const item = provider();
+    if(!item || item.id !== 'runninghub') return;
+    const row = rhModelHealthList?.querySelector(`[data-health-model="${CSS.escape(String(model))}"]`);
+    const editor = row?.querySelector('.rh-model-override-editor');
+    if(!editor) return;
+    editor.hidden = false;
+    editor.innerHTML = '<div class="rh-empty">读取当前修订…</div>';
+    if(rhModelHealthPanel) rhModelHealthPanel.hidden = false;
+    try {
+        const res = await fetch(adminApiProfileUrl(`/api/runninghub/model-override?model=${encodeURIComponent(model)}`));
+        const data = await res.json();
+        if(!res.ok || data.success === false){
+            editor.innerHTML = `<div class="rh-empty">${escapeHtml(data.detail || '读取修订失败')}</div>`;
+            return;
+        }
+        renderRhModelOverrideEditor(editor, model, data.overrides || {});
+    } catch (e) {
+        editor.innerHTML = `<div class="rh-empty">读取修订失败：${escapeHtml(e.message || String(e))}</div>`;
+    }
+}
+
+function renderRhModelOverrideEditor(editor, model, overrides){
+    const values = overrides.values && typeof overrides.values === 'object' ? overrides.values : {};
+    const details = overrides.details && typeof overrides.details === 'object' ? overrides.details : {};
+    const enabled = overrides.enabled !== false;
+    const recommended = overrides.recommended === true;
+    editor.innerHTML = `
+        <div class="rh-model-override-grid">
+            <label class="rh-price-input-wrap"><span>模型是否对用户开放</span>
+                <select class="rh-price-input" data-override-field="enabled">
+                    <option value="true" ${enabled ? 'selected' : ''}>开放</option>
+                    <option value="false" ${enabled ? '' : 'selected'}>隐藏</option>
+                </select>
+            </label>
+            <label class="rh-price-input-wrap"><span>是否推荐</span>
+                <select class="rh-price-input" data-override-field="recommended">
+                    <option value="false" ${recommended ? '' : 'selected'}>普通</option>
+                    <option value="true" ${recommended ? 'selected' : ''}>推荐</option>
+                </select>
+            </label>
+            <label class="rh-price-input-wrap"><span>提示词上限（留空沿用快照）</span>
+                <input class="rh-price-input" type="number" min="1" step="1" data-override-field="prompt_limit" value="${escapeAttr(overrides.prompt_limit || '')}" placeholder="例如 2000">
+            </label>
+            <label class="rh-price-input-wrap"><span>展示名（留空沿用快照）</span>
+                <input class="rh-price-input" type="text" data-override-field="display_name" value="${escapeAttr(overrides.display_name || '')}" placeholder="用户看到的模型名称">
+            </label>
+        </div>
+        <label class="rh-price-input-wrap rh-model-override-wide"><span>字段取值（JSON，键是字段名；只合法取值会用上游声明的写法，如 {"resolution":"2k"}）</span>
+            <textarea class="rh-price-input" rows="2" data-override-field="values">${escapeHtml(JSON.stringify(values))}</textarea>
+        </label>
+        <label class="rh-price-input-wrap rh-model-override-wide"><span>字段说明（JSON，键是字段名；写给用户看的参数解释）</span>
+            <textarea class="rh-price-input" rows="3" data-override-field="details">${escapeHtml(JSON.stringify(details))}</textarea>
+        </label>
+        <div class="rh-model-override-actions">
+            <button class="action-btn primary-btn" type="button" onclick="saveRhModelOverride('${escapeAttr(model)}', this)"><i data-lucide="save" class="w-3.5 h-3.5"></i><span>保存钉死</span></button>
+            <button class="action-btn" type="button" onclick="resetRhModelOverride('${escapeAttr(model)}')"><i data-lucide="undo-2" class="w-3.5 h-3.5"></i><span>清除所有钉死</span></button>
+        </div>`;
+    refreshIcons();
+}
+
+function collectRhModelOverride(scope){
+    const result = {};
+    const fieldValue = key => scope.querySelector(`[data-override-field="${key}"]`);
+    const enabled = fieldValue('enabled');
+    if(enabled && enabled.value === 'false') result.enabled = false;
+    const recommended = fieldValue('recommended');
+    if(recommended && recommended.value === 'true') result.recommended = true;
+    const promptLimit = Number(fieldValue('prompt_limit')?.value || 0);
+    if(Number.isFinite(promptLimit) && promptLimit > 0) result.prompt_limit = Math.floor(promptLimit);
+    const displayName = String(fieldValue('display_name')?.value || '').trim();
+    if(displayName) result.display_name = displayName;
+    const valuesText = String(fieldValue('values')?.value || '').trim();
+    if(valuesText){
+        try {
+            const parsed = JSON.parse(valuesText);
+            if(parsed && typeof parsed === 'object' && !Array.isArray(parsed)) result.values = parsed;
+        } catch (_) {
+            throw new Error('字段取值不是合法 JSON');
+        }
+    }
+    const detailsText = String(fieldValue('details')?.value || '').trim();
+    if(detailsText){
+        try {
+            const parsed = JSON.parse(detailsText);
+            if(parsed && typeof parsed === 'object' && !Array.isArray(parsed)) result.details = parsed;
+        } catch (_) {
+            throw new Error('字段说明不是合法 JSON');
+        }
+    }
+    return result;
+}
+
+async function saveRhModelOverride(model, button){
+    const row = button.closest('.rh-model-health-row');
+    const editor = row?.querySelector('.rh-model-override-editor');
+    if(!editor) return;
+    let overrides;
+    try {
+        overrides = collectRhModelOverride(editor);
+    } catch (e) {
+        setStatus(e.message, 'error');
+        return;
+    }
+    try {
+        const res = await fetch(adminApiProfileUrl('/api/runninghub/model-override'), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model, overrides }),
+        });
+        const data = await res.json();
+        if(!res.ok || data.success === false){
+            setStatus(data.detail || '保存钉死失败', 'error');
+            return;
+        }
+        setStatus(`已钉死 ${model} 的参数`, 'success');
+        applyRhModelOverrideToProvider(model, data.overrides || {});
+        renderRhModelOverrideEditor(editor, model, data.overrides || {});
+        await loadRhModelHealth({expand:false});
+    } catch (e) {
+        setStatus(`保存钉死失败：${e.message || e}`, 'error');
+    }
+}
+
+async function resetRhModelOverride(model){
+    const row = rhModelHealthList?.querySelector(`[data-health-model="${CSS.escape(String(model))}"]`);
+    const editor = row?.querySelector('.rh-model-override-editor');
+    try {
+        const res = await fetch(adminApiProfileUrl('/api/runninghub/model-override'), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model, overrides: {} }),
+        });
+        const data = await res.json();
+        if(!res.ok || data.success === false){
+            setStatus(data.detail || '清除钉死失败', 'error');
+            return;
+        }
+        setStatus(`已清除 ${model} 的钉死值`, 'success');
+        applyRhModelOverrideToProvider(model, {});
+        if(editor) renderRhModelOverrideEditor(editor, model, {});
+        await loadRhModelHealth({expand:false});
+    } catch (e) {
+        setStatus(`清除钉死失败：${e.message || e}`, 'error');
+    }
+}
+
+// 后端的钉死值是真相：保存成功后同步本地 provider 视图，避免界面显示旧值。
+function applyRhModelOverrideToProvider(model, overrides){
+    const item = provider();
+    if(!item || item.id !== 'runninghub') return;
+    const map = item.model_overrides && typeof item.model_overrides === 'object' ? {...item.model_overrides} : {};
+    const keys = Object.keys(overrides || {});
+    if(keys.length){
+        map[model] = overrides;
+    } else {
+        delete map[model];
+    }
+    item.model_overrides = map;
+}

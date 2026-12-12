@@ -7132,3 +7132,28 @@ html:not(.studio-theme-dark):not(.theme-dark) body:not(.studio-theme-dark):not(.
         padding:16px 0;
     }
 }
+
+/* RunningHub 模型体检 */
+.rh-model-health-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:8px 12px; border:1px solid var(--line); border-radius:12px; background:var(--surface-2, transparent); }
+.rh-model-health-text { font-size:12px; font-weight:800; color:var(--muted); }
+.rh-model-health-actions { display:flex; gap:8px; }
+.rh-model-health-panel { display:flex; flex-direction:column; gap:10px; padding:12px; border:1px solid var(--line); border-radius:14px; }
+.rh-model-health-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.rh-model-health-head-actions { display:flex; gap:8px; align-items:center; }
+.rh-model-health-head-actions .rh-price-input { min-width:120px; }
+.rh-model-health-list { display:flex; flex-direction:column; gap:6px; max-height:420px; overflow:auto; }
+.rh-model-health-row { border:1px solid var(--line); border-radius:10px; padding:6px 10px; }
+.rh-model-health-row summary { display:flex; align-items:center; gap:10px; flex-wrap:wrap; cursor:pointer; font-size:12px; }
+.rh-model-health-name { font-weight:900; }
+.rh-model-health-meta { color:var(--faint); font-weight:700; }
+.rh-model-health-body { display:flex; flex-direction:column; gap:8px; padding:8px 2px 2px; }
+.rh-model-health-sub { font-size:12px; color:var(--muted); font-weight:700; }
+.rh-issue-chip { padding:1px 8px; border-radius:999px; border:1px solid #d68c1f; color:#b4741a; font-weight:800; font-size:11px; }
+.rh-size-chips { display:flex; gap:6px; flex-wrap:wrap; }
+.rh-size-chip { padding:1px 8px; border-radius:999px; border:1px solid var(--line); font-size:11px; font-weight:800; }
+.rh-size-chip.ok { border-color:#2f9e5e; color:#25794a; }
+.rh-size-chip.bad { border-color:#c0392b; color:#a33126; }
+.rh-model-override-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(160px, 1fr)); gap:8px; }
+.rh-price-input-wrap { display:flex; flex-direction:column; gap:4px; font-size:11px; font-weight:800; color:var(--muted); }
+.rh-model-override-wide { width:100%; }
+.rh-model-override-actions { display:flex; gap:8px; padding-top:4px; }

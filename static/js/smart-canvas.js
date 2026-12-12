@@ -4683,8 +4683,9 @@ function capabilityPromptLimit(capability){
     const limit = Math.floor(Number(capabilityPromptField(capability)?.maxLength || 0));
     return Number.isFinite(limit) && limit > 0 ? limit : 0;
 }
-// 后端会把上游真正执行过的上限记下来：一旦这次报的是“提示词超长”，就刷新该
-// 模型的能力，让面板下一次按真实上限显示和拦截（注册表声明值偶尔偏松）。
+// 提示词上限只来自模型快照声明或管理员钉死值，前端不因一次报错改动上限。
+// 收到“提示词超长”时重新读一次能力，让面板显示服务端此刻真正执行的上限
+// （管理员可能刚钉死新值），上限本身不会被这条报错推着漂移。
 function syncPromptLimitFromServerError(error, providerId, model){
     const message = String(error?.message || '');
     if(!message.includes('提示词上限是') || !providerId || !model) return;
@@ -4692,6 +4693,11 @@ function syncPromptLimitFromServerError(error, providerId, model){
     ensureImageModelCapability(providerId, model)
         .then(() => updatePromptLengthHint())
         .catch(() => null);
+}
+// 像素总量/比例约束（size_constraints）由服务端换算，前端只负责判断是否需要让路。
+function imageCapabilityHasPixelConstraint(capability){
+    const fields = capability?.fields || [];
+    return fields.some(field => field && field.size_constraints && typeof field.size_constraints === 'object');
 }
 function composerPromptLimit(){
     if(settings.engine !== 'api') return 0;
@@ -4951,12 +4957,6 @@ function renderVideoToggleControl(key, label){
     const on = !!settings[key];
     return `<button type="button" class="setting-check ${on ? 'active' : ''}" data-toggle-param="${escapeHtml(key)}"><span class="check-box"></span><span>${escapeHtml(label)}</span></button>`;
 }
-function renderTempShUploadControl(){
-    return `<button type="button" class="smart-pill cloud-upload-pill" data-temp-sh-upload-video title="上传当前输入图片或视频到云端直链"><i data-lucide="upload-cloud"></i><span>上传云端</span></button>`;
-}
-function renderManualVideoUrlControl(){
-    return `<button type="button" class="smart-pill manual-video-url-pill" data-manual-video-url title="手动输入媒体 URL"><i data-lucide="link"></i><span>输入网址</span></button>`;
-}
 // 可信素材模式：打开后可选择素材来源——素材库认证链接 / 自行上传云端 / 自行输入网址。
 function renderVideoTrustedAssetControl(){
     const on = !!settings.videoTrustedAsset;
@@ -5167,6 +5167,197 @@ function renderDynamicParams(options={}){
     syncRunButtonState();
     if(window.lucide) lucide.createIcons();
 }
+// 把 capability 参数整体收进一个「参数」弹层：常驻只显示一个入口，面板高度不再随字段数量跳变。
+// 内部控件仍是 dynamicParams 的子节点，bindDynamicParams() 照常绑定；样式复用 rh-fields 折叠结构。
+// 参数 pill 的取值摘要：格式 / 比例 / 分辨率 / 质量，最多三项，让用户不展开也知道当前配置。
+function capabilitySummaryText(capability){
+    if(!capability) return '';
+    const field = (...names) => videoCapabilityField(capability, ...names);
+    const options = f => f ? videoCapabilityOptions(f) : [];
+    const labelOf = (f, current, mapper) => {
+        const list = options(f);
+        if(!list.length) return '';
+        const want = String(current ?? '');
+        const hit = list.find(option => String(mapper ? mapper(option.value) : option.value) === want);
+        if(!hit) return '';
+        if(isAdaptiveImageAspectValue(hit.value)) return tr('smart.ratioAdaptive');
+        return String(hit.label || hit.value || '');
+    };
+    const parts = [];
+    const extras = imageCapabilityExtraFields(capability);
+    const formatExtra = extras.find(extra => /(^|_)(output)?format|imageformat|fileformat/i.test(String(extra?.key || '')));
+    if(formatExtra){
+        const value = String(imageCapabilityParamValue(formatExtra) ?? '');
+        const list = videoCapabilityOptions(formatExtra);
+        const hit = list.find(option => String(option.value) === value);
+        parts.push(String(hit?.label || hit?.value || value || ''));
+    }
+    const ratioField = field('aspectRatio', 'aspect_ratio', 'ratio');
+    if(ratioField){
+        const current = settings.ratio || imageRatioSettingValue(ratioField.default);
+        parts.push(labelOf(ratioField, current, imageRatioSettingValue));
+    }
+    const resolutionField = field('resolution');
+    if(resolutionField){
+        parts.push(labelOf(resolutionField, String(settings.resolution || resolutionField.default || '')));
+    }
+    const qualityField = field('quality');
+    if(qualityField){
+        parts.push(labelOf(qualityField, String(settings.quality || qualityField.default || '')));
+    }
+    return parts.filter(Boolean).slice(0, 3).join(' · ');
+}
+function foldCapabilityParams(innerHtml, capability){
+    const summary = capabilitySummaryText(capability);
+    return `<div class="smart-control rh-fields-control capability-params-control">
+        <button class="smart-pill" type="button"><i data-lucide="sliders-horizontal"></i><span class="pill-summary">${escapeHtml(summary || tr('smart.rhParamsShort'))}</span><i data-lucide="chevron-down" class="pill-caret"></i></button>
+        <div class="smart-popover compact-popover rh-picker-popover rh-fields-popover">
+            <div class="smart-popover-title">${escapeHtml(tr('smart.parameter'))}</div>
+            <div class="rh-fields-list">${innerHtml}</div>
+        </div>
+    </div>`;
+}
+// 平铺参数区块：每个字段一个「标题 + 一排选项」，全部铺在同一个弹层里。
+// 不生成内层 .smart-control/.smart-popover，避免嵌套浮层互相弹出叠在提示词框上。
+// 选项复用现有 data-* 属性，点击绑定（bindDynamicParams）与展开态保持（restoreOpenControl）照常生效。
+function capSection(title, body){
+    return `<div class="cap-section"><div class="cap-section-title">${escapeHtml(title)}</div><div class="cap-section-body">${body}</div></div>`;
+}
+function capSeg(options, current, makeAttrs){
+    const count = options.length;
+    // 列数按选项数量定：≤4 全铺一行；5–6 折 3 列；更多用 4 列。单选项整行按钮。
+    const cols = count <= 4 ? Math.max(count, 1) : (count <= 6 ? 3 : 4);
+    return `<div class="cap-options" style="grid-template-columns:repeat(${cols}, minmax(0, 1fr))">${options.map(option => {
+        const value = String(option?.value ?? '');
+        return `<button type="button" class="cap-option ${value === current ? 'active' : ''}" ${makeAttrs(option, value)}>${escapeHtml(option.label)}</button>`;
+    }).join('')}</div>`;
+}
+function renderFlatCapabilitySections(capability){
+    const field = (...names) => videoCapabilityField(capability, ...names);
+    const noteHtml = `<div class="cap-note">${renderImageInputCapabilityNote(capability)}</div>`;
+    const ordered = [];
+    const addSection = (title, body) => { if(body) ordered.push({ title, body }); };
+
+    // 额外字段先分三类：格式 / 背景 / 其余
+    const extraFields = imageCapabilityExtraFields(capability);
+    const formatKeys = /(^|_)(output)?format|imageformat|fileformat/i;
+    const backgroundKeys = /(^|_)(output)?background|^bg$|backgroundmode/i;
+    const buildExtraBody = (extra) => {
+        const key = String(extra?.key || '');
+        const title = extra?.description || imageCapabilityFieldLabel(extra);
+        const value = imageCapabilityParamValue(extra);
+        const options = videoCapabilityOptions(extra);
+        const type = String(extra?.type || '').toUpperCase();
+        if(options.length){
+            const current = String(value ?? '');
+            return capSeg(options, current, (option, optionValue) =>
+                `data-image-param-pick="${escapeAttr(key)}" data-image-param-value="${escapeAttr(optionValue)}"`);
+        }
+        if(type === 'BOOLEAN'){
+            return `<button type="button" class="setting-check ${value ? 'active' : ''}" data-image-param-toggle="${escapeAttr(key)}" title="${escapeAttr(title)}"><span class="check-box"></span><span>${escapeHtml(imageCapabilityFieldLabel(extra))}</span></button>`;
+        }
+        const numeric = ['INT','INTEGER','FLOAT','NUMBER'].includes(type);
+        const attrs = numeric
+            ? `type="number" ${Number.isFinite(Number(extra.min)) ? `min="${escapeAttr(extra.min)}"` : ''} ${Number.isFinite(Number(extra.max)) ? `max="${escapeAttr(extra.max)}"` : ''} ${Number.isFinite(Number(extra.step)) ? `step="${escapeAttr(extra.step)}"` : ''}`
+            : `type="text" maxlength="${escapeAttr(extra.maxLength || 20000)}"`;
+        return `<label class="cap-field" title="${escapeAttr(title)}"><input ${attrs} data-image-param-input="${escapeAttr(key)}" data-image-param-type="${escapeAttr(type)}" value="${escapeAttr(value ?? '')}"></label>`;
+    };
+    const formatExtras = extraFields.filter(e => formatKeys.test(String(e?.key || '')));
+    const backgroundExtras = extraFields.filter(e => backgroundKeys.test(String(e?.key || '')));
+    const otherExtras = extraFields.filter(e => !formatKeys.test(String(e?.key || '')) && !backgroundKeys.test(String(e?.key || '')));
+
+    // 1) 格式
+    formatExtras.forEach(extra => addSection(imageCapabilityFieldLabel(extra), buildExtraBody(extra)));
+
+    // 2) 比例（带图标，自适应单独主格）
+    const ratioField = field('aspectRatio', 'aspect_ratio', 'ratio');
+    if(ratioField && videoCapabilityOptions(ratioField).length){
+        if(settings.ratio === 'source') applySourceRatioToSettings('');
+        const mapped = videoCapabilityOptions(ratioField).map(option => {
+            const mappedValue = imageRatioSettingValue(option.value);
+            return {
+                value: mappedValue,
+                label: isAdaptiveImageAspectValue(option.value) ? tr('smart.ratioAdaptive') : option.label,
+                icon: ratioIconClass(mappedValue) || (isAdaptiveImageAspectValue(option.value) ? 'r-source' : ''),
+                adaptive: isAdaptiveImageAspectValue(option.value)
+            };
+        });
+        const current = settings.ratio || imageRatioSettingValue(ratioField.default);
+        const adaptiveOption = mapped.find(o => o.adaptive);
+        const gridOptions = mapped.filter(o => !o.adaptive);
+        const ratioBody = `<div class="cap-ratio-layout">${adaptiveOption ? `<button type="button" class="ratio-option cap-ratio-adaptive ${adaptiveOption.value === current ? 'active' : ''}" data-smart-param="ratio" data-smart-value="${escapeAttr(adaptiveOption.value)}"><span class="ratio-icon r-source"></span><span>${escapeHtml(adaptiveOption.label)}</span></button>` : ''}<div class="ratio-grid cap-ratio-grid">${gridOptions.map(option => `<button type="button" class="ratio-option ${option.value === current ? 'active' : ''}" data-smart-param="ratio" data-smart-value="${escapeAttr(option.value)}"><span class="ratio-icon ${option.icon}"></span><span>${escapeHtml(option.label)}</span></button>`).join('')}</div></div>`;
+        addSection(tr('smart.ratio'), ratioBody);
+    }
+
+    // 3) 分辨率
+    const resolutionField = field('resolution');
+    if(resolutionField && videoCapabilityOptions(resolutionField).length){
+        const options = videoCapabilityOptions(resolutionField);
+        if(resolutionField.required !== true && !options.some(option => option.value === '')){
+            options.unshift({value:'', label:tr('smart.customSize')});
+        }
+        const current = String(settings.resolution || resolutionField.default || options[0]?.value || '');
+        addSection(tr('smart.resolution'), capSeg(options, current, (option, value) =>
+            `data-smart-param="resolution" data-smart-value="${escapeAttr(value)}"`));
+    }
+
+    // 4) 尺寸档位
+    const sizeField = field('size');
+    if(sizeField && videoCapabilityOptions(sizeField).length){
+        const options = videoCapabilityOptions(sizeField);
+        const current = String(settings.imageCapabilitySize || sizeField.default || options[0]?.value || '');
+        addSection(tr('smart.size'), capSeg(options, current, (option, value) =>
+            `data-smart-param="imageCapabilitySize" data-smart-value="${escapeAttr(value)}"`));
+    }
+
+    // 5) 自定义宽高
+    const widthField = field('width');
+    const heightField = field('height');
+    if((widthField || heightField) && !settings.resolution){
+        const dim = (f, key, label) => f ? `<label class="cap-field"><span>${escapeHtml(label)}</span><input type="number" data-param="${escapeAttr(key)}" value="${escapeAttr(Number(settings[key] || f.default || 1024))}" ${Number.isFinite(Number(f.min)) ? `min="${escapeAttr(f.min)}"` : ''} ${Number.isFinite(Number(f.max)) ? `max="${escapeAttr(f.max)}"` : ''}></label>` : '';
+        addSection(tr('smart.customSize'), `<div class="cap-fields">${dim(widthField, 'imageCapabilityWidth', tr('smart.width'))}${dim(heightField, 'imageCapabilityHeight', tr('smart.height'))}</div>`);
+    }
+
+    // 6) 背景
+    backgroundExtras.forEach(extra => addSection(imageCapabilityFieldLabel(extra), buildExtraBody(extra)));
+
+    // 7) 质量
+    const qualityField = field('quality');
+    if(qualityField && videoCapabilityOptions(qualityField).length){
+        const options = videoCapabilityOptions(qualityField);
+        const current = String(settings.quality || qualityField.default || options[0]?.value || '');
+        addSection(tr('smart.quality'), capSeg(options, current, (option, value) =>
+            `data-smart-param="quality" data-smart-value="${escapeAttr(value)}"`));
+    }
+
+    // 8) 其余字段：低频参数统一收进「高级参数」，默认折叠，面板常量高度不变
+    if(otherExtras.length){
+        const otherHtml = otherExtras.map(extra => capSection(imageCapabilityFieldLabel(extra), buildExtraBody(extra))).join('');
+        ordered.push({ raw: `<details class="cap-advanced"><summary class="cap-advanced-title"><span>${escapeHtml(tr('smart.advancedParams'))}</span><span class="cap-advanced-count">${otherExtras.length}</span></summary><div class="cap-advanced-body">${otherHtml}</div></details>` });
+    }
+
+    return `<div class="cap-sections">${noteHtml}${ordered.map(s => s.raw || capSection(s.title, s.body)).join('')}</div>`;
+}
+function renderMsFlatCapabilitySections(capability){
+    const field = (...names) => videoCapabilityField(capability, ...names);
+    const parts = [`<div class="cap-note">${renderImageInputCapabilityNote(capability)}</div>`];
+    const ratioField = field('aspectRatio', 'aspect_ratio', 'ratio');
+    if(ratioField && videoCapabilityOptions(ratioField).length){
+        if(settings.msRatio === 'source') applySourceRatioToSettings('ms');
+        const options = videoCapabilityOptions(ratioField);
+        const current = String(settings.msRatio || ratioField.default || '');
+        parts.push(capSection(tr('smart.ratio'), capSeg(options, current, (option, value) =>
+            `data-smart-param="msRatio" data-smart-value="${escapeAttr(value)}"`)));
+    }
+    const resolutionField = field('resolution');
+    if(resolutionField && videoCapabilityOptions(resolutionField).length){
+        const options = videoCapabilityOptions(resolutionField);
+        const current = String(settings.msResolution || resolutionField.default || options[0]?.value || '');
+        parts.push(capSection(tr('smart.resolution'), capSeg(options, current, (option, value) =>
+            `data-smart-param="msResolution" data-smart-value="${escapeAttr(value)}"`)));
+    }
+    return `<div class="cap-sections">${parts.join('')}</div>`;
+}
 function renderApiParams(){
     const providers = imageProviders();
     if(!settings.provider_id || !providers.some(p => p.id === settings.provider_id)) settings.provider_id = providers[0]?.id || '';
@@ -5185,16 +5376,7 @@ function renderApiParams(){
         ? `<div class="muted-note">${escapeHtml(capability.error)}</div>`
         : !capability.discovered
         ? `<div class="muted-note">${escapeHtml(tr('smart.imageCapabilityUnavailable'))}</div>`
-        : `
-            ${renderImageInputCapabilityNote(capability)}
-            ${capabilityField('aspectRatio', 'aspect_ratio', 'ratio') && videoCapabilityOptions(capabilityField('aspectRatio', 'aspect_ratio', 'ratio')).length ? renderImageCapabilityRatioControl(capabilityField('aspectRatio', 'aspect_ratio', 'ratio')) : ''}
-            ${capabilityField('resolution') && videoCapabilityOptions(capabilityField('resolution')).length ? renderImageCapabilityResolutionControl(capabilityField('resolution')) : ''}
-            ${capabilityField('size') && videoCapabilityOptions(capabilityField('size')).length ? renderImageCapabilitySizeControl(capabilityField('size')) : ''}
-            ${(capabilityField('width') || capabilityField('height')) && !settings.resolution ? renderImageCapabilityDimensionControls(capabilityField('width'), capabilityField('height')) : ''}
-            ${capabilityField('quality') && videoCapabilityOptions(capabilityField('quality')).length ? renderImageCapabilityQualityControl(capabilityField('quality')) : ''}
-            ${imageCapabilityExtraFields(capability).map(renderImageCapabilityExtraControl).join('')}
-            ${renderCountVisualControl()}
-        `;
+        : foldCapabilityParams(renderFlatCapabilitySections(capability), capability);
     dynamicParams.innerHTML = `
         ${runningHub ? renderRhCapabilityControl('model') : ''}
         ${renderModelControl(models)}
@@ -5270,16 +5452,7 @@ function renderVolcengineParams(){
         ? `<div class="muted-note">${escapeHtml(capability.error)}</div>`
         : !capability.discovered
         ? `<div class="muted-note">${escapeHtml(tr('smart.imageCapabilityUnavailable'))}</div>`
-        : `
-            ${renderImageInputCapabilityNote(capability)}
-            ${capabilityField('aspectRatio', 'aspect_ratio', 'ratio') && videoCapabilityOptions(capabilityField('aspectRatio', 'aspect_ratio', 'ratio')).length ? renderImageCapabilityRatioControl(capabilityField('aspectRatio', 'aspect_ratio', 'ratio')) : ''}
-            ${capabilityField('resolution') && videoCapabilityOptions(capabilityField('resolution')).length ? renderImageCapabilityResolutionControl(capabilityField('resolution')) : ''}
-            ${capabilityField('size') && videoCapabilityOptions(capabilityField('size')).length ? renderImageCapabilitySizeControl(capabilityField('size')) : ''}
-            ${(capabilityField('width') || capabilityField('height')) && !settings.resolution ? renderImageCapabilityDimensionControls(capabilityField('width'), capabilityField('height')) : ''}
-            ${capabilityField('quality') && videoCapabilityOptions(capabilityField('quality')).length ? renderImageCapabilityQualityControl(capabilityField('quality')) : ''}
-            ${imageCapabilityExtraFields(capability).map(renderImageCapabilityExtraControl).join('')}
-            ${renderCountVisualControl()}
-        `;
+        : foldCapabilityParams(renderFlatCapabilitySections(capability), capability);
     dynamicParams.innerHTML = `
         ${renderModelControl(models)}
         ${capabilityParams}
@@ -5338,13 +5511,24 @@ function renderRunningHubParams(){
     }
     const mediaFields = fields.filter(f => ['image','video','audio'].includes(rhFieldRole(f))).length;
     const promptFields = fields.filter(f => rhFieldRole(f) === 'prompt').length;
+    const settingFields = fields.filter(f => !['image','video','audio','prompt'].includes(rhFieldRole(f)));
+    // App/Workflow 暴露的字段不固定：全部收进「参数」popover，默认折叠，面板高度恒定。
+    const fieldsPanel = settingFields.length
+        ? `<div class="smart-control rh-fields-control">
+            <button class="smart-pill" type="button"><i data-lucide="sliders-horizontal"></i><span>${escapeHtml(tr('smart.rhParamsShort'))}</span><i data-lucide="chevron-down" class="pill-caret"></i></button>
+            <div class="smart-popover compact-popover rh-picker-popover rh-fields-popover">
+                <div class="smart-popover-title">${escapeHtml(tr('smart.rhParams'))}</div>
+                <div class="rh-fields-list">${settingFields.map(renderRhSettingField).join('')}</div>
+            </div>
+        </div>`
+        : '';
     dynamicParams.innerHTML = `
         ${renderRhCapabilityControl(capability)}
         ${renderRhConfigControl(ref, capability)}
         ${renderRhPaymentControl()}
         ${renderRhMachineControl()}
+        ${fieldsPanel}
         <div class="rh-mini-summary">${escapeHtml(mediaFields)} 素材 · ${escapeHtml(promptFields)} 提示词</div>
-        ${fields.length ? fields.filter(f => !['image','video','audio','prompt'].includes(rhFieldRole(f))).map(renderRhSettingField).join('') : `<div class="muted-note">${escapeHtml(tr('smart.rhNeedFields'))}</div>`}
     `;
 }
 function renderRhCapabilityControl(current=currentRunningHubCapability()){
@@ -5428,12 +5612,7 @@ function renderMsParams(){
         ? `<div class="muted-note">${escapeHtml(capability.error)}</div>`
         : !capability.discovered
         ? `<div class="muted-note">${escapeHtml(tr('smart.imageCapabilityUnavailable'))}</div>`
-        : `
-            ${renderImageInputCapabilityNote(capability)}
-            ${capabilityField('aspectRatio', 'aspect_ratio', 'ratio') ? renderModelscopeCapabilityRatioControl(capabilityField('aspectRatio', 'aspect_ratio', 'ratio')) : ''}
-            ${capabilityField('resolution') ? renderModelscopeCapabilityResolutionControl(capabilityField('resolution')) : ''}
-            ${renderCountVisualControl()}
-        `;
+        : foldCapabilityParams(renderMsFlatCapabilitySections(capability), capability);
     dynamicParams.innerHTML = `
         ${renderMsFunctionControl()}
         ${renderMsCustomModelPill()}
@@ -5789,6 +5968,40 @@ function imageCapabilityParamValue(field){
     const value = field.default ?? (field.required ? options[0]?.value : '');
     return imageCapabilityTypedValue(field, value ?? '');
 }
+// 常见上游字段的显示名。上游 capability 里的 label 往往就等于 key（如 outputFormat），
+// 直接拿来显示就是裸 key，所以这里先查表，再退回驼峰拆分，最后才用上游 label。
+const IMAGE_PARAM_LABELS = {
+    outputFormat:'输出格式', format:'输出格式', imageFormat:'图像格式', fileFormat:'文件格式',
+    background:'背景', backgroundMode:'背景模式', backgroundColor:'背景色',
+    complexity:'复杂度', moderation:'审核强度', quality:'质量',
+    svgModel:'SVG 模型', svgReasoningEffort:'推理强度', reasoningEffort:'推理强度',
+    frameCount:'帧数', frameDurationMs:'帧时长（ms）', outputCompression:'输出压缩',
+    compression:'压缩强度', compress:'压缩', watermark:'水印',
+    promptExtend:'提示词扩写', enablePromptExpansion:'提示词扩写', negativeTags:'反向标签',
+    faceLimit:'人脸数量上限', face:'人脸', faceDetail:'人脸细节',
+    pbr:'PBR 材质', texture:'纹理', textureSeed:'纹理种子', textureQuality:'纹理质量',
+    textureAlignment:'纹理对齐', exportOrientation:'导出朝向', exportUv:'导出 UV',
+    modelSeed:'模型种子', modelUrl:'模型地址', generateAudio:'生成音频', autoSize:'自动尺寸',
+    shotType:'镜头类型', variety:'变体数量', multiShot:'多镜头', vocalGender:'人声音色',
+    returnLastFrame:'返回尾帧', maxMode:'高精度模式',
+    orientation:'朝向', orientationFixed:'固定朝向', style:'风格', styleWeight:'风格权重',
+    audioFormat:'音频格式', tags:'标签', title:'标题', text:'文本', sound:'音效',
+    quad:'四边面', requestType:'请求类型', steps:'采样步数', guidance:'提示词引导',
+    cfg:'CFG 强度', batchSize:'批次数', duration:'时长', seed:'随机种子',
+    negativePrompt:'反向提示词'
+};
+function humanizeParamKey(key){
+    const text = String(key || '').trim();
+    if(!text) return tr('smart.parameter');
+    return text
+        .replace(/^output(?=[A-Z])/, 'output ')
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+        .replace(/[_-]+/g, ' ')
+        .replace(/\s{2,}/g, ' ')
+        .trim()
+        .replace(/(^|\s)[a-z]/g, match => match.toUpperCase());
+}
 function imageCapabilityFieldLabel(field){
     const labels = {
         negativePrompt:'smart.imageParamNegativePrompt', seed:'smart.imageParamSeed',
@@ -5799,7 +6012,14 @@ function imageCapabilityFieldLabel(field){
         sequentialImageGeneration:'smart.imageParamSequential',
         maxImages:'smart.imageParamMaxImages', toolsType:'smart.imageParamTools'
     };
-    return labels[field?.key] ? tr(labels[field.key]) : (field?.label || field?.key || tr('smart.parameter'));
+    const key = String(field?.key || '');
+    if(labels[key]) return tr(labels[key]);
+    const english = (window.StudioI18n && typeof window.StudioI18n.lang === 'function') ? window.StudioI18n.lang() === 'en' : false;
+    const known = IMAGE_PARAM_LABELS[key];
+    if(known && !english) return known;
+    const upstream = String(field?.label || '').trim();
+    if(upstream && upstream !== key) return upstream;
+    return humanizeParamKey(key);
 }
 function renderImageCapabilityExtraControl(field){
     const key = String(field?.key || '');
@@ -6004,18 +6224,6 @@ function renderQualityControl(){
             <div class="smart-popover-title">${escapeHtml(tr('smart.quality'))}</div>
             <div class="seg-row">
                 ${Object.entries(labels).map(([k, l]) => `<button type="button" class="${k === value ? 'active' : ''}" data-smart-param="quality" data-smart-value="${escapeHtml(k)}">${escapeHtml(l)}</button>`).join('')}
-            </div>
-        </div>
-    </div>`;
-}
-function renderCountVisualControl(){
-    const value = Number(settings.count || 1);
-    return `<div class="smart-control count-control">
-        <button class="smart-pill" type="button"><i data-lucide="copy"></i><span>${value}${tr('smart.countUnit') ? ' ' + escapeHtml(tr('smart.countUnit')) : ''}</span></button>
-        <div class="smart-popover compact-popover" style="min-width:170px">
-            <div class="smart-popover-title">${escapeHtml(tr('smart.count'))}</div>
-            <div class="count-grid">
-                ${[1,2,3,4,5,6,7,8].map(n => `<button type="button" class="count-cell ${n === value ? 'active' : ''}" data-smart-param="count" data-smart-value="${n}">${n}</button>`).join('')}
             </div>
         </div>
     </div>`;
@@ -6453,7 +6661,7 @@ async function uploadCurrentSmartVideosToCloud(){
         toast('当前输入图片或视频已是云端链接');
         return [];
     }
-    const btn = dynamicParams?.querySelector('[data-trusted-source="cloud"]') || inputThumbsRow?.querySelector('[data-temp-sh-upload-video]');
+    const btn = dynamicParams?.querySelector('[data-trusted-source="cloud"]');
     if(btn) btn.disabled = true;
     toast(`正在上传 ${localRefs.length} 个媒体文件到云端...`);
     try {
@@ -6758,6 +6966,7 @@ function bindDynamicParams(){
         btn.onclick = event => {
             event.preventDefault();
             event.stopPropagation();
+            markControlInteracting(btn);
             const key = btn.dataset.imageParamToggle;
             settings.imageModelParams = settings.imageModelParams || {};
             settings.imageModelParams[key] = !Boolean(settings.imageModelParams[key]);
@@ -23913,11 +24122,9 @@ function renderInputThumbsRow(node){
     inputThumbsRow.classList.toggle('has-items', Boolean(node));
     if(!node){ inputThumbsRow.innerHTML = ''; return; }
     const addButton = `<button class="input-thumb-add ${addActive ? 'active' : ''}" type="button" data-input-add-reference title="${escapeHtml(addActive ? '收起参考图' : '添加参考图')}" aria-label="${escapeHtml(addActive ? '收起参考图' : '添加参考图')}"><i data-lucide="image-plus"></i></button>`;
-    const utilityButtons = `${renderTempShUploadControl()}${renderManualVideoUrlControl()}`;
     if(!dedup.length){
-        inputThumbsRow.innerHTML = `<div class="input-thumb-list empty"></div><div class="input-thumb-actions">${utilityButtons}${addButton}</div>`;
+        inputThumbsRow.innerHTML = `<div class="input-thumb-list empty"></div><div class="input-thumb-actions">${addButton}</div>`;
         bindInputThumbReferenceActions();
-        bindInputThumbVideoActions();
         refreshIcons();
         return;
     }
@@ -23944,11 +24151,10 @@ function renderInputThumbsRow(node){
         const removeBtn = removable ? `<button class="input-thumb-remove" type="button" data-input-remove-reference="${escapeHtml(inputRefKey(img))}" title="删除参考图" aria-label="删除参考图">×</button>` : '';
         return `<div class="input-thumb ${isSelf ? 'input-self' : ''} ${removable ? 'input-manual-ref' : ''}" draggable="false" data-thumb-index="${i}" data-node-id="${escapeHtml(img.nodeId || '')}" data-image-index="${img.imageIndex ?? ''}" data-url="${escapeHtml(img.url || '')}" data-source-url="${escapeHtml(sourceUrl)}" data-kind="${escapeAttr(kind)}" title="${escapeHtml(`${img.name || tr('smart.inputNum').replace('{n}', String(i + 1))} · ${title}`)}">${inner}<span class="input-thumb-label">${escapeHtml(label)}</span>${removeBtn}</div>`;
     }).join('');
-    inputThumbsRow.innerHTML = `<div class="input-thumb-list">${thumbsHtml}${dedup.length > 1 ? `<span class="input-thumb-count">${escapeHtml(tr('smart.inputCount').replace('{n}', String(dedup.length)))}</span>` : ''}</div><div class="input-thumb-actions">${utilityButtons}${addButton}</div>`;
+    inputThumbsRow.innerHTML = `<div class="input-thumb-list">${thumbsHtml}${dedup.length > 1 ? `<span class="input-thumb-count">${escapeHtml(tr('smart.inputCount').replace('{n}', String(dedup.length)))}</span>` : ''}</div><div class="input-thumb-actions">${addButton}</div>`;
     bindSmartPreviewImageFallbacks(inputThumbsRow);
     bindInputThumbsDrag(node, dedup, manualRefKeys);
     bindInputThumbReferenceActions();
-    bindInputThumbVideoActions();
     refreshIcons();
 }
 function bindInputThumbReferenceActions(){
@@ -24075,30 +24281,6 @@ function clearInputThumbDropMarkers(){
             delete el.dataset.dropPlacement;
             el.classList.remove('drop-before', 'drop-after', 'dragging');
         });
-}
-function bindInputThumbVideoActions(){
-    inputThumbsRow?.querySelectorAll('[data-manual-video-url]').forEach(btn => {
-        btn.onclick = async event => {
-            event.preventDefault();
-            event.stopPropagation();
-            try {
-                await setCurrentSmartManualVideoUrl();
-            } catch(e) {
-                toast((e.message || '设置视频网址失败').slice(0, 180));
-            }
-        };
-    });
-    inputThumbsRow?.querySelectorAll('[data-temp-sh-upload-video]').forEach(btn => {
-        btn.onclick = async event => {
-            event.preventDefault();
-            event.stopPropagation();
-            try {
-                await uploadCurrentSmartVideosToCloud();
-            } catch(e) {
-                toast((e.message || '云端上传失败').slice(0, 180));
-            }
-        };
-    });
 }
 function movedBeforeAfterIds(ids, movedId, targetId, placement='before'){
     const list = (ids || []).filter(Boolean);
@@ -27536,7 +27718,11 @@ async function runApiGeneration(prompt, refs, runSettings=settings, canvasBindin
         model:runSettings.model,
         size:requestSize,
         aspect_ratio:aspectRatio,
-        resolution:hasDimensions && !runSettings.resolution ? '__custom_dimensions__' : (runSettings.resolution || ''),
+        // 像素总量/比例约束的模型（如 Seedream 的 width/height）由服务端按比例换算合法像素对，
+        // 这里沿用默认分辨率档，不把自定义宽高伪装成 __custom_dimensions__ 而漏掉换算。
+        resolution:hasDimensions && !runSettings.resolution && !imageCapabilityHasPixelConstraint(capability)
+            ? '__custom_dimensions__'
+            : (runSettings.resolution || ''),
         quality:runSettings.quality || 'auto',
         n:1,
         reference_images:referenceImages,
@@ -30024,18 +30210,140 @@ composer.addEventListener('click', event => {
     if(!event.target.closest('.smart-control') && !event.target.closest('#runBtn') && !event.target.closest('#cascadeRunBtn')) closeAllSmartPopovers();
     event.stopPropagation();
 });
-promptInput.addEventListener('input', maybeOpenMentionPicker);
-document.querySelector('.composer-prompt-library')?.addEventListener('click', event => {
-    event.preventDefault();
-    event.stopPropagation();
+// 底栏图标工具条：提示词库 / 提示词优化（占位）/ 生成数量。
+function renderComposerToolbar(){
+    const countValue = document.getElementById('composerCountValue');
+    if(countValue) countValue.textContent = String(Number(settings.count || 1));
+    document.querySelectorAll('#composerToolbar [data-composer-count]').forEach(cell => {
+        cell.classList.toggle('active', Number(cell.dataset.composerCount) === Number(settings.count || 1));
+    });
+}
+// 提示词优化：直接把改写结果原位写回提示词框，不弹面板、不新增节点。
+const PROMPT_OPTIMIZE_SYSTEM_PROMPT = [
+    '你是图像生成提示词的改写器。',
+    '把用户给出的提示词改写为更适合图像/视频生成模型的高质量版本：保留原意、主体、风格和语言，不得新增与原文冲突的元素；补足构图、光影、材质、镜头与色彩等画面细节；删去口语化和赘余表达。',
+    '只输出改写后的提示词正文：不要解释、不要标题、不要引号、不要 Markdown 标记，不要输出“优化后：”之类的引导语。',
+    '长度控制在原文的 1.2 到 2 倍之间。'
+].join('\n');
+let promptOptimizeRunning = false;
+async function optimizeComposerPrompt(){
+    if(promptOptimizeRunning) return;
     const node = activeComposerNode();
     if(!node) return;
+    if(promptInput.dataset.promptLocked === '1'){
+        toast('提示词输入已锁定');
+        return;
+    }
     if(!window.isPromptPresetTargetEditable?.(node)){
         toast('当前输入由上游提示词节点控制');
         return;
     }
-    window.openPromptLibraryForTarget?.(node.id);
-});
+    if(promptInput.querySelector('.mention-image-token, .loop-smart-token-chip')){
+        toast('提示词含 @ 引用，优化会丢失引用，请先移除后再试');
+        return;
+    }
+    const source = String(promptPlainText() || promptInput.textContent || '').trim();
+    if(!source){
+        toast('请先输入提示词');
+        return;
+    }
+    const provider = resolveChatProviderId('');
+    const model = resolveChatModel('', provider);
+    if(!provider || !model){
+        toast(tr('smart.promptLlmNoneHint'));
+        return;
+    }
+    const btn = document.getElementById('composerPromptOptimizeBtn');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60000);
+    promptOptimizeRunning = true;
+    btn?.classList.add('is-busy');
+    if(btn) btn.disabled = true;
+    try {
+        const response = await fetch('/api/canvas-llm', {
+            method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({
+                message:source,
+                messages:[],
+                images:[],
+                videos:[],
+                model,
+                provider,
+                ms_model: provider === 'modelscope' ? model : '',
+                system_prompt:PROMPT_OPTIMIZE_SYSTEM_PROMPT
+            }),
+            signal:controller.signal
+        });
+        const body = await response.text();
+        let data = null;
+        try { data = body ? JSON.parse(body) : null; } catch(_) {}
+        if(!response.ok){
+            const detail = typeof data?.detail === 'string' ? data.detail
+                : typeof data?.message === 'string' ? data.message
+                : (body || `HTTP ${response.status}`);
+            throw new Error(detail);
+        }
+        const optimized = String(data?.text || '').trim();
+        if(!optimized) throw new Error('模型没有返回内容');
+        setPromptText(optimized);
+        // 触发 input 监听链：草稿保存、缩略图、字数提示、自动保存
+        promptInput.dispatchEvent(new Event('input', { bubbles:true }));
+        toast('提示词已优化');
+    } catch(error) {
+        const message = (error?.name === 'AbortError') ? '提示词优化超时，请稍后重试' : (error?.message || '提示词优化失败');
+        toast(String(message).slice(0, 180));
+    } finally {
+        clearTimeout(timer);
+        promptOptimizeRunning = false;
+        btn?.classList.remove('is-busy');
+        if(btn) btn.disabled = false;
+    }
+}
+function bindComposerToolbar(){
+    const libBtn = document.getElementById('composerPromptLibraryBtn');
+    libBtn?.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        const node = activeComposerNode();
+        if(!node) return;
+        if(!window.isPromptPresetTargetEditable?.(node)){
+            toast('当前输入由上游提示词节点控制');
+            return;
+        }
+        window.openPromptLibraryForTarget?.(node.id);
+    });
+    const optimizeBtn = document.getElementById('composerPromptOptimizeBtn');
+    optimizeBtn?.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        void optimizeComposerPrompt();
+    });
+    const countCtrl = document.getElementById('composerCountControl');
+    if(countCtrl){
+        const pill = countCtrl.querySelector(':scope > .smart-pill');
+        pill?.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            const wasPinned = countCtrl.classList.contains('pinned');
+            closeAllSmartPopovers();
+            if(!wasPinned) countCtrl.classList.add('pinned');
+        });
+        countCtrl.onmouseleave = () => countCtrl.classList.remove('interacting');
+        countCtrl.querySelectorAll('[data-composer-count]').forEach(cell => {
+            cell.addEventListener('click', event => {
+                event.preventDefault();
+                event.stopPropagation();
+                countCtrl.classList.add('interacting');
+                setDynamicSetting('count', cell.dataset.composerCount);
+                renderComposerToolbar();
+            });
+        });
+    }
+    renderComposerToolbar();
+}
+bindComposerToolbar();
+promptInput.addEventListener('input', maybeOpenMentionPicker);
 promptInput.addEventListener('input', () => {
     delete promptInput.dataset.preserveDraftOnce;
     savePromptDraftForCurrent();
