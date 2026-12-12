@@ -188,5 +188,75 @@ class RunningHubPromptLimitSourcesTests(unittest.TestCase):
         self.assertEqual(normalized, {self.MODEL: {"recommended": False}})
 
 
+class RunningHubSnapshotWiringTests(unittest.TestCase):
+    """清单、体检、钉死三者必须读同一份事实：本地快照 + 管理员覆盖。"""
+
+    MODEL = "seedream-v5-pro/text-to-image"
+
+    def test_model_list_comes_from_snapshot_without_network(self):
+        import asyncio
+        items, meta = asyncio.run(main.fetch_runninghub_model_registry(include_meta=True))
+
+        snapshot = main.load_runninghub_registry_snapshot()
+        self.assertTrue(items)
+        self.assertEqual(len(items), len(snapshot))
+        self.assertEqual(meta.get("source"), "local")
+        self.assertTrue(meta.get("snapshot_mtime"))
+
+    def test_large_pixel_models_get_legal_dimensions_for_every_ratio(self):
+        item = next(
+            row for row in main.load_runninghub_registry_snapshot()
+            if main.runninghub_model_id(row) == self.MODEL
+        )
+        constraints = main.runninghub_size_constraint({}, self.MODEL, item)
+
+        for ratio in ("1:1", "4:3", "3:4", "16:9", "9:16", "21:9"):
+            with self.subTest(ratio=ratio):
+                width, height = main.runninghub_size_pair_for_ratio(constraints, ratio)
+                area = width * height
+                self.assertGreaterEqual(area, constraints["min_total_pixels"])
+                self.assertLessEqual(area, constraints["max_total_pixels"])
+                numerator, denominator = (float(part) for part in ratio.split(":"))
+                self.assertAlmostEqual(width / height, numerator / denominator, places=2)
+
+    def test_request_values_pin_gate_field_so_pixels_are_used(self):
+        item = next(
+            row for row in main.load_runninghub_registry_snapshot()
+            if main.runninghub_model_id(row) == self.MODEL
+        )
+
+        values, pair = main.runninghub_size_values_for_request({}, self.MODEL, item, "3:4")
+
+        self.assertEqual(values.get("resolution"), "empty")
+        self.assertEqual((values.get("width"), values.get("height")), (pair["width"], pair["height"]))
+        self.assertAlmostEqual(pair["width"] / pair["height"], 0.75, places=2)
+
+    def test_health_report_skips_models_the_admin_hid(self):
+        provider = {"id": "runninghub", "model_overrides": {self.MODEL: {"enabled": False}}}
+
+        report = main.runninghub_model_health_report(provider, None, "image")
+
+        self.assertNotIn(self.MODEL, [row["model"] for row in report["models"]])
+
+    def test_health_report_flags_models_without_field_descriptions(self):
+        report = main.runninghub_model_health_report({}, None, "image")
+
+        self.assertGreater(report["counts"]["models"], 0)
+        self.assertEqual(
+            report["counts"]["vague_params"],
+            len([row for row in report["models"] if "vague_params" in row["issues"]]),
+        )
+
+    def test_manually_pinned_description_replaces_snapshot_text(self):
+        provider = {"id": "runninghub", "model_overrides": {self.MODEL: {"details": {"prompt": "写清楚你要的画面"}}}}
+        model_def = {"name_en": self.MODEL, "output_type": "image", "params": [{"fieldKey": "prompt", "type": "STRING"}]}
+
+        capability = main.public_runninghub_model_capabilities(model_def, provider, self.MODEL)
+        prompt_field = next(field for field in capability["fields"] if field["key"] == "prompt")
+
+        self.assertEqual(prompt_field["description"], "写清楚你要的画面")
+        self.assertEqual(prompt_field["description_source"], "configured")
+
+
 if __name__ == "__main__":
     unittest.main()
