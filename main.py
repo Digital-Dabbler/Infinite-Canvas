@@ -17576,7 +17576,7 @@ RUNNINGHUB_FIELD_VISIBILITY = {
     "svgreasoningeffort": ("outputformat", ("svg",)),
     "outputcompression": ("outputformat", ("jpeg", "jpg", "webp")),
 }
-RUNNINGHUB_GIF_RATIO_OPTIONS = ("1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16")
+RUNNINGHUB_GIF_RATIO_OPTIONS = ("1:1",)
 RUNNINGHUB_RATIO_GRID_OPTIONS = (
     "1:1", "1:2", "2:1", "1:3", "3:1", "2:3", "3:2", "3:4",
     "4:3", "4:5", "5:4", "9:16", "21:9", "9:21", "16:9",
@@ -17683,15 +17683,13 @@ def runninghub_size_string_for_request(field, ratio, resolution="", fallback="")
     return f"{width}{separator}{height}"
 
 # GPT Image 2.6 的 GIF 规则（官方 API 文档）：size 是「单帧尺寸」，所有帧共用
-# 8,294,400 像素预算（单边不超过 3840）；1024x1024 这类静图预设不能用于 GIF。
-# 官方给出的方形单帧上限：2–9 帧 960×960，10/11/12 帧 896/864/816，13–16 帧 720。
-# 帧数越多单帧越小；不能拿静图的比例换算当 GIF 尺寸。
+# 8,294,400 像素预算；官方只给出方形单帧上限（2–9 帧 960、10/11/12 896/864/816、
+# 13–16 帧 720），并明确 1024x1024 这类静图预设不能用于 GIF。实测 3:2 的
+# 1088×720 在总预算内仍被 1007 拒绝，因此 GIF 只按方形换算，非方形比例一律归一。
 RUNNINGHUB_GIF_TOTAL_PIXELS = 8294400
 RUNNINGHUB_GIF_DEFAULT_FRAMES = 9
 RUNNINGHUB_GIF_MAX_FRAMES = 16
 RUNNINGHUB_GIF_MIN_FRAMES = 2
-RUNNINGHUB_GIF_RATIO_MIN = 1 / 3
-RUNNINGHUB_GIF_RATIO_MAX = 3.0
 RUNNINGHUB_GIF_FRAME_LIMITS = ((9, 960), (10, 896), (11, 864), (12, 816), (16, 720))
 RUNNINGHUB_GIF_SIZE_ERROR_RE = re.compile(r"GIF\s+size\s*/\s*frame_count\s+combination", re.I)
 
@@ -17714,49 +17712,26 @@ def runninghub_gif_frame_cap(frame_count):
     return RUNNINGHUB_GIF_FRAME_LIMITS[-1][1]
 
 def runninghub_gif_size_for_request(field, ratio, frame_count=None):
-    """GIF：按帧数把所选比例换算成官方允许的单帧 size。
+    """GIF：官方只保证方形单帧，按帧数查表给出单帧 size；自适应直接交上游。
 
-    GIF 的 size 是单帧尺寸，所有帧共用像素预算，因此不能用静图的
-    runninghub_size_string_for_request()；自适应比例直接交上游（auto）。
-    换算结果按 16 取整并夹在面积预算内，避免再触发上游 1007。
+    非方形比例一律按方形换算：上游 GIF 的方形上限随帧数递减，实测 3:2 的
+    1088×720 即使在总像素预算内也会被 1007 拒绝，不能冒险下发。
     """
     ratio_text = str(ratio or "").strip().lower()
-    if ratio_text in {"", "auto", "adaptive", "source", "empty", "keep_ratio"}:
-        constraints = runninghub_size_string_constraints(field)
-        return constraints.get("adaptive_value") or constraints.get("default_value") or "auto"
-    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*[:/x]\s*(\d+(?:\.\d+)?)\s*", ratio_text)
-    if not match:
-        return "auto"
-    numerator, denominator = float(match.group(1)), float(match.group(2))
-    if numerator <= 0 or denominator <= 0:
-        return "auto"
-    ratio_value = numerator / denominator
-    if not (RUNNINGHUB_GIF_RATIO_MIN <= ratio_value <= RUNNINGHUB_GIF_RATIO_MAX):
-        return "auto"
-    area = runninghub_gif_frame_cap(frame_count) ** 2
-    step = max(1, int((field or {}).get("step") or 16))
-    width = max(step, int(math.floor(math.sqrt(area * ratio_value) / step)) * step)
-    height = max(step, int(math.floor(math.sqrt(area / ratio_value) / step)) * step)
-    # 取整只会让面积变小；这里再兜一层，保证绝不超预算与单边上限。
-    while width * height > area and (width > step or height > step):
-        if width >= height:
-            width -= step
-        else:
-            height -= step
-    if width < step or height < step or max(width, height) > 3840:
-        return "auto"
     constraints = runninghub_size_string_constraints(field)
+    if ratio_text in {"", "auto", "adaptive", "source", "empty", "keep_ratio"}:
+        return constraints.get("adaptive_value") or constraints.get("default_value") or "auto"
+    cap = runninghub_gif_frame_cap(frame_count)
     separator = constraints.get("separator") or "x"
-    return f"{width}{separator}{height}"
+    return f"{cap}{separator}{cap}"
 
 def runninghub_gif_size_error_detail(message):
-    """把上游「GIF 尺寸×帧数超预算」翻成可照做的中文；其他报错返回空串。"""
+    """GIF 被上游尺寸预算拒绝时的中文说明；其他报错返回空串。"""
     if not message or not RUNNINGHUB_GIF_SIZE_ERROR_RE.search(str(message)):
         return ""
     return (
-        "GIF 尺寸超出上游像素预算：所有帧共用约 829 万像素（单边不超过 3840）。"
-        "方形单帧上限：2–9 帧 960×960，10/11/12 帧 896/864/816，13–16 帧 720×720。"
-        "请减少帧数，或把尺寸改为「自适应」后重试。"
+        "GIF 尺寸超出上游限制。方形单帧上限：2–9 帧 960×960，10/11/12 帧 896/864/816，"
+        "13–16 帧 720×720。请减少帧数，或改用「自适应」后重试。"
     )
 
 def runninghub_display_metadata(fields, output_type):

@@ -44,7 +44,7 @@ const extras = capability.fields.filter(f => f.key !== 'outputFormat');
 test('rule table matches backend contract', () => {
     assert.deepStrictEqual(Object.keys(rules.FIELD_VISIBILITY).sort(), ['framecount', 'framedurationms', 'outputcompression', 'svgmodel', 'svgreasoningeffort']);
     assert.deepStrictEqual(rules.ALPHA_FORMATS, ['png', 'webp']);
-    assert.deepStrictEqual(rules.GIF_RATIOS, ['1:1', '3:2', '2:3', '4:3', '3:4', '16:9', '9:16']);
+    assert.deepStrictEqual(rules.GIF_RATIOS, ['1:1']);
     assert.strictEqual(rules.RATIO_GRID.length, 15);
 });
 
@@ -89,7 +89,7 @@ test('size-string synthesis switches ratio subset and title for gif', () => {
     assert.strictEqual(png.ratios.length, 15);
     assert.strictEqual(png.resolutionTitleKey, 'smart.resolution');
     const gif = rules.ratioDisplay(capability, 'gif');
-    assert.deepStrictEqual(gif.ratios, rules.GIF_RATIOS);
+    assert.deepStrictEqual(gif.ratios, ['1:1']);
     assert.strictEqual(gif.resolutionTitleKey, 'smart.outputSize');
     assert.strictEqual(rules.ratioDisplay({ provider: 'runninghub', fields: [] }, 'png').synthesized, false);
 });

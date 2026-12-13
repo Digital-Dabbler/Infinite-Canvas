@@ -5212,6 +5212,7 @@ function gifFrameCapFor(capability, frameCount){
     return 960;
 }
 function gifFrameBudgetNote(capability){
+    if(isAdaptiveImageAspectValue(settings.ratio)) return tr('smart.gifAdaptiveNote');
     const frames = gifFrameCountFor(capability);
     const cap = gifFrameCapFor(capability, frames);
     return tr('smart.gifFrameBudgetNote')
@@ -5304,6 +5305,16 @@ function renderFlatCapabilitySections(capability){
     // 显示规则只对 RunningHub 生效；其他平台保持原有「说明书直铺」行为。
     const rh = capability?.provider === 'runninghub' ? window.RhDisplayRules : null;
     const format = rh ? rh.currentFormat(capability, settings.imageModelParams) : '';
+    // GIF 只支持方形：非方形比例进入 GIF 模式时立即归一到 1:1，不再提交必被拒的尺寸。
+    if(
+        String(format || '').toLowerCase() === 'gif'
+        && !isAdaptiveImageAspectValue(settings.ratio)
+        && settings.ratio !== 'square'
+    ){
+        settings.ratio = 'square';
+        persistActiveSmartSettings();
+        scheduleSave();
+    }
     const sliderUnit = key => {
         const lower = String(key || '').toLowerCase();
         if(lower === 'framecount') return tr('smart.framesUnit');
@@ -7116,6 +7127,15 @@ function bindDynamicParams(){
             ){
                 for(const dropped of rules.invalidParamKeys(cap, settings.imageModelParams, btn.dataset.imageParamValue)){
                     delete settings.imageModelParams[dropped];
+                }
+                // 切到 GIF 时比例立即收敛到方形：非方形 GIF 实测会被上游 1007 拒绝。
+                if(
+                    String(btn.dataset.imageParamValue || '').toLowerCase() === 'gif'
+                    && !isAdaptiveImageAspectValue(settings.ratio)
+                    && settings.ratio !== 'square'
+                ){
+                    settings.ratio = 'square';
+                    toast(tr('smart.gifSquareOnly'));
                 }
             }
             persistActiveSmartSettings();

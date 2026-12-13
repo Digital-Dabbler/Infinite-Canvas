@@ -118,7 +118,8 @@ class CapabilityDisplayTests(unittest.TestCase):
         self.assertEqual(display["size_string"]["max_total_pixels"], 8294400)
         self.assertEqual(display["resolution_mode"], "adaptive")
         self.assertEqual(len(display["ratio_grid"]), 15)
-        self.assertEqual(display["gif_ratios"], ["1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16"])
+        # GIF 只保留方形：官方只给出方形上限，非方形实测被拒。
+        self.assertEqual(display["gif_ratios"], ["1:1"])
         # GIF 单帧上限表随能力下发：帧数 → 方形单帧边长（官方表）。
         self.assertEqual(display["gif_frame_limits"], [[9, 960], [10, 896], [11, 864], [12, 816], [16, 720]])
 

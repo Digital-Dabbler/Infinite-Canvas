@@ -17,7 +17,9 @@
     };
     // 透明背景只支持带 alpha 通道的 png/webp；GIF 不支持透明（官方 API 文档）。
     const ALPHA_FORMATS = ['png', 'webp'];
-    const GIF_RATIOS = ['1:1', '3:2', '2:3', '4:3', '3:4', '16:9', '9:16'];
+    // 官方文档只给出方形 GIF 上限（auto/512、方形表），非方形实测被拒；
+    // 因此 GIF 下只保留方形与「自适应」。
+    const GIF_RATIOS = ['1:1'];
     const RATIO_GRID = ['1:1', '1:2', '2:1', '1:3', '3:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '21:9', '9:21', '16:9'];
     const OPTION_LABELS_ZH = {
         quality: { auto: '自动', low: '低', medium: '中等', high: '高', xhigh: '极高', max: '最大' },

@@ -1,9 +1,10 @@
 """RunningHub GIF 尺寸换算契约（GPT Image 2.6 官方规则）。
 
-官方文档：GIF 的 size 是「单帧尺寸」，所有帧共用 8,294,400 像素预算，
-单边 ≤ 3840；1024x1024 等静图预设不能用于 GIF；方形单帧上限按帧数递减：
+官方文档：GIF 的 size 是「单帧尺寸」，所有帧共用 8,294,400 像素预算；
+1024x1024 等静图预设不能用于 GIF；方形单帧上限按帧数递减：
 2–9 帧 960×960，10/11/12 帧 896/864/816，13–16 帧 720×720。
-这里锁定「按帧数查表 + 按比例换算」的实现，避免再回到静图换算触发 1007。
+实测 3:2 的 1088×720 在总预算内仍被上游拒绝，因此 GIF 只按方形换算，
+非方形比例一律归一为方形，面板也只提供方形与「自适应」。
 """
 import re
 import sys
@@ -66,12 +67,11 @@ class GifSizeTests(unittest.TestCase):
                 self.assertEqual(self._size("1:1", frames), f"{cap}x{cap}")
 
     def test_wide_and_tall_keep_area_budget(self):
-        self.assertEqual(self._size("16:9", 8), "1280x720")
-        self.assertEqual(self._size("9:16", 8), "720x1280")
-        for ratio in ("3:2", "2:3", "4:3", "3:4"):
+        # 非方形比例不再换算宽幅尺寸，一律归一到方形（避免上游 1007）。
+        for ratio in ("3:2", "2:3", "16:9", "9:16", "4:3", "3:4"):
             with self.subTest(ratio=ratio):
-                width, height = parse_size(self._size(ratio, 8))
-                self.assertLessEqual(width * height, 960 * 960)
+                self.assertEqual(self._size(ratio, 8), "960x960")
+                self.assertEqual(self._size(ratio, 10), "896x896")
 
     def test_every_combo_respects_official_invariants(self):
         ratios = ("1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16")
@@ -79,12 +79,11 @@ class GifSizeTests(unittest.TestCase):
             for frames in range(2, 17):
                 with self.subTest(ratio=ratio, frames=frames):
                     width, height = parse_size(self._size(ratio, frames))
+                    self.assertEqual(width, height, "GIF 只输出方形单帧")
                     self.assertEqual(width % 16, 0, "宽须为 16 的倍数")
                     self.assertEqual(height % 16, 0, "高须为 16 的倍数")
-                    self.assertLessEqual(max(width, height), 3840, "单边不超过 3840")
+                    self.assertLessEqual(width, 960, "单帧边长不超过官方 960 上限")
                     self.assertLessEqual(width * height * frames, main.RUNNINGHUB_GIF_TOTAL_PIXELS)
-                    self.assertGreaterEqual(width / height, 1 / 3)
-                    self.assertLessEqual(width / height, 3)
                     self.assertNotIn((width, height), [(1024, 1024), (1536, 1024), (1024, 1536)])
 
     def test_field_separator_and_step_are_respected(self):
