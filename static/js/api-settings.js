@@ -3324,6 +3324,14 @@ function runningHubReadableModelName(model, item){
     if(saved && saved !== raw) return saved;
     const fetched = lastFetchedModelNames?.[raw];
     if(fetched && fetched !== raw) return fetched;
+    // 与画布菜单共用同一份家族/档位词典（static/js/rh-model-names.js），避免两页名字漂移。
+    if(window.RhModelNames){
+        const info = window.RhModelNames.display(raw, '');
+        if(info.label && info.label !== raw){
+            const action = rhActionLabel(raw);
+            return action ? `${info.label} · ${action}` : info.label;
+        }
+    }
     if(RH_KNOWN_MODEL_LABELS[raw]) return RH_KNOWN_MODEL_LABELS[raw];
     const lower = raw.toLowerCase();
     const action = rhActionLabel(raw);

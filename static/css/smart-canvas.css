@@ -2634,4 +2634,19 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
    这两样在这个节点上都去掉。删节点仍可选中后按 Delete。 */
 .image-node.smart-psd-node .node-role-label,
 .image-node.smart-psd-node .floating-node-actions{display:none}
-.psd-card-head .psd-head-ico{margin-left:2px}
+/* —— RunningHub 参数面板：滑杆行、合成比例格、两级模型菜单（步骤②） —— */
+.cap-slider{display:flex;align-items:center;gap:8px;width:100%}
+.cap-slider input[type="range"]{flex:1;min-width:0;accent-color:var(--accent, #4299ff);height:18px}
+.cap-slider-number{width:64px;flex:0 0 auto;text-align:center;background:var(--panel-2, #2a2d33);border:1px solid var(--line, #3a3d44);border-radius:6px;color:inherit;padding:3px 4px;font-size:12px}
+.cap-slider-unit{flex:0 0 auto;font-size:11px;opacity:.65}
+.ratio-icon.r-generic{width:16px;height:auto;max-height:20px;border:1.5px solid currentColor;border-radius:3px;background:transparent;opacity:.8}
+.rh-model-popover{width:420px;max-width:86vw}
+.rh-model-filter{width:100%;box-sizing:border-box;margin:0 0 8px;background:var(--panel-2, #2a2d33);border:1px solid var(--line, #3a3d44);border-radius:6px;color:inherit;padding:5px 8px;font-size:12px}
+.rh-model-menu{display:grid;grid-template-columns:132px minmax(0,1fr);gap:8px;max-height:320px}
+.rh-model-families{display:flex;flex-direction:column;gap:2px;overflow-y:auto;max-height:320px;border-right:1px solid var(--line, #3a3d44);padding-right:6px}
+.rh-family-option{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;text-align:left;background:transparent;border:0;border-radius:6px;color:inherit;padding:6px 8px;font-size:12px;cursor:pointer}
+.rh-family-option:hover{background:var(--panel-2, #2a2d33)}
+.rh-family-option.active{background:var(--panel-2, #2a2d33);font-weight:600}
+.rh-family-option i{width:12px;height:12px;opacity:.5}
+.rh-model-tiers{overflow-y:auto;max-height:320px}
+.rh-recommended{color:var(--accent, #4299ff);border:1px solid currentColor;border-radius:4px;padding:0 4px;font-size:10px;margin-left:6px}

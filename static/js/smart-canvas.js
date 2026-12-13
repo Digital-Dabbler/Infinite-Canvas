@@ -4605,7 +4605,9 @@ async function preloadImageModelCapabilities(){
                     const key = imageCapabilityCacheKey(providerId, settings.model);
                     const current = imageModelCapabilityCache.get(key);
                     if(current?.discovered) applyImageCapabilityDefaults(current, key);
-                    renderDynamicParams();
+                    // 能力异步到达时 settings 没变，renderKey memo 会拦掉普通重渲染，
+                    // 面板就停在"加载中"/旧模型参数；这里必须强制重渲染。
+                    renderDynamicParams({force:true});
                 }
                 if(imageEditMode === 'outpaint' && imageEditModal?.classList.contains('open')) syncOutpaintRunControls();
                 return data;
@@ -4632,7 +4634,7 @@ async function ensureImageModelCapability(providerId, model){
             imageModelCapabilityCache.set(key, data);
             if(settings.provider_id === providerId && settings.model === model){
                 applyImageCapabilityDefaults(data, key);
-                renderDynamicParams();
+                renderDynamicParams({force:true});
             }
             if(imageEditMode === 'outpaint' && imageEditModal?.classList.contains('open')) syncOutpaintRunControls();
             return data;
@@ -4640,7 +4642,7 @@ async function ensureImageModelCapability(providerId, model){
         .catch(error => {
             const failed = {discovered:false, fields:[], error:error?.message || tr('smart.imageCapabilityFailed')};
             imageModelCapabilityCache.set(key, failed);
-            if(settings.provider_id === providerId && settings.model === model) renderDynamicParams();
+            if(settings.provider_id === providerId && settings.model === model) renderDynamicParams({force:true});
             return failed;
         })
         .finally(() => imageModelCapabilityRequests.delete(key));
@@ -5170,10 +5172,17 @@ function renderDynamicParams(options={}){
 // 把 capability 参数整体收进一个「参数」弹层：常驻只显示一个入口，面板高度不再随字段数量跳变。
 // 内部控件仍是 dynamicParams 的子节点，bindDynamicParams() 照常绑定；样式复用 rh-fields 折叠结构。
 // 参数 pill 的取值摘要：格式 / 比例 / 分辨率 / 质量，最多三项，让用户不展开也知道当前配置。
+// RH 菜单/滑杆的瞬态 UI 状态与最近一次平铺渲染的能力结构（摘要即时刷新用）。
+let rhMenuFamily = '';
+let rhMenuFilter = '';
+let lastFlatCapability = null;
 function capabilitySummaryText(capability){
     if(!capability) return '';
     const field = (...names) => videoCapabilityField(capability, ...names);
     const options = f => f ? videoCapabilityOptions(f) : [];
+    const rh = capability?.provider === 'runninghub' ? window.RhDisplayRules : null;
+    const extras = imageCapabilityExtraFields(capability);
+    const format = rh ? rh.currentFormat(capability, settings.imageModelParams) : '';
     const labelOf = (f, current, mapper) => {
         const list = options(f);
         if(!list.length) return '';
@@ -5181,10 +5190,9 @@ function capabilitySummaryText(capability){
         const hit = list.find(option => String(mapper ? mapper(option.value) : option.value) === want);
         if(!hit) return '';
         if(isAdaptiveImageAspectValue(hit.value)) return tr('smart.ratioAdaptive');
-        return String(hit.label || hit.value || '');
+        return rh ? rh.optionLabel(f, hit) : String(hit.label || hit.value || '');
     };
     const parts = [];
-    const extras = imageCapabilityExtraFields(capability);
     const formatExtra = extras.find(extra => /(^|_)(output)?format|imageformat|fileformat/i.test(String(extra?.key || '')));
     if(formatExtra){
         const value = String(imageCapabilityParamValue(formatExtra) ?? '');
@@ -5192,20 +5200,33 @@ function capabilitySummaryText(capability){
         const hit = list.find(option => String(option.value) === value);
         parts.push(String(hit?.label || hit?.value || value || ''));
     }
-    const ratioField = field('aspectRatio', 'aspect_ratio', 'ratio');
-    if(ratioField){
-        const current = settings.ratio || imageRatioSettingValue(ratioField.default);
-        parts.push(labelOf(ratioField, current, imageRatioSettingValue));
-    }
-    const resolutionField = field('resolution');
-    if(resolutionField){
-        parts.push(labelOf(resolutionField, String(settings.resolution || resolutionField.default || '')));
+    const synth = rh ? rh.ratioDisplay(capability, format) : { synthesized:false };
+    if(synth.synthesized){
+        // size 字符串模型：比例与「自适应」分辨率都是显示层，摘要照实呈现。
+        const ratioValue = String(settings.ratio || 'auto');
+        parts.push(isAdaptiveImageAspectValue(ratioValue) ? tr('smart.ratioAuto') : ratioValue);
+        parts.push(tr('smart.ratioAuto'));
+    } else {
+        const ratioField = field('aspectRatio', 'aspect_ratio', 'ratio');
+        if(ratioField){
+            const current = settings.ratio || imageRatioSettingValue(ratioField.default);
+            parts.push(labelOf(ratioField, current, imageRatioSettingValue));
+        }
+        const resolutionField = field('resolution');
+        if(resolutionField){
+            parts.push(labelOf(resolutionField, String(settings.resolution || resolutionField.default || '')));
+        }
     }
     const qualityField = field('quality');
     if(qualityField){
         parts.push(labelOf(qualityField, String(settings.quality || qualityField.default || '')));
     }
-    return parts.filter(Boolean).slice(0, 3).join(' · ');
+    if(rh && format === 'gif'){
+        const frames = extras.find(extra => String(extra?.key || '').toLowerCase() === 'framecount');
+        const value = frames ? imageCapabilityParamValue(frames) : '';
+        if(value != null && value !== '' && Number(value) > 0) parts.push(`${value} ${tr('smart.framesUnit')}`);
+    }
+    return parts.filter(Boolean).join(' · ');
 }
 function foldCapabilityParams(innerHtml, capability){
     const summary = capabilitySummaryText(capability);
@@ -5237,6 +5258,16 @@ function renderFlatCapabilitySections(capability){
     const noteHtml = `<div class="cap-note">${renderImageInputCapabilityNote(capability)}</div>`;
     const ordered = [];
     const addSection = (title, body) => { if(body) ordered.push({ title, body }); };
+    lastFlatCapability = capability;
+    // 显示规则只对 RunningHub 生效；其他平台保持原有「说明书直铺」行为。
+    const rh = capability?.provider === 'runninghub' ? window.RhDisplayRules : null;
+    const format = rh ? rh.currentFormat(capability, settings.imageModelParams) : '';
+    const sliderUnit = key => {
+        const lower = String(key || '').toLowerCase();
+        if(lower === 'framecount') return tr('smart.framesUnit');
+        if(lower === 'framedurationms') return 'ms';
+        return '';
+    };
 
     // 额外字段先分三类：格式 / 背景 / 其余
     const extraFields = imageCapabilityExtraFields(capability);
@@ -5246,32 +5277,61 @@ function renderFlatCapabilitySections(capability){
         const key = String(extra?.key || '');
         const title = extra?.description || imageCapabilityFieldLabel(extra);
         const value = imageCapabilityParamValue(extra);
-        const options = videoCapabilityOptions(extra);
+        let options = videoCapabilityOptions(extra);
+        if(rh && backgroundKeys.test(key)) options = rh.backgroundOptions(capability, extra, format);
         const type = String(extra?.type || '').toUpperCase();
         if(options.length){
             const current = String(value ?? '');
-            return capSeg(options, current, (option, optionValue) =>
+            const labeled = rh ? options.map(option => ({ ...option, label: rh.optionLabel(extra, option) })) : options;
+            return capSeg(labeled, current, (option, optionValue) =>
                 `data-image-param-pick="${escapeAttr(key)}" data-image-param-value="${escapeAttr(optionValue)}"`);
         }
         if(type === 'BOOLEAN'){
             return `<button type="button" class="setting-check ${value ? 'active' : ''}" data-image-param-toggle="${escapeAttr(key)}" title="${escapeAttr(title)}"><span class="check-box"></span><span>${escapeHtml(imageCapabilityFieldLabel(extra))}</span></button>`;
         }
         const numeric = ['INT','INTEGER','FLOAT','NUMBER'].includes(type);
+        const slider = rh ? rh.sliderSpec(extra) : null;
+        if(slider){
+            const raw = Number(value ?? extra.default ?? slider.min);
+            const safe = Number.isFinite(raw) ? Math.min(slider.max, Math.max(slider.min, raw)) : slider.min;
+            const rangeAttrs = `min="${escapeAttr(slider.min)}" max="${escapeAttr(slider.max)}" step="${escapeAttr(slider.step)}"`;
+            const unit = sliderUnit(key);
+            return `<div class="cap-slider">
+                <input type="range" ${rangeAttrs} value="${escapeAttr(safe)}" data-image-param-input="${escapeAttr(key)}" data-image-param-type="${escapeAttr(type)}">
+                <input type="number" class="cap-slider-number" ${rangeAttrs} value="${escapeAttr(safe)}" data-image-param-input="${escapeAttr(key)}" data-image-param-type="${escapeAttr(type)}">
+                ${unit ? `<span class="cap-slider-unit">${escapeHtml(unit)}</span>` : ''}
+            </div>`;
+        }
         const attrs = numeric
             ? `type="number" ${Number.isFinite(Number(extra.min)) ? `min="${escapeAttr(extra.min)}"` : ''} ${Number.isFinite(Number(extra.max)) ? `max="${escapeAttr(extra.max)}"` : ''} ${Number.isFinite(Number(extra.step)) ? `step="${escapeAttr(extra.step)}"` : ''}`
             : `type="text" maxlength="${escapeAttr(extra.maxLength || 20000)}"`;
         return `<label class="cap-field" title="${escapeAttr(title)}"><input ${attrs} data-image-param-input="${escapeAttr(key)}" data-image-param-type="${escapeAttr(type)}" value="${escapeAttr(value ?? '')}"></label>`;
     };
     const formatExtras = extraFields.filter(e => formatKeys.test(String(e?.key || '')));
-    const backgroundExtras = extraFields.filter(e => backgroundKeys.test(String(e?.key || '')));
+    const backgroundExtras = rh
+        ? rh.visibleExtras(capability, extraFields.filter(e => backgroundKeys.test(String(e?.key || ''))), format)
+        : extraFields.filter(e => backgroundKeys.test(String(e?.key || '')));
     const otherExtras = extraFields.filter(e => !formatKeys.test(String(e?.key || '')) && !backgroundKeys.test(String(e?.key || '')));
+    // 带格式门控的字段（帧数/每帧时长/svg/压缩率）内联铺在分辨率之后，其余收进高级参数。
+    const inlineExtras = rh ? rh.visibleExtras(capability, otherExtras.filter(e => rh.visibilityRule(e)), format) : [];
+    const advancedExtras = rh ? otherExtras.filter(e => !rh.visibilityRule(e)) : otherExtras;
 
     // 1) 格式
     formatExtras.forEach(extra => addSection(imageCapabilityFieldLabel(extra), buildExtraBody(extra)));
 
     // 2) 比例（带图标，自适应单独主格）
     const ratioField = field('aspectRatio', 'aspect_ratio', 'ratio');
-    if(ratioField && videoCapabilityOptions(ratioField).length){
+    const synth = rh ? rh.ratioDisplay(capability, format) : { synthesized:false };
+    if(synth.synthesized){
+        // size 字符串模型：比例网格是显示层合成，提交时服务端按约束换算 size。
+        const current = settings.ratio || 'auto';
+        const gridOptions = synth.ratios.map(raw => {
+            const mappedValue = imageRatioSettingValue(raw);
+            return { value: mappedValue, label: raw, icon: ratioIconClass(mappedValue), raw };
+        });
+        const ratioBody = `<div class="cap-ratio-layout"><button type="button" class="ratio-option cap-ratio-adaptive ${isAdaptiveImageAspectValue(current) ? 'active' : ''}" data-smart-param="ratio" data-smart-value="auto"><span class="ratio-icon r-source"></span><span>${escapeHtml(tr('smart.ratioAuto'))}</span></button><div class="ratio-grid cap-ratio-grid">${gridOptions.map(option => `<button type="button" class="ratio-option ${option.value === current ? 'active' : ''}" data-smart-param="ratio" data-smart-value="${escapeAttr(option.value)}"><span class="ratio-icon ${option.icon || 'r-generic'}" ${option.icon ? '' : `style="aspect-ratio:${option.raw.replace(':', '/')}"`}></span><span>${escapeHtml(option.label)}</span></button>`).join('')}</div></div>`;
+        addSection(tr('smart.ratio'), ratioBody);
+    } else if(ratioField && videoCapabilityOptions(ratioField).length){
         if(settings.ratio === 'source') applySourceRatioToSettings('');
         const mapped = videoCapabilityOptions(ratioField).map(option => {
             const mappedValue = imageRatioSettingValue(option.value);
@@ -5291,7 +5351,10 @@ function renderFlatCapabilitySections(capability){
 
     // 3) 分辨率
     const resolutionField = field('resolution');
-    if(resolutionField && videoCapabilityOptions(resolutionField).length){
+    if(synth.synthesized){
+        addSection(tr(synth.resolutionTitleKey), capSeg([{ value:'', label:tr('smart.ratioAuto') }], String(settings.resolution || ''), (option, value) =>
+            `data-smart-param="resolution" data-smart-value="${escapeAttr(value)}"`));
+    } else if(resolutionField && videoCapabilityOptions(resolutionField).length){
         const options = videoCapabilityOptions(resolutionField);
         if(resolutionField.required !== true && !options.some(option => option.value === '')){
             options.unshift({value:'', label:tr('smart.customSize')});
@@ -5300,6 +5363,9 @@ function renderFlatCapabilitySections(capability){
         addSection(tr('smart.resolution'), capSeg(options, current, (option, value) =>
             `data-smart-param="resolution" data-smart-value="${escapeAttr(value)}"`));
     }
+
+    // 3.5) 格式门控字段内联（官方顺序：帧数、每帧时长紧跟分辨率/输出尺寸）
+    inlineExtras.forEach(extra => addSection(imageCapabilityFieldLabel(extra), buildExtraBody(extra)));
 
     // 4) 尺寸档位
     const sizeField = field('size');
@@ -5324,16 +5390,18 @@ function renderFlatCapabilitySections(capability){
     // 7) 质量
     const qualityField = field('quality');
     if(qualityField && videoCapabilityOptions(qualityField).length){
-        const options = videoCapabilityOptions(qualityField);
+        const options = rh
+            ? videoCapabilityOptions(qualityField).map(option => ({ ...option, label: rh.optionLabel(qualityField, option) }))
+            : videoCapabilityOptions(qualityField);
         const current = String(settings.quality || qualityField.default || options[0]?.value || '');
         addSection(tr('smart.quality'), capSeg(options, current, (option, value) =>
             `data-smart-param="quality" data-smart-value="${escapeAttr(value)}"`));
     }
 
     // 8) 其余字段：低频参数统一收进「高级参数」，默认折叠，面板常量高度不变
-    if(otherExtras.length){
-        const otherHtml = otherExtras.map(extra => capSection(imageCapabilityFieldLabel(extra), buildExtraBody(extra))).join('');
-        ordered.push({ raw: `<details class="cap-advanced"><summary class="cap-advanced-title"><span>${escapeHtml(tr('smart.advancedParams'))}</span><span class="cap-advanced-count">${otherExtras.length}</span></summary><div class="cap-advanced-body">${otherHtml}</div></details>` });
+    if(advancedExtras.length){
+        const otherHtml = advancedExtras.map(extra => capSection(imageCapabilityFieldLabel(extra), buildExtraBody(extra))).join('');
+        ordered.push({ raw: `<details class="cap-advanced"><summary class="cap-advanced-title"><span>${escapeHtml(tr('smart.advancedParams'))}</span><span class="cap-advanced-count">${advancedExtras.length}</span></summary><div class="cap-advanced-body">${otherHtml}</div></details>` });
     }
 
     return `<div class="cap-sections">${noteHtml}${ordered.map(s => s.raw || capSection(s.title, s.body)).join('')}</div>`;
@@ -5361,7 +5429,12 @@ function renderMsFlatCapabilitySections(capability){
 function renderApiParams(){
     const providers = imageProviders();
     if(!settings.provider_id || !providers.some(p => p.id === settings.provider_id)) settings.provider_id = providers[0]?.id || '';
-    const inputSelection = syncImageModelForCurrentInputs();
+    // RunningHub 的家族/档位菜单是用户显式选择：文生图/图生图档都保留在列表里，
+    // 不做"没挂参考图就静默回退到上一个模型"的输入模式过滤（其他平台保持原行为）。
+    const rhProviderSelected = String(settings.provider_id || '').trim().toLowerCase() === 'runninghub';
+    const inputSelection = rhProviderSelected
+        ? { models: providerImageModels(settings.provider_id), hasReference: imageModelUsesReferenceInput(), changed:false }
+        : syncImageModelForCurrentInputs();
     const models = filterJimengImageModels(inputSelection.models);
     if(!settings.model || !models.includes(settings.model)) settings.model = models[0] || '';
     const runningHub = isRunningHubVideoProvider(settings.provider_id);
@@ -5795,6 +5868,36 @@ function videoAspectIconClass(value){
     return '';
 }
 function renderModelControl(models){
+    // RH 模型能力走 engine='api' + provider 为 runninghub（见 switchRunningHubCapability）；
+    // engine==='runninghub' 是 app/workflow 引擎，不能用来判定模型菜单。
+    const rhProviderId = settings.apiKind === 'video' ? settings.videoProvider : settings.provider_id;
+    const rh = settings.engine === 'api' && String(rhProviderId || '').trim().toLowerCase() === 'runninghub' ? window.RhModelNames : null;
+    if(rh){
+        // 两级菜单：左家族、右档位；过滤框跨家族命中时平铺结果；推荐标记来自管理员治理。
+        const provider = runningHubProvider() || {};
+        const configuredNames = provider.model_names && typeof provider.model_names === 'object' ? provider.model_names : {};
+        const groups = rh.group(models, configuredNames);
+        const recommended = new Set(Array.isArray(provider.recommended_models) ? provider.recommended_models : []);
+        const filter = String(rhMenuFilter || '').trim().toLowerCase();
+        const match = info => !filter || info.label.toLowerCase().includes(filter) || info.id.toLowerCase().includes(filter);
+        let activeFamily = rhMenuFamily;
+        if(!groups.some(group => group.family === activeFamily)) activeFamily = groups[0]?.family || '';
+        const active = groups.find(group => group.family === activeFamily);
+        const hits = filter ? groups.flatMap(group => group.items.filter(match)) : (active?.items || []).filter(match);
+        const listHtml = hits.map(info => `<button type="button" class="direct-option ${info.id === settings.model ? 'active' : ''}" data-smart-param="model" data-smart-value="${escapeAttr(info.id)}"><span>${escapeHtml(info.label)}</span>${recommended.has(info.id) ? `<small class="rh-recommended">${escapeHtml(tr('smart.recommended'))}</small>` : ''}${info.taskLabel ? `<small>${escapeHtml(info.taskLabel)}</small>` : ''}</button>`).join('');
+        const currentLabel = rh.display(settings.model, configuredNames[settings.model]).label;
+        return `<div class="smart-control model-control">
+            <button class="smart-pill" type="button"><i data-lucide="sparkles"></i><span class="sub">${escapeHtml(currentLabel || tr('smart.model'))}</span></button>
+            <div class="smart-popover compact-popover rh-model-popover">
+                <div class="smart-popover-title">${escapeHtml(tr('smart.imageModel'))}</div>
+                <input class="rh-model-filter" type="text" data-rh-model-filter value="${escapeAttr(rhMenuFilter)}" placeholder="${escapeAttr(tr('smart.modelFilterPlaceholder'))}">
+                <div class="rh-model-menu">
+                    <div class="rh-model-families">${groups.map(group => `<button type="button" class="rh-family-option ${!filter && group.family === activeFamily ? 'active' : ''}" data-rh-family="${escapeAttr(group.family)}"><span>${escapeHtml(group.familyLabel)}</span><i data-lucide="chevron-right"></i></button>`).join('')}</div>
+                    <div class="model-list rh-model-tiers">${listHtml || `<div class="muted-note">${escapeHtml(tr('smart.noImageModel'))}</div>`}</div>
+                </div>
+            </div>
+        </div>`;
+    }
     return `<div class="smart-control model-control">
         <button class="smart-pill" type="button"><i data-lucide="sparkles"></i><span class="sub">${escapeHtml(settings.model || tr('smart.model'))}</span></button>
         <div class="smart-popover compact-popover">
@@ -6956,6 +7059,18 @@ function bindDynamicParams(){
             markControlInteracting(btn);
             settings.imageModelParams = settings.imageModelParams || {};
             settings.imageModelParams[btn.dataset.imageParamPick] = btn.dataset.imageParamValue;
+            // 切输出格式：失效参数（帧数/svg/压缩率/非 alpha 格式的透明背景）立即清掉，
+            // 与服务端 runninghub_image_model_params 的兜底清理同口径。
+            const rules = window.RhDisplayRules;
+            const cap = currentImageModelCapability();
+            if(
+                rules && cap?.provider === 'runninghub'
+                && String(btn.dataset.imageParamPick).toLowerCase() === String(rules.formatFieldKey(cap)).toLowerCase()
+            ){
+                for(const dropped of rules.invalidParamKeys(cap, settings.imageModelParams, btn.dataset.imageParamValue)){
+                    delete settings.imageModelParams[dropped];
+                }
+            }
             persistActiveSmartSettings();
             rememberRecentSmartSettings(settings, activeSettingsSubject());
             renderDynamicParams({force:true});
@@ -6989,9 +7104,35 @@ function bindDynamicParams(){
             }
             settings.imageModelParams = settings.imageModelParams || {};
             settings.imageModelParams[key] = value;
+            // 滑杆与数字框互为镜像：同步另一个输入控件，并即时刷新摘要 pill，不重渲染以免丢焦点。
+            dynamicParams.querySelectorAll('[data-image-param-input]').forEach(other => {
+                if(other !== input && other.dataset.imageParamInput === key && other.value !== String(value)) other.value = value;
+            });
+            const summaryNode = dynamicParams.querySelector('.capability-params-control .pill-summary');
+            if(summaryNode && lastFlatCapability) summaryNode.textContent = capabilitySummaryText(lastFlatCapability);
             persistActiveSmartSettings();
             rememberRecentSmartSettings(settings, activeSettingsSubject());
             scheduleSave();
+        };
+    });
+    dynamicParams.querySelectorAll('[data-rh-family]').forEach(btn => {
+        btn.onclick = event => {
+            event.preventDefault();
+            event.stopPropagation();
+            rhMenuFamily = btn.dataset.rhFamily;
+            renderDynamicParams({force:true});
+        };
+    });
+    dynamicParams.querySelectorAll('[data-rh-model-filter]').forEach(input => {
+        input.onclick = event => event.stopPropagation();
+        input.oninput = () => {
+            rhMenuFilter = input.value;
+            renderDynamicParams({force:true});
+            const again = dynamicParams.querySelector('[data-rh-model-filter]');
+            if(again){
+                again.focus();
+                again.setSelectionRange(again.value.length, again.value.length);
+            }
         };
     });
     dynamicParams.querySelectorAll('[data-size-scope]').forEach(btn => {
