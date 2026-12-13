@@ -28,6 +28,12 @@ class ModelMenuWiringTests(unittest.TestCase):
         self.assertIn("rh-model-row", body)
         self.assertIn("rh-model-context", body)
 
+    def test_menu_excludes_tools_and_marks_deprecated_models(self):
+        self.assertIn("rh.menuEligible", SMART_CANVAS_JS)
+        body = self._function_body("renderModelControl")
+        self.assertIn("is-deprecated", body)
+        self.assertIn("smart.modelDeprecated", body)
+
     def test_model_selection_converges_when_input_mode_changes(self):
         body = self._function_body("syncRhImageModelForCurrentInputs")
         self.assertIn("rhImageModelsForCurrentInputs", body)
@@ -49,6 +55,7 @@ class ModelMenuWiringTests(unittest.TestCase):
             "smart.modelContextImage",
             "smart.modelFilterEmpty",
             "smart.modelFilterClear",
+            "smart.modelDeprecated",
             "smart.modelSwitchedText",
             "smart.modelSwitchedImage",
         ):

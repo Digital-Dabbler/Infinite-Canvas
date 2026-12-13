@@ -549,6 +549,7 @@
         "smart.modelContextImage": { zh: "已连接 {count} 张参考图 · 仅显示图生图/编辑模型", en: "{count} reference image(s) · image-to-image/edit only" },
         "smart.modelFilterEmpty": { zh: "没有匹配的模型", en: "No matching models" },
         "smart.modelFilterClear": { zh: "清除搜索", en: "Clear search" },
+        "smart.modelDeprecated": { zh: "已下架", en: "Deprecated" },
         "smart.modelSwitchedText": { zh: "已切换为文生图模型：{model}", en: "Switched to text-to-image model: {model}" },
         "smart.modelSwitchedImage": { zh: "已切换为图生图/编辑模型：{model}", en: "Switched to image-to-image/edit model: {model}" },
         "smart.rhNeedConfig": { zh: "请先在 API 设置里添加并保存 RunningHub 应用或工作流", en: "Add and save a RunningHub app or workflow in API Settings first" },

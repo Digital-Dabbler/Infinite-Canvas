@@ -4293,10 +4293,12 @@ function rhModelDisplayInfo(model){
 function rhImageModelsForCurrentInputs(models, node=imageModelSelectionNode()){
     const rh = window.RhModelNames;
     const hasReference = rhInputReferenceImages(node).length > 0;
-    if(!rh || typeof rh.taskAllowed !== 'function') return {models: models || [], hasReference};
+    if(!rh) return {models: models || [], hasReference};
     const filtered = (models || []).filter(model => {
         const info = rhModelDisplayInfo(model);
-        return !info || rh.taskAllowed(info.task, hasReference);
+        if(!info) return true;
+        if(typeof rh.menuEligible === 'function') return rh.menuEligible(info, hasReference);
+        return typeof rh.taskAllowed === 'function' ? rh.taskAllowed(info.task, hasReference) : true;
     });
     return {models:filtered, hasReference};
 }
@@ -6018,8 +6020,9 @@ function renderModelControl(models){
         if(!groups.some(group => group.family === activeFamily)) activeFamily = groups[0]?.family || '';
         const active = groups.find(group => group.family === activeFamily);
         const hits = filter ? groups.flatMap(group => group.items.filter(match)) : (active?.items || []).filter(match);
-        const modelRow = info => `<button type="button" class="rh-model-row ${info.id === settings.model ? 'active' : ''}" data-smart-param="model" data-smart-value="${escapeAttr(info.id)}" title="${escapeAttr(info.id)}">
+        const modelRow = info => `<button type="button" class="rh-model-row ${info.id === settings.model ? 'active' : ''} ${info.deprecated ? 'is-deprecated' : ''}" data-smart-param="model" data-smart-value="${escapeAttr(info.id)}" title="${escapeAttr(info.id)}">
             <span class="rh-model-row-text"><span class="rh-model-name">${escapeHtml(info.label)}</span><span class="rh-model-meta">${escapeHtml(info.taskLabel || info.id)}</span></span>
+            ${info.deprecated ? `<span class="rh-model-badge is-deprecated">${escapeHtml(tr('smart.modelDeprecated'))}</span>` : ''}
             ${recommended.has(info.id) ? `<span class="rh-model-badge">${escapeHtml(tr('smart.recommended'))}</span>` : ''}
             <span class="rh-model-check" aria-hidden="true"><i data-lucide="check"></i></span>
         </button>`;

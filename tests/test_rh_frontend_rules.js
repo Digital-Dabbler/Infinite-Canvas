@@ -108,7 +108,7 @@ test('quality labels fall back to Chinese when schema is English', () => {
 
 test('naming: official tier names for G2.6 / G2.5 / G2', () => {
     const sun = names.display('gpt-image-2.6/sunburst/text-to-image/stable-token');
-    assert.strictEqual(sun.familyLabel, '全能图片G2.6');
+    assert.strictEqual(sun.familyLabel, '全能图片G');
     assert.strictEqual(sun.label, '全能图片G2.6-高品质版');
     const flare = names.display('gpt-image-2.6/flare/image-to-image/stable-token');
     assert.strictEqual(flare.label, '全能图片G2.6-极速版');
@@ -164,6 +164,59 @@ test('compatible groups filter by input images, unknown task stays visible', () 
     const imageItems = withImage.flatMap(group => group.items);
     assert.deepStrictEqual(imageItems.map(info => info.id), ['gpt-image-2.5/flare/image-to-image/stable-token', 'gpt-image-2.5/flare/image-to-image/economy', 'brand-new-model']);
     assert.ok(imageItems.every(info => info.task === 'image-to-image' || info.task === 'image-edit' || !info.task));
+});
+
+test('family aliases merge vendor prefixes and keep clean labels', () => {
+    const seed4 = names.display('seedream-v4.5/text-to-image');
+    const seed5 = names.display('seedream-v5.5/text-to-image');
+    assert.strictEqual(seed4.family, 'seedream');
+    assert.strictEqual(seed5.family, 'seedream');
+    assert.strictEqual(seed4.familyLabel, 'Seedream');
+    const dola = names.display('Dola-Seedream-5.5/text-to-image');
+    assert.strictEqual(dola.family, 'dola-seedream');
+    assert.strictEqual(dola.familyLabel, 'Dola Seedream');
+    assert.strictEqual(names.display('nano-banana2-gemini31flash/text-to-image').family, 'nano-banana2');
+    assert.strictEqual(names.display('nano-banana2-gemini31flash/text-to-image').familyLabel, '全能图片V2');
+    assert.strictEqual(names.display('nano-banana-pro/edit-official-stable').familyLabel, '全能图片Pro');
+    assert.strictEqual(names.display('qwen-image-2.0-pro/text-to-image').familyLabel, '千问');
+    assert.strictEqual(names.display('midjourney-text-to-image-v6').familyLabel, '悠船');
+    assert.strictEqual(names.display('Luma uni-1 Text to Image', 'Luma uni-1 文生图').familyLabel, 'Luma');
+});
+
+test('tool models are excluded from the generation menu', () => {
+    const tools = [
+        'topazlabs-image-upscale-detail-faces',
+        'hypir-balance',
+        'marble-1.0/image-to-world',
+        'tripo/image-to-splat',
+        'bytedance/jimeng-seed3-tilesr/image-upscale',
+        'MiniMax-H3-Context-IR (i2va)',
+    ];
+    for(const id of tools){
+        const info = names.display(id);
+        assert.strictEqual(info.tool, true, id);
+        assert.strictEqual(names.menuEligible(info, false), false, id);
+    }
+    const models = ['topazlabs-image-upscale-cgi', 'gpt-image-2.5/flare/text-to-image/stable-token'];
+    const groups = names.compatibleGroups(models, {}, false);
+    const ids = groups.flatMap(group => group.items.map(info => info.id));
+    assert.deepStrictEqual(ids, ['gpt-image-2.5/flare/text-to-image/stable-token']);
+});
+
+test('deprecated models are cleaned, badged and sorted last', () => {
+    const deprecatedName = '全能图片G-1.5-图生图-低价渠道版-(已下架) 可用全能图片G-2 模型代替';
+    const info = names.display('gpt-image-1.5/edit-channel-low-price-[Deprecated] Please use gpt-image-2 instead', deprecatedName);
+    assert.strictEqual(info.label, '全能图片G-1.5-图生图-低价渠道版');
+    assert.strictEqual(info.deprecated, true);
+    const groups = names.group([
+        'gpt-image-1.5/text-to-image-official-stable',
+        'gpt-image-1.5/text-to-image-channel-low-price-[Deprecated] Please use gpt-image-2 instead',
+    ], {
+        'gpt-image-1.5/text-to-image-channel-low-price-[Deprecated] Please use gpt-image-2 instead': deprecatedName,
+    });
+    const items = groups[0].items;
+    assert.strictEqual(items[0].deprecated, false);
+    assert.strictEqual(items[items.length - 1].deprecated, true);
 });
 
 console.log(`\n${passed} tests passed`);

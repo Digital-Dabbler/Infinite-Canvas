@@ -6,39 +6,35 @@
     if(typeof module === 'object' && module.exports) module.exports = api;
     if(root) root.RhModelNames = api;
 })(typeof window !== 'undefined' ? window : null, function(){
-    // 家族前缀 → 官方画布家族名。版本后缀（-2.6 / -pro 等）保留在 ID 里拼接。
-    const FAMILY_LABELS = {
-        'gpt-image': '全能图片G',
-        'nano-banana': '全能图片',
-        'seedream': 'Seedream',
-        'qwen': 'Qwen',
-        'minimax': 'MiniMax',
-        'mai': 'MAI Image',
-        'flux': 'FLUX',
-        'kling': 'Kling',
-        'krea': 'Krea',
-        'midjourney': '悠船',
-        'gemini': 'Gemini',
-        'grok': 'Grok',
-        'wan': 'Wan',
-        'hunyuan': '混元',
-        'doubao': '豆包',
-        'jimeng': '即梦',
-        'ideogram': 'Ideogram',
-        'recraft': 'Recraft',
-        'stable-diffusion': 'Stable Diffusion',
-        'sdxl': 'SDXL',
-        'hidream': 'HiDream',
-        'lumina': 'Lumina',
-        'cogview': 'CogView',
-        'ernie': '文心',
-        'step': 'Step',
-        'sensevoice': 'SenseVoice',
-        'z-image': 'Z-Image',
-        'longcat': 'LongCat',
-        'reve': 'Reve',
-        'imagen': 'Imagen',
-    };
+    // 家族归并表：[ID 前缀, 分组键, 显示名]，按前缀长度从长到短匹配。
+    // 版本号不参与分组，但要留在模型显示名里（如 gpt-image-2.5 → 全能图片G2.5-极速版）。
+    const FAMILY_ALIASES = [
+        ['dola-seedream', 'dola-seedream', 'Dola Seedream'],
+        ['nano-banana-pro', 'nano-banana-pro', '全能图片Pro'],
+        ['nano-banana2', 'nano-banana2', '全能图片V2'],
+        ['nano-banana', 'nano-banana', '全能图片'],
+        ['gpt-image', 'gpt-image', '全能图片G'],
+        ['seedream', 'seedream', 'Seedream'],
+        ['qwen-image', 'qwen', '千问'],
+        ['f-dev', 'f-dev', 'FLUX Dev'],
+        ['flux', 'flux', 'FLUX'],
+        ['krea', 'krea', 'Krea'],
+        ['grok', 'grok', 'Grok'],
+        ['xai', 'xai', 'xAI'],
+        ['midjourney', 'midjourney', '悠船'],
+        ['wan', 'wan', '万相'],
+        ['luma', 'luma', 'Luma'],
+        ['higgsfield', 'higgsfield', 'Higgsfield'],
+        ['muse', 'muse', 'Muse'],
+        ['minimax', 'minimax', 'MiniMax'],
+        ['bytedance', 'bytedance', '即梦'],
+        ['topazlabs', 'topaz', 'Topaz'],
+        ['hypir', 'hypir', 'HYPIR'],
+        ['marble', 'marble', 'Marble'],
+        ['tripo', 'tripo', 'Tripo'],
+    ];
+    const SORTED_ALIASES = [...FAMILY_ALIASES].sort((a, b) => b[0].length - a[0].length);
+    const FAMILY_LABELS = Object.fromEntries(FAMILY_ALIASES.map(([, key, label]) => [key, label]));
     const VARIANT_LABELS = {
         'sunburst': '高品质版',
         'flare': '极速版',
@@ -67,11 +63,15 @@
         'edit': '图片编辑',
     };
     const FAMILY_ORDER = [
-        'gpt-image', 'nano-banana', 'seedream', 'qwen', 'minimax', 'mai',
-        'flux', 'kling', 'krea', 'midjourney', 'gemini', 'grok', 'wan',
-        'hunyuan', 'doubao', 'jimeng',
+        'gpt-image', 'nano-banana', 'nano-banana-pro', 'nano-banana2',
+        'seedream', 'dola-seedream', 'qwen', 'flux', 'f-dev', 'krea',
+        'grok', 'xai', 'midjourney', 'wan', 'luma', 'bytedance',
+        'higgsfield', 'muse', 'minimax', 'topaz', 'hypir', 'marble', 'tripo',
     ];
-
+    // 生图链路之外的工具模型：放大 / 3D / 增强。选进生成面板也无法出图，直接从菜单剔除。
+    const TOOL_FAMILIES = new Set(['topaz', 'hypir', 'marble', 'tripo']);
+    const TOOL_ID_RE = /(image-upscale|image-to-world|multi-image-to-world|image-to-splat|context-ir|i2va)/i;
+    const DEPRECATED_RE = /(\[deprecated\]|已下架)/i;
     // 任务类型推断：面板按节点输入图决定只列文生图还是图生图/编辑，
     // 除路径段外还要认「Luma uni-1 Text to Image」这类自然语言命名。
     const TASK_PATTERNS = [
@@ -89,31 +89,24 @@
     function splitId(id){
         return String(id || '').trim().split('/').filter(Boolean);
     }
-    function familyKeyOf(id){
+    function familyMatch(id){
         const head = splitId(id)[0] || '';
-        // 家族前缀按最长匹配：nano-banana-pro 归 nano-banana，gpt-image-2.6 归 gpt-image。
-        const keys = Object.keys(FAMILY_LABELS).sort((a, b) => b.length - a.length);
-        for(const key of keys){
-            if(head === key || head.startsWith(key + '-')) return key;
+        const lower = head.toLowerCase();
+        for(const [prefix, key, label] of SORTED_ALIASES){
+            if(lower === prefix || lower.startsWith(prefix)) return { key, label, head, prefix };
         }
-        return head;
+        return { key: lower || head, label: head, head, prefix: '' };
     }
-    function familyLabelOf(id){
-        const head = splitId(id)[0] || '';
-        const key = familyKeyOf(id);
-        const base = FAMILY_LABELS[key];
-        if(!base) return head;
-        const suffix = head.slice(key.length).replace(/^-/, '');
-        if(!suffix) return base;
-        // nano-banana-pro → 全能图片Pro；gpt-image-2.6 → 全能图片G2.6
-        if(/^[a-z]+$/i.test(suffix) && VARIANT_LABELS[suffix.toLowerCase()] && key === 'nano-banana'){
-            return base + VARIANT_LABELS[suffix.toLowerCase()];
-        }
-        return base + suffix;
+    // 版本号只用于拼模型名：gpt-image-2.5 → 2.5；seedream-v5.5 → v5.5；luma uni-1 → 空。
+    function versionToken(head, prefix){
+        if(!prefix) return '';
+        const rest = String(head || '').slice(prefix.length);
+        const match = /^[-_\s]*v?(\d+(?:\.\d+)*)/i.exec(rest);
+        return match ? String(match[0]).replace(/^[-_\s]+/, '') : '';
     }
     function parse(id){
         const segments = splitId(id);
-        const family = familyKeyOf(id);
+        const family = familyMatch(id).key;
         let variant = '';
         let channel = '';
         let task = '';
@@ -142,6 +135,18 @@
         if(text === String(id || '').trim()) return true;
         return text.includes('/');
     }
+    function isToolModel(id, family){
+        return TOOL_FAMILIES.has(family) || TOOL_ID_RE.test(String(id || ''));
+    }
+    // 「-(已下架) 可用…代替」「[Deprecated] …」只保留可读模型名，状态用独立小标表达。
+    function stripDeprecatedText(text){
+        return String(text || '')
+            .replace(/\s*[-–—]?\s*[\[\(（]?\s*(?:deprecated|已下架)\s*[\]\)）]?.*$/i, '')
+            .trim();
+    }
+    function isDeprecatedModel(id, name){
+        return DEPRECATED_RE.test(String(id || '')) || DEPRECATED_RE.test(String(name || ''));
+    }
     function tierLabelOf(parts){
         const variantLabel = parts.variant ? (VARIANT_LABELS[parts.variant] || parts.variant) : '';
         const channelLabel = Object.prototype.hasOwnProperty.call(CHANNEL_LABELS, parts.channel)
@@ -157,26 +162,31 @@
     // configuredName：管理员在配置组里钉死的显示名，优先级最高。
     function display(id, configuredName){
         const raw = String(id || '').trim();
+        const match = familyMatch(raw);
         const parts = parse(raw);
         if(!parts.task) parts.task = inferTask(configuredName);
-        const familyLabel = familyLabelOf(raw);
+        const familyLabel = match.label;
         const tier = tierLabelOf(parts);
         const taskLabel = TASK_LABELS[parts.task] || '';
-        const autoLabel = tier ? `${familyLabel}-${tier}` : familyLabel;
+        const version = versionToken(match.head, match.prefix);
+        const autoLabel = `${familyLabel}${version}${tier ? '-' + tier : ''}`;
         const custom = String(configuredName || '').trim();
-        const label = custom && !isRawConfiguredName(custom, raw) ? custom : autoLabel;
+        const customClean = stripDeprecatedText(custom);
+        const label = customClean && !isRawConfiguredName(custom, raw) ? customClean : autoLabel;
         return {
             id: raw,
-            family: parts.family,
+            family: match.key,
             familyLabel,
             tierLabel: tier,
             task: parts.task,
             taskLabel,
-            label,
+            label: label || autoLabel,
             autoLabel,
+            tool: isToolModel(raw, match.key),
+            deprecated: isDeprecatedModel(raw, custom),
         };
     }
-    // 菜单分组：家族按官方顺序，未收录家族排最后且保持 ID 顺序；组内保持传入顺序。
+    // 菜单分组：家族按官方顺序，未收录家族排最后且保持 ID 顺序；组内已下架模型沉底。
     function group(models, configuredNames){
         const names = configuredNames && typeof configuredNames === 'object' ? configuredNames : {};
         const groups = [];
@@ -190,6 +200,7 @@
             }
             byFamily.get(info.family).items.push(info);
         }
+        for(const entry of groups) entry.items.sort((a, b) => Number(a.deprecated) - Number(b.deprecated));
         const rank = family => {
             const index = FAMILY_ORDER.indexOf(family);
             return index === -1 ? FAMILY_ORDER.length : index;
@@ -198,17 +209,20 @@
         return groups;
     }
     // 按节点是否已有输入图筛选任务类型：无图只给文生图，有图只给图生图/编辑；
-    // 推断不出任务的模型两种状态都保留，避免误藏可用模型。
+    // 推断不出任务的模型两种状态都保留，避免误藏可用模型；工具类模型永远不进菜单。
     function taskAllowed(task, hasReferenceInput){
         if(!task) return true;
         return hasReferenceInput
             ? (task === 'image-to-image' || task === 'image-edit')
             : task === 'text-to-image';
     }
+    function menuEligible(info, hasReferenceInput){
+        return Boolean(info) && !info.tool && taskAllowed(info.task, hasReferenceInput);
+    }
     function compatibleGroups(models, configuredNames, hasReferenceInput){
         return group(models, configuredNames)
-            .map(entry => ({ ...entry, items: entry.items.filter(info => taskAllowed(info.task, hasReferenceInput)) }))
+            .map(entry => ({ ...entry, items: entry.items.filter(info => menuEligible(info, hasReferenceInput)) }))
             .filter(entry => entry.items.length);
     }
-    return { FAMILY_LABELS, VARIANT_LABELS, CHANNEL_LABELS, TASK_LABELS, FAMILY_ORDER, display, group, parse, inferTask, taskAllowed, compatibleGroups, isRawConfiguredName };
+    return { FAMILY_LABELS, VARIANT_LABELS, CHANNEL_LABELS, TASK_LABELS, FAMILY_ORDER, display, group, parse, inferTask, taskAllowed, menuEligible, compatibleGroups, isRawConfiguredName, isToolModel, stripDeprecatedText };
 });
