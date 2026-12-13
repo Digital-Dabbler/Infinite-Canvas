@@ -23920,7 +23920,7 @@ def build_canvas_psd_file(canvas_id, node_id, persist=True):
     current["exportedFile"] = exported
     node["psd"] = current
     save_canvas(canvas)
-    revision = record_canvas_server_operation(canvas, "node_fields", node_id)
+    revision = record_canvas_server_operation(canvas, "node_psd_fields", node_id)
     return canvas, node, revision, exported
 
 
@@ -23942,10 +23942,11 @@ async def export_canvas_psd(payload: CanvasPsdExportRequest, request: Request):
 
     canvas, node, revision, exported = await asyncio.to_thread(mutate)
     if revision is not None:
+        # 与合并同理：只回播 exportedFile，避免整份 psd 顶掉客户端尚未保存的图层改动。
         await manager.broadcast_canvas_operation(canvas_id, {
-            "kind": "node_fields",
+            "kind": "node_psd_fields",
             "node_id": node_id,
-            "fields": {"psd": node.get("psd")},
+            "fields": {"exportedFile": (node.get("psd") or {}).get("exportedFile")},
         }, revision)
     return {"ok": True, **exported}
 
@@ -24060,7 +24061,7 @@ async def merge_canvas_psd(payload: CanvasPsdMergeRequest, request: Request):
                 created = create_canvas_psd_merge_node(canvas, node, item)
                 revision = record_canvas_server_operation(canvas, "node_create", created.get("id"))
             else:
-                revision = record_canvas_server_operation(canvas, "node_fields", node_id)
+                revision = record_canvas_server_operation(canvas, "node_psd_fields", node_id)
             return canvas, node, created, revision
 
     canvas, node, created, revision = await asyncio.to_thread(mutate)
@@ -24070,10 +24071,13 @@ async def merge_canvas_psd(payload: CanvasPsdMergeRequest, request: Request):
             "node_id": created.get("id"),
             "node": created,
         }, revision)
+    # 只回播 mergedFile，不能回播整个 psd：图层显隐/坐标改动的保存有 450ms 防抖，
+    # 合并请求可能先到服务端。回播整份 psd 会把客户端刚切换的图层状态顶回旧值
+    # （用户看到的「关了立马又开」），窄字段回播则只更新合成缓存。
     await manager.broadcast_canvas_operation(canvas_id, {
-        "kind": "node_fields",
+        "kind": "node_psd_fields",
         "node_id": node_id,
-        "fields": {"psd": node.get("psd")},
+        "fields": {"mergedFile": (node.get("psd") or {}).get("mergedFile")},
     }, revision)
     return {
         "ok": True,

@@ -9888,6 +9888,19 @@ function handleCanvasOperationMessage(data={}){
     if(op.kind === 'node_delete') nodes = nodes.filter(node => node.id !== id);
     else if((op.kind === 'node_create' || op.kind === 'node_restore') && op.node?.id && !nodes.some(node => node.id === op.node.id)) nodes.push(op.node);
     else if(op.kind === 'node_fields') { const node = nodes.find(item => item.id === id); if(node) { clearNodeFields(node); Object.assign(node, op.fields || {}); } }
+    // 合并/导出的服务端回播只带各自的窄字段：图层数组保持本地最新状态，
+    // 避免保存防抖期间服务端用旧图层合成/导出后把本地可见性、坐标顶回去。
+    else if(op.kind === 'node_psd_fields' && op.fields){
+        const node = nodes.find(item => item.id === id);
+        if(node && isSmartPsdNode(node)){
+            node.psd = node.psd || {};
+            if(op.fields.mergedFile){
+                const previous = Number(node.psd.mergedFile?.mergedAt) || 0;
+                if((Number(op.fields.mergedFile.mergedAt) || 0) >= previous) node.psd.mergedFile = op.fields.mergedFile;
+            }
+            if(op.fields.exportedFile) node.psd.exportedFile = op.fields.exportedFile;
+        }
+    }
     else if(op.kind === 'canvas_fields') Object.assign(canvas, op.fields || {});
     else if(op.kind === 'settings_fields') { canvas.settings = {...(canvas.settings || {}), ...(op.fields || {})}; Object.assign(settings, op.fields || {}); }
     else if(op.kind === 'log_add' && op.fields?.log?.id && !(canvas.logs || []).some(item => item.id === op.fields.log.id)) { canvas.logs = [op.fields.log, ...(canvas.logs || [])]; logListChanged = true; }
@@ -9910,6 +9923,11 @@ function handleCanvasOperationMessage(data={}){
         if(op.kind === 'node_delete' && baseIndex >= 0) baseNodes.splice(baseIndex, 1);
         else if((op.kind === 'node_create' || op.kind === 'node_restore') && op.node?.id && baseIndex < 0) baseNodes.push(JSON.parse(JSON.stringify(op.node)));
         else if(op.kind === 'node_fields' && baseIndex >= 0) { clearNodeFields(baseNodes[baseIndex]); Object.assign(baseNodes[baseIndex], JSON.parse(JSON.stringify(op.fields || {}))); }
+        else if(op.kind === 'node_psd_fields' && baseIndex >= 0 && op.fields){
+            const baseNode = baseNodes[baseIndex];
+            baseNode.psd = baseNode.psd || {};
+            Object.assign(baseNode.psd, JSON.parse(JSON.stringify(op.fields)));
+        }
         else if(op.kind === 'canvas_fields') Object.assign(canvasOperationBase, JSON.parse(JSON.stringify(op.fields || {})));
         else if(op.kind === 'settings_fields') canvasOperationBase.settings = {...(canvasOperationBase.settings || {}), ...JSON.parse(JSON.stringify(op.fields || {}))};
         else if(op.kind === 'log_add' && op.fields?.log?.id && !(canvasOperationBase.logs || []).some(item => item.id === op.fields.log.id)) canvasOperationBase.logs = [JSON.parse(JSON.stringify(op.fields.log)), ...(canvasOperationBase.logs || [])];
@@ -13034,6 +13052,12 @@ async function mergePsdLayers(nodeId, options={}){
     if(psdMergeInFlight.has(nodeId)) return null;
     psdMergeInFlight.add(nodeId);
     try {
+        // 合并按服务端 node.psd 合成：先把本地尚未落盘的图层改动推上去，
+        // 否则刚隐藏/移动的图层会用服务端旧状态合成，合成结果和画布所见不一致。
+        if(canvasDirty){
+            clearTimeout(saveTimer);
+            await saveCanvas();
+        }
         const data = await fetch('/api/canvas-psd-merge', {
             method:'POST',
             headers:{'Content-Type':'application/json'},
@@ -14846,6 +14870,11 @@ async function savePsdFileWithPicker(url, name){
 // 而不是上一次导出的旧文件（用户调过图层/顺序后旧文件会过期）。
 async function exportAndSavePsd(node){
     if(!isSmartPsdNode(node) || !(node.psd?.layers || []).length) return null;
+    // 导出按服务端 node.psd 组装 PSD：先落盘本地未保存的图层改动，否则刚隐藏/移动的图层会出现在成品里。
+    if(canvasDirty){
+        clearTimeout(saveTimer);
+        await saveCanvas();
+    }
     const data = await fetch('/api/canvas-psd-export', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({canvas_id:canvasId, node_id:node.id})}).then(async r => {
         if(!r.ok) throw new Error((await r.text()).slice(0, 300));
         return r.json();

@@ -582,7 +582,8 @@ class OutputEndpointsTest(ExportTest):
         self.assertTrue(result["ok"])
         main.manager.broadcast_canvas_operation.assert_awaited()
         broadcast = main.manager.broadcast_canvas_operation.await_args
-        self.assertEqual(broadcast.args[1]["kind"], "node_fields")
+        self.assertEqual(broadcast.args[1]["kind"], "node_psd_fields")
+        self.assertEqual(set(broadcast.args[1]["fields"]), {"exportedFile"})
         reloaded = json.loads((self.canvases / f"{canvas_id}.json").read_text(encoding="utf-8"))
         self.assertEqual(reloaded["nodes"][0]["psd"]["exportedFile"]["name"], result["name"])
 
@@ -608,7 +609,10 @@ class OutputEndpointsTest(ExportTest):
         self.assertEqual(len(reloaded["nodes"]), 2)
         self.assertIn("mergedFile", reloaded["nodes"][0]["psd"])
         kinds = [call.args[1]["kind"] for call in main.manager.broadcast_canvas_operation.await_args_list]
-        self.assertEqual(kinds, ["node_create", "node_fields"])
+        self.assertEqual(kinds, ["node_create", "node_psd_fields"])
+        # 合并只回播 mergedFile：带上 layers 会把客户端保存防抖期间的显隐改动顶回去。
+        merged_op = main.manager.broadcast_canvas_operation.await_args_list[-1].args[1]
+        self.assertEqual(set(merged_op["fields"]), {"mergedFile"})
 
     async def test_merge_without_new_node_only_refreshes_cache(self):
         canvas_id, node_id = "c-psd", "psd_1"
@@ -624,7 +628,9 @@ class OutputEndpointsTest(ExportTest):
         reloaded = json.loads((self.canvases / f"{canvas_id}.json").read_text(encoding="utf-8"))
         self.assertEqual(len(reloaded["nodes"]), 1)
         kinds = [call.args[1]["kind"] for call in main.manager.broadcast_canvas_operation.await_args_list]
-        self.assertEqual(kinds, ["node_fields"])
+        self.assertEqual(kinds, ["node_psd_fields"])
+        merged_op = main.manager.broadcast_canvas_operation.await_args_list[-1].args[1]
+        self.assertEqual(list(merged_op["fields"]), ["mergedFile"])
 
     async def test_canvas_size_rejects_out_of_range(self):
         canvas_id, node_id = "c-psd", "psd_1"
