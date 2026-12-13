@@ -1,0 +1,129 @@
+// Node 直测共享纯函数模块：显示规则应用器 + 家族/档位命名词典。
+// 运行：node tests/test_rh_frontend_rules.js
+const assert = require('assert');
+const path = require('path');
+const rules = require(path.join(__dirname, '..', 'static', 'js', 'rh-display-rules.js'));
+const names = require(path.join(__dirname, '..', 'static', 'js', 'rh-model-names.js'));
+
+let passed = 0;
+function test(label, fn){
+    fn();
+    passed += 1;
+    console.log(`ok - ${label}`);
+}
+
+const capability = {
+    provider: 'runninghub',
+    display: {
+        format_field: 'outputFormat',
+        alpha_formats: ['png', 'webp', 'gif'],
+        size_string: { multiple: 16, separator: 'x' },
+        ratio_grid: rules.RATIO_GRID,
+        gif_ratios: rules.GIF_RATIOS,
+        resolution_mode: 'adaptive',
+    },
+    fields: [
+        { key: 'outputFormat', type: 'LIST', default: 'png', options: [
+            { value: 'jpeg', label: 'JPEG' }, { value: 'png', label: 'PNG' },
+            { value: 'webp', label: 'WEBP' }, { value: 'gif', label: 'GIF' }, { value: 'svg', label: 'SVG' },
+        ] },
+        { key: 'frameCount', type: 'INT', default: 9, min: 1, max: 30, step: 1, visible_when: { field: 'outputformat', values: ['gif'] } },
+        { key: 'frameDurationMs', type: 'INT', default: 200, min: 40, max: 2000, step: 10, visible_when: { field: 'outputformat', values: ['gif'] } },
+        { key: 'outputCompression', type: 'INT', default: 80, min: 1, max: 100, step: 1, visible_when: { field: 'outputformat', values: ['jpeg', 'jpg', 'webp'] } },
+        { key: 'background', type: 'LIST', default: 'auto', alpha_formats: ['png', 'webp', 'gif'], options: [
+            { value: 'auto', label: 'Auto' }, { value: 'transparent', label: '透明' }, { value: 'opaque', label: '不透明' },
+        ] },
+        { key: 'quality', type: 'LIST', default: 'high', options: [
+            { value: 'auto', label: 'auto' }, { value: 'low', label: 'low' }, { value: 'medium', label: 'medium' },
+            { value: 'high', label: 'high' }, { value: 'xhigh', label: 'xhigh' }, { value: 'max', label: 'max' },
+        ] },
+    ],
+};
+const extras = capability.fields.filter(f => f.key !== 'outputFormat');
+
+test('rule table matches backend contract', () => {
+    assert.deepStrictEqual(Object.keys(rules.FIELD_VISIBILITY).sort(), ['framecount', 'framedurationms', 'outputcompression', 'svgmodel', 'svgreasoningeffort']);
+    assert.deepStrictEqual(rules.ALPHA_FORMATS, ['png', 'webp', 'gif']);
+    assert.deepStrictEqual(rules.GIF_RATIOS, ['1:1', '3:2', '2:3', '4:3', '3:4', '16:9', '9:16']);
+    assert.strictEqual(rules.RATIO_GRID.length, 15);
+});
+
+test('currentFormat reads override, params, then schema default', () => {
+    assert.strictEqual(rules.currentFormat(capability, {}), 'png');
+    assert.strictEqual(rules.currentFormat(capability, { outputFormat: 'gif' }), 'gif');
+    assert.strictEqual(rules.currentFormat(capability, { outputFormat: 'gif' }, 'jpeg'), 'jpeg');
+});
+
+test('gif shows frames, jpeg hides them and shows compression', () => {
+    const gifKeys = rules.visibleExtras(capability, extras, 'gif').map(f => f.key);
+    assert.ok(gifKeys.includes('frameCount') && gifKeys.includes('frameDurationMs'));
+    assert.ok(!gifKeys.includes('outputCompression'));
+    const jpegKeys = rules.visibleExtras(capability, extras, 'jpeg').map(f => f.key);
+    assert.ok(jpegKeys.includes('outputCompression'));
+    assert.ok(!jpegKeys.includes('frameCount'));
+});
+
+test('transparent background only for alpha formats', () => {
+    const background = capability.fields.find(f => f.key === 'background');
+    assert.strictEqual(rules.backgroundOptions(capability, background, 'jpeg').map(o => o.value).join(','), 'auto,opaque');
+    assert.strictEqual(rules.backgroundOptions(capability, background, 'png').length, 3);
+    assert.strictEqual(rules.backgroundOptions(capability, background, 'gif').length, 3);
+});
+
+test('switching gif to jpeg drops invalidated params', () => {
+    const params = { outputFormat: 'gif', frameCount: 9, frameDurationMs: 200, background: 'transparent' };
+    const dropped = rules.invalidParamKeys(capability, params, 'jpeg');
+    assert.ok(dropped.includes('frameCount') && dropped.includes('frameDurationMs') && dropped.includes('background'));
+    assert.ok(!dropped.includes('outputFormat'));
+});
+
+test('size-string synthesis switches ratio subset and title for gif', () => {
+    const png = rules.ratioDisplay(capability, 'png');
+    assert.strictEqual(png.synthesized, true);
+    assert.strictEqual(png.ratios.length, 15);
+    assert.strictEqual(png.resolutionTitleKey, 'smart.resolution');
+    const gif = rules.ratioDisplay(capability, 'gif');
+    assert.deepStrictEqual(gif.ratios, rules.GIF_RATIOS);
+    assert.strictEqual(gif.resolutionTitleKey, 'smart.outputSize');
+    assert.strictEqual(rules.ratioDisplay({ provider: 'runninghub', fields: [] }, 'png').synthesized, false);
+});
+
+test('numeric fields with bounds become sliders', () => {
+    const frames = capability.fields.find(f => f.key === 'frameCount');
+    assert.deepStrictEqual(rules.sliderSpec(frames), { min: 1, max: 30, step: 1 });
+    assert.strictEqual(rules.sliderSpec(capability.fields.find(f => f.key === 'quality')), null);
+});
+
+test('quality labels fall back to Chinese when schema is English', () => {
+    const quality = capability.fields.find(f => f.key === 'quality');
+    assert.strictEqual(rules.optionLabel(quality, { value: 'xhigh', label: 'xhigh' }), '极高');
+    assert.strictEqual(rules.optionLabel(quality, { value: 'auto', label: 'auto' }), '自动');
+});
+
+test('naming: official tier names for G2.6 / G2.5 / G2', () => {
+    const sun = names.display('gpt-image-2.6/sunburst/text-to-image/stable-token');
+    assert.strictEqual(sun.familyLabel, '全能图片G2.6');
+    assert.strictEqual(sun.label, '全能图片G2.6-高品质版');
+    const flare = names.display('gpt-image-2.6/flare/image-to-image/stable-token');
+    assert.strictEqual(flare.label, '全能图片G2.6-极速版');
+    assert.strictEqual(flare.taskLabel, '图生图');
+    const cheap = names.display('gpt-image-2.5/sunburst/text-to-image/channel-low-price');
+    assert.strictEqual(cheap.label, '全能图片G2.5-高品质低价版');
+    const official = names.display('gpt-image-2/text-to-image-official-stable');
+    assert.strictEqual(official.label, '全能图片G2-官方稳定版');
+    const channel = names.display('gpt-image-2/text-to-image-channel-low-price');
+    assert.strictEqual(channel.label, '全能图片G2-低价渠道版');
+});
+
+test('naming: configured name wins, unknown families never hidden', () => {
+    assert.strictEqual(names.display('gpt-image-2.6/sunburst/text-to-image/stable-token', '管理员改名').label, '管理员改名');
+    const unknown = names.display('brand-new-model/text-to-image');
+    assert.strictEqual(unknown.label, 'brand-new-model');
+    const models = ['gpt-image-2.6/sunburst/text-to-image/stable-token', 'brand-new-model/text-to-image', 'seedream-v5-pro/text-to-image'];
+    const groups = names.group(models, {});
+    assert.strictEqual(groups.reduce((n, g) => n + g.items.length, 0), models.length);
+    assert.strictEqual(groups[0].family, 'gpt-image');
+    assert.strictEqual(groups[groups.length - 1].family, 'brand-new-model');
+});
+
+console.log(`\n${passed} tests passed`);
