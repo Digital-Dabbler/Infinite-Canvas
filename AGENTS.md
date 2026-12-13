@@ -37,6 +37,7 @@
 
 Infinite Canvas 是局域网、多用户、本地优先的 AI 创作工作台，核心产品为**智能画布**：单 FastAPI 后端 `main.py`（绑定 `0.0.0.0:3000`）+ 经典全局 `<script>` 前端（无打包器/`package.json`）+ JSON 与本地媒体持久化。
 
+- **术语**：`GLOSSARY.md` 是项目概念的唯一命名来源（画布、节点、配置组、修订、任务、presence 等），讨论或改代码前先按它对齐用词；发现与代码不一致时以代码为准，并顺手修正术语表。
 - **Python 环境与启动**：Windows 调试只用内置解释器 `.\python\python.exe main.py`（勿调用会 `pause` 的 `run.bat`；依赖安装用同解释器 `-m pip`）；macOS 使用仓库自带 `.sh` 脚本。
 - **启动有写入副作用**：导入或启动 `main.py` 会建目录、整理素材并刷新 HTML 静态 `?v=` 缓存戳。**仅检查语法时严禁 `import main`**，改用 `ast.parse`。
 - **异步与兼容**：`async def` 中不跑长同步 I/O、图像处理或子进程，统一放进 `asyncio.to_thread()` 或现有后台 helper；保留对现有锁、CORS 及 Photoshop UXP 的兼容（WS 关闭协议级 ping、维持应用层心跳与 UXP `DX` 脚本顺序）。
