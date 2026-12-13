@@ -1255,7 +1255,6 @@ body.smart-canvas-interacting .smart-node-floating-menu { box-shadow:0 6px 16px 
 .smart-media-unavailable { width:100%; height:100%; min-width:72px; min-height:72px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; padding:10px; box-sizing:border-box; color:var(--muted); background:var(--soft); font-size:calc(11px * var(--canvas-font-scale, 1)); font-weight:750; text-align:center; }
 .smart-media-unavailable button { min-height:26px; padding:0 9px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--text); font-size:calc(10px * var(--canvas-font-scale, 1)); font-weight:850; }
 .smart-media-unavailable button:hover,.smart-media-unavailable button:focus-visible { border-color:var(--text); background:var(--strong); color:var(--strong-text); }
-.composer-prompt-library { position:absolute; top:7px; right:7px; z-index:4; width:28px; height:28px; }
 .prompt-node-text-wrap > .smart-text-copy-btn { position:absolute; right:7px; bottom:7px; z-index:3; }
 .prompt-node-text-wrap > .text-node-library-inline {
     top:7px;
@@ -1527,8 +1526,8 @@ body.smart-canvas-interacting .smart-node-floating-menu { box-shadow:0 6px 16px 
 .count-cell.active { background:var(--strong); color:var(--strong-text); }
 .dynamic-params .muted-note { height:var(--ctrl-height); display:flex; align-items:center; padding:0 var(--ctrl-xpad); border-radius:999px; background:transparent; color:var(--faint); border:1px solid transparent; font-size:calc(var(--ctrl-font) * var(--canvas-font-scale, 1)); line-height:1; font-weight:400; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .smart-control { position:relative; flex:0 0 auto; min-width:0; }
-.model-control .smart-pill { max-width:110px; }
-.rh-config-control .smart-pill { max-width:168px; }
+.model-control .smart-pill { max-width:170px; }
+.rh-config-control .smart-pill { max-width:210px; }
 .rh-dropdown-control .smart-pill { max-width:136px; border-color:var(--line); background:var(--card); padding-right:7px; }
 .rh-dropdown-control:hover .smart-pill,.rh-dropdown-control.pinned .smart-pill { border-color:var(--strong); }
 .rh-mini-summary { height:var(--ctrl-height); padding:0 9px; border-radius:999px; border:1px solid transparent; display:inline-flex; align-items:center; color:var(--faint); font-size:calc(9.5px * var(--canvas-font-scale, 1)); font-weight:600; white-space:nowrap; }
@@ -1662,6 +1661,64 @@ body.smart-canvas-interacting .smart-node-floating-menu { box-shadow:0 6px 16px 
 .compact-popover { min-width:184px; }
 .rh-picker-popover { min-width:220px; max-width:min(330px, calc(100vw - 40px)); padding:9px; border-radius:14px; }
 .rh-picker-popover .smart-popover-title { margin-bottom:7px; }
+.rh-fields-popover { left:auto; right:0; transform:translate(0, 4px); min-width:260px; max-width:min(420px, calc(100vw - 40px)); }
+.rh-fields-control:hover .rh-fields-popover,.rh-fields-control:focus-within .rh-fields-popover,.rh-fields-control.pinned .rh-fields-popover,.rh-fields-control.interacting .rh-fields-popover { transform:translate(0, 0); }
+.rh-fields-list { display:flex; flex-direction:column; align-items:stretch; gap:6px; }
+.rh-fields-list > * { width:100%; }
+.rh-fields-list .smart-pill { max-width:none; width:100%; justify-content:flex-start; }
+.rh-fields-list .num-compact,.rh-fields-list .num-with-dice { width:100%; }
+.rh-fields-list .num-compact input,.rh-fields-list .num-with-dice input { flex:1; }
+/* 标准模型参数：单层平铺面板，每个字段一个区块，无嵌套浮层 */
+/* 定位：pill 常在窗口左侧，用 right:0 会整块撑出屏幕外，改为左边缘对齐向右展开；
+   限高 + 内部滚动，字段再多也不会顶到屏幕外。 */
+.capability-params-control .rh-fields-popover { left:0; right:auto; transform:translate(0, 4px); min-width:320px; max-width:min(384px, calc(100vw - 28px)); padding:6px 14px 12px; }
+/* pill 显示当前值摘要：格式 · 比例 · 分辨率，过长省略 */
+.capability-params-control .smart-pill { max-width:236px; }
+.capability-params-control .pill-summary { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.capability-params-control:hover .rh-fields-popover,.capability-params-control:focus-within .rh-fields-popover,.capability-params-control.pinned .rh-fields-popover,.capability-params-control.interacting .rh-fields-popover { transform:translate(0, 0); }
+/* 滚动放在内层，弹层本身不设 overflow，避免裁掉连到 pill 的 hover 桥 */
+.cap-sections { display:flex; flex-direction:column; gap:0; max-height:min(66vh, 500px); overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:rgba(148,163,184,.42) transparent; padding-right:4px; }
+.cap-sections::-webkit-scrollbar { width:7px; }
+.cap-sections::-webkit-scrollbar-track { background:transparent; }
+.cap-sections::-webkit-scrollbar-thumb { background:rgba(148,163,184,.42); border-radius:999px; border:2px solid transparent; background-clip:content-box; }
+.cap-sections::-webkit-scrollbar-thumb:hover { background:rgba(148,163,184,.62); background-clip:content-box; }
+.cap-section { padding:10px 0; }
+.cap-section + .cap-section { border-top:1px solid rgba(148,163,184,.14); }
+.cap-section:first-of-type { padding-top:4px; }
+.cap-section:last-child { padding-bottom:2px; }
+.cap-section-title { color:var(--muted); font-size:calc(10.5px * var(--canvas-font-scale, 1)); line-height:1.3; font-weight:600; margin-bottom:8px; letter-spacing:.015em; }
+.cap-section-body { width:100%; }
+/* 选项：整行等分网格，不再是一堆独立小药丸 */
+.cap-options { display:grid; grid-template-columns:repeat(auto-fit, minmax(0, 1fr)); gap:4px; }
+.cap-option { min-width:0; height:30px; padding:0 6px; border-radius:8px; border:1px solid transparent; background:var(--soft); color:var(--muted); font-size:calc(11px * var(--canvas-font-scale, 1)); line-height:1; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:pointer; transition:background .14s ease, color .14s ease, border-color .14s ease; }
+.cap-option:hover { color:var(--text); background:var(--card); border-color:var(--line); }
+/* 选中态用中性底 + 加深描边，与参考图一致；不再整块荧光绿填充 */
+.cap-option.active { background:var(--soft-2); border-color:var(--line-strong); color:var(--text); font-weight:650; }
+.cap-fields { display:flex; gap:6px; }
+.cap-field { display:flex; flex:1; min-width:0; flex-direction:column; gap:5px; color:var(--muted); font-size:calc(10px * var(--canvas-font-scale, 1)); font-weight:600; }
+.cap-field input { width:100%; height:30px; padding:0 8px; border-radius:8px; border:1px solid var(--line); background:var(--soft); color:var(--text); font-size:calc(11px * var(--canvas-font-scale, 1)); }
+/* 单个数值/文本参数不再拉满整行，避免右侧大片空白 */
+.cap-section-body > .cap-field { max-width:156px; }
+/* 高级参数：原生 details 折叠，低频字段不占首屏高度 */
+.cap-advanced { border-top:1px solid rgba(148,163,184,.14); padding:10px 0 2px; }
+.cap-advanced-title { display:flex; align-items:center; gap:6px; list-style:none; cursor:pointer; color:var(--muted); font-size:calc(10.5px * var(--canvas-font-scale, 1)); font-weight:600; letter-spacing:.015em; }
+.cap-advanced-title::-webkit-details-marker { display:none; }
+.cap-advanced-title:hover { color:var(--text); }
+.cap-advanced-count { min-width:17px; height:17px; padding:0 5px; border-radius:999px; background:var(--soft); color:var(--muted); font-size:calc(9.5px * var(--canvas-font-scale, 1)); line-height:1; display:inline-flex; align-items:center; justify-content:center; font-variant-numeric:tabular-nums; }
+.cap-advanced-title::after { content:""; width:6px; height:6px; margin-left:auto; margin-right:3px; border-right:1.4px solid currentColor; border-bottom:1.4px solid currentColor; transform:rotate(45deg); transition:transform .14s ease; }
+.cap-advanced[open] .cap-advanced-title::after { transform:rotate(-135deg); }
+.cap-advanced-body { padding-top:2px; }
+.cap-advanced-body .cap-section:first-of-type { border-top:none; padding-top:8px; }
+.cap-note .muted-note { height:auto; min-height:0; padding:4px 0 2px; white-space:normal; line-height:1.4; }
+/* 比例布局：自适应大格在左，其余按 4 列网格 */
+.cap-ratio-layout { display:flex; gap:6px; align-items:stretch; }
+.cap-ratio-adaptive { flex:0 0 62px; height:auto; align-self:stretch; }
+.cap-ratio-grid { flex:1; display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:4px; }
+.cap-ratio-grid .ratio-option { height:44px; }
+/* 比例选中态与其它选项统一成中性色，不再单独用绿色文字 */
+.capability-params-control .ratio-option.active { background:var(--soft-2); border-color:var(--line-strong); color:var(--text); font-weight:650; }
+/* 参数弹层要压在画布节点工具栏（z-index 54~57）之上，否则「图片编辑/抠图…」会盖住面板 */
+.composer .smart-popover { z-index:58; }
 .rh-config-list,.rh-param-list { max-height:210px; gap:3px; padding-right:5px; scrollbar-width:thin; scrollbar-color:rgba(148,163,184,.42) transparent; }
 .rh-config-list::-webkit-scrollbar,.rh-param-list::-webkit-scrollbar { width:7px; height:7px; }
 .rh-config-list::-webkit-scrollbar-track,.rh-param-list::-webkit-scrollbar-track { background:transparent; border-radius:999px; }
@@ -2065,7 +2122,17 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
 .selection-scale-frame.selection-scale-flat-x .selection-scale-handle[data-selection-scale-handle="w"],
 .selection-scale-frame.selection-scale-flat-y .selection-scale-handle[data-selection-scale-handle="n"],
 .selection-scale-frame.selection-scale-flat-y .selection-scale-handle[data-selection-scale-handle="s"] { display:none; }
-.composer-actions { grid-area:run; display:flex; justify-content:flex-end; gap:6px; }
+.composer-actions { grid-area:run; display:flex; justify-content:flex-end; align-items:center; gap:8px; }
+.composer-toolbar { display:inline-flex; align-items:center; gap:4px; }
+.composer-tool-btn { width:32px; height:32px; padding:0; display:inline-flex; align-items:center; justify-content:center; border:1px solid transparent; border-radius:10px; background:transparent; color:var(--muted); cursor:pointer; transition:background .14s ease, color .14s ease, border-color .14s ease; }
+.composer-tool-btn:hover,.composer-tool-btn:focus-visible { background:var(--card); color:var(--text); border-color:var(--line); }
+.composer-tool-btn i,.composer-tool-btn svg { width:16px !important; height:16px !important; stroke-width:2; }
+.composer-tool-btn:disabled { opacity:.5; cursor:default; }
+/* 提示词优化进行中：图标旋转，避免用户以为没响应 */
+.composer-tool-btn.is-busy i,.composer-tool-btn.is-busy svg { animation:composer-tool-spin .9s linear infinite; }
+@keyframes composer-tool-spin { to { transform:rotate(360deg); } }
+.composer-count-control .smart-pill { height:32px; gap:6px; border-color:var(--line); background:var(--card); }
+.composer-count-control .smart-pill span { font-variant-numeric:tabular-nums; font-weight:650; }
 /* 提示词字数：纯提示不是按钮，挂在提示词框左下角的小字，不挤占运行排；
    只在当前模型声明了 maxLength 时出现，接近上限转黄、超出转红。 */
 .composer-prompt-length { position:absolute; left:12px; bottom:6px; z-index:3; color:var(--faint); font-size:calc(9.5px * var(--canvas-font-scale, 1)); font-weight:650; font-variant-numeric:tabular-nums; white-space:nowrap; line-height:1.2; }

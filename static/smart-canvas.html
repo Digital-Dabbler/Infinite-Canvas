@@ -54,9 +54,6 @@
                     <div class="prompt-row">
                         <div id="composerPresetControls" class="composer-preset-controls"></div>
                         <div id="promptInput" class="prompt-input" contenteditable="true" data-i18n-placeholder="smart.promptPlaceholder" data-placeholder="描述你想生成或编辑的图片..."></div>
-                        <button class="smart-text-copy-btn text-node-library composer-prompt-library" type="button" title="提示词库" aria-label="提示词库" data-i18n-title="smart.promptLibrary" data-i18n-label="smart.promptLibrary">
-                            <i data-lucide="library-big"></i>
-                        </button>
                         <button class="smart-text-copy-btn smart-text-copy-composer" type="button" data-copy-text-target="#promptInput" title="复制文本" aria-label="复制文本" data-i18n-title="smart.copyText" data-i18n-label="smart.copyText">
                             <i data-lucide="copy"></i>
                         </button>
@@ -67,6 +64,26 @@
                         <div id="dynamicParams" class="dynamic-params"></div>
                     </div>
                     <div class="composer-actions">
+                        <div class="composer-toolbar" id="composerToolbar">
+                            <button class="composer-tool-btn" id="composerPromptLibraryBtn" type="button" title="提示词库" aria-label="提示词库" data-i18n-title="smart.promptLibrary" data-i18n-label="smart.promptLibrary"><i data-lucide="library-big"></i></button>
+                            <button class="composer-tool-btn" id="composerPromptOptimizeBtn" type="button" title="提示词优化" aria-label="提示词优化" data-i18n-title="smart.promptOptimize" data-i18n-label="smart.promptOptimize"><i data-lucide="wand-sparkles"></i></button>
+                            <div class="smart-control count-control composer-count-control" id="composerCountControl">
+                                <button class="smart-pill" type="button"><i data-lucide="copy"></i><span id="composerCountValue">1</span></button>
+                                <div class="smart-popover compact-popover">
+                                    <div class="smart-popover-title" data-i18n="smart.count">生成数量</div>
+                                    <div class="count-grid">
+                                        <button type="button" class="count-cell" data-composer-count="1">1</button>
+                                        <button type="button" class="count-cell" data-composer-count="2">2</button>
+                                        <button type="button" class="count-cell" data-composer-count="3">3</button>
+                                        <button type="button" class="count-cell" data-composer-count="4">4</button>
+                                        <button type="button" class="count-cell" data-composer-count="5">5</button>
+                                        <button type="button" class="count-cell" data-composer-count="6">6</button>
+                                        <button type="button" class="count-cell" data-composer-count="7">7</button>
+                                        <button type="button" class="count-cell" data-composer-count="8">8</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
                         <div class="run-pill" id="runPill">
                             <button id="runBtn" class="run-btn" type="button" aria-label="运行" data-i18n-label="smart.run" data-i18n-title="smart.run" title="运行"><i data-lucide="arrow-up"></i></button>
                         </div>
