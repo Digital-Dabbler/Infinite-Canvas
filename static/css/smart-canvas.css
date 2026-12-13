@@ -2514,136 +2514,118 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
 .psd-compare-label{display:inline-flex;align-items:center;gap:6px;font-size:calc(12px * var(--canvas-font-scale,1));color:var(--text,#172033);cursor:pointer}
 .psd-export-info{flex:1;min-width:0;text-align:right;color:var(--muted,#64748b);font-size:calc(12px * var(--canvas-font-scale,1));word-break:break-all}
 #psdExportBtn.busy{opacity:.6;pointer-events:none}
-/* 图层拆分节点：盒子=合成图本身（与普通图片节点观感一致，端口/删除/手柄贴着图边）。
-   node-head/node-hint 在非空智能节点上均 display:none，node-body 是节点盒唯一流内子级；
-   padding:0 + height:100% 让 .psd-card 的百分比解析链确定（el 显式 px → body 100% → card 100%）。
-   选择器带 .image-node 前缀是为了压过 `.image-node:not(.empty-node) .node-body{padding:0}` 的同权重后置规则。*/
-.image-node.smart-psd-node .node-body{padding:0;height:100%;box-sizing:border-box;min-height:0;overflow:hidden}
-/* 卡片 padding 归零：内容盒即 layout.width×layout.height，与 JS fitW/fitH 百分比分母严格一致；
-   底栏不再预留 px 带，改绝对定位悬浮覆盖（.psd-card-foot），百分比栈在拖动缩放手柄时随节点盒实时解析。*/
-.psd-card{position:relative;display:flex;flex-direction:column;width:100%;height:100%;box-sizing:border-box;min-height:0}
-.psd-card .psd-stack{flex:0 0 auto;margin:auto}
-/* 悬浮底栏：深色渐变叠在图片底部兜底可读性，pointer-events 保持按钮/链接可点；浅色文字/描边适配叠图场景。
-   z-index:1000 必需：.psd-stack 是 position:relative 但 z-index:auto，不构成层叠上下文，
-   栈内图层的内联 z-index(1..n) 会逃逸到节点层叠上下文参与排序，absolute 底栏（auto=0）会被不透明图片整体盖死
-   （现象=看不见但盲点可点，图片 pointer-events:none 让点击穿透到底栏）。图层上限 ~100，1000 稳压；
-   不给 .psd-stack 补 z-index:0——那会把弹窗舞台的对照叠影/排序语义卷进新上下文，改动面大。*/
-.psd-card-foot{position:absolute;left:0;right:0;bottom:0;z-index:1000;display:flex;align-items:center;gap:8px;padding:14px 10px 8px;font-size:calc(12px * var(--canvas-font-scale,1));color:#e2e8f0;background:linear-gradient(transparent,rgba(2,6,23,.52) 58%,rgba(2,6,23,.74));pointer-events:auto}
-/* 缩放手柄必须压在底栏之上：手柄(节点直接子级 z5)与逃逸图层图片/底栏(z1000)同处节点层叠上下文，
-   不抬升则右下角被底栏渐变带接走 mousedown，psd 节点无法拖角缩放；端口在盒外沿半圆区不受底栏横带覆盖，保持默认。*/
+/* 图层拆分节点（v4）：作品直接浮在画布上，右侧是独立的图层抽屉，底部是悬浮操作胶囊。
+   节点盒 = 作品 + PSD_GAP(10) + 操作条(40)；抽屉展开时在右侧再加 242px（232 + 10）。
+   这几个数字与 static/js/smart-canvas.js 的 PSD_GAP / PSD_BAR_H / PSD_DRAWER_W 一一对应，
+   任何一边改动都要同步另一边，否则手算的节点高度会和实际渲染对不上。 */
+.image-node.smart-psd-node .node-body{padding:0;height:100%;box-sizing:border-box;min-height:0;overflow:visible}
+.image-node.smart-psd-node .node-role-label,
+.image-node.smart-psd-node .floating-node-actions{display:none}
+/* 缩放手柄压在最上层：右下角贴着操作条/抽屉，不能被它们的点击区接走 mousedown。 */
 .image-node.smart-psd-node .node-resize-handle{z-index:1001}
-.psd-layer-count{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.psd-edit-btn{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line,#cbd5e1);border-radius:7px;background:transparent;color:var(--text,#172033);padding:4px 8px;cursor:pointer;font-size:calc(12px * var(--canvas-font-scale,1))}.psd-edit-btn:hover{border-color:var(--rh-brand,#315f9d)}.psd-edit-btn i{width:14px;height:14px}
-.psd-exported-link{display:inline-flex;align-items:center;gap:5px;color:var(--rh-brand,#315f9d);text-decoration:none;font-weight:700;font-size:calc(12px * var(--canvas-font-scale,1))}.psd-exported-link i{width:14px;height:14px}
-/* 悬浮底栏内的浅色适配（叠在深色渐变上，主题深字/描边会糊，统一翻浅）。*/
-.psd-card-foot .psd-edit-btn{color:#e2e8f0;border-color:rgba(226,232,240,.45);background:rgba(15,23,42,.38)}.psd-card-foot .psd-edit-btn:hover{border-color:#fff;color:#fff}
-.psd-card-foot .psd-exported-link{color:#9cc3f5}.psd-card-foot .psd-exported-link:hover{color:#fff}
 
-/* 图层拆分节点（v3）：标题栏 + 画布/图层侧栏 + 操作条。
-   参照分层输出面板的读法，三处硬约束：
-   1) 抽屉是流式侧栏（flex 兄弟），展开时压缩画布，绝不覆盖；因此不会把图挤到左边再叠一层半透明面板。
-   2) 操作条只出现一次（抽屉底部不再复制 ZIP/PSD/合并），底栏是流里的一条，不悬浮压图。
-   3) 选中框用独立的蓝色 accent，不用 --rh-brand：图层图片自带 outline 会和它叠成双重描边。 */
-.psd-card{
-    --psd-accent:#5b8cff;--psd-line:rgba(148,163,184,.14);
-    position:relative;display:flex;flex-direction:column;gap:6px;width:100%;height:100%;min-height:0;
-    padding:8px;box-sizing:border-box;border-radius:12px;cursor:default;container-type:inline-size;
-    background:linear-gradient(180deg,#121a26 0%,#0b1119 100%);
-    box-shadow:inset 0 0 0 1px rgba(148,163,184,.10),0 12px 30px rgba(2,6,23,.28);
-}
-.psd-card-head{flex:0 0 20px;display:flex;align-items:center;gap:6px;min-width:0;cursor:move}
-.psd-head-ico{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:6px;background:rgba(91,140,255,.14);color:#b6ccff;cursor:pointer;transition:background .12s ease,color .12s ease}
-.psd-head-ico:hover{background:rgba(91,140,255,.26);color:#e3ecff}
-.psd-head-ico.active{background:rgba(91,140,255,.30);color:#fff}
-.psd-head-ico i{width:12px;height:12px}
-.psd-head-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e8eef7;font-size:calc(11.5px * var(--canvas-font-scale,1));font-weight:650;letter-spacing:.005em}
-.psd-head-tag{flex:0 0 auto;color:#8496b0;font-size:calc(10px * var(--canvas-font-scale,1));font-weight:600}
-.psd-head-count{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 5px;border-radius:999px;background:rgba(148,163,184,.16);color:#c3d0e2;font-size:calc(9.5px * var(--canvas-font-scale,1));font-weight:700;font-variant-numeric:tabular-nums}
-.psd-head-spacer{flex:1 1 auto;min-width:4px}
-.psd-head-btn,.psd-head-link{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border:0;border-radius:6px;background:transparent;color:#8ea1ba;cursor:pointer;text-decoration:none;transition:background .12s ease,color .12s ease}
-.psd-head-btn:hover,.psd-head-link:hover{background:rgba(148,163,184,.18);color:#fff}
-.psd-head-btn i,.psd-head-link i{width:12px;height:12px}
-.psd-main{flex:1 1 auto;display:flex;gap:8px;min-height:0}
-.psd-canvas{position:relative;flex:1 1 auto;min-width:0;min-height:0;display:flex;align-items:center;justify-content:center;border-radius:9px;overflow:hidden;background-color:#0a0f16;background-image:linear-gradient(45deg,rgba(148,163,184,.07) 25%,transparent 25%),linear-gradient(-45deg,rgba(148,163,184,.07) 25%,transparent 25%),linear-gradient(45deg,transparent 75%,rgba(148,163,184,.07) 75%),linear-gradient(-45deg,transparent 75%,rgba(148,163,184,.07) 75%);background-size:14px 14px;background-position:0 0,0 7px,7px -7px,-7px 0}
-.psd-canvas .psd-stack{flex:0 0 auto;max-width:100%;max-height:100%;overflow:visible;border-radius:0;background:transparent}
+.psd-card{position:relative;display:flex;flex-direction:column;width:100%;height:100%;min-height:0;padding:0;box-sizing:border-box;border-radius:0;background:none;box-shadow:none;cursor:default;container-type:inline-size;--psd-accent:#7ea6ff}
+
+/* 外挂标题：在节点上方，不占作品高度；它同时是这个节点的拖动把手（作品区域要留给图层手势拖移）。 */
+.psd-node-title{position:absolute;left:2px;top:-31px;z-index:3;max-width:calc(100% - 104px);display:flex;align-items:center;gap:7px;color:#98a2b1;font-size:calc(12px * var(--canvas-font-scale,1));font-weight:650;line-height:1;white-space:nowrap;cursor:move}
+.psd-node-title i,.psd-node-title svg{width:14px;height:14px;flex:0 0 auto;display:block;color:#8d97a6;stroke-width:1.9}
+.psd-node-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.psd-node-count{flex:0 0 auto;display:inline-flex;align-items:center;gap:7px;color:#6f7987;font-weight:600;font-variant-numeric:tabular-nums}
+.psd-node-count::before{content:"·";color:#4f5865}
+
+.psd-main{position:relative;display:flex;gap:10px;flex:1 1 auto;min-height:0}
+.psd-col{position:relative;display:flex;flex-direction:column;gap:10px;flex:1 1 auto;min-width:0;min-height:0}
+
+/* 作品右上角的小胶囊：放大编辑 / 图层抽屉开关。 */
+.psd-node-tools{position:absolute;right:0;top:-38px;z-index:45;display:flex;align-items:center;gap:2px;padding:3px;border-radius:999px;background:rgba(17,19,24,.94);box-shadow:inset 0 0 0 1px rgba(255,255,255,.07),0 10px 26px rgba(0,0,0,.5);backdrop-filter:blur(16px)}
+.psd-node-tools button{-webkit-appearance:none;appearance:none;font:inherit;width:27px;height:27px;padding:0;display:grid;place-items:center;border:0;border-radius:999px;background:transparent;color:#b9c3d1;cursor:pointer;transition:background .12s ease,color .12s ease}
+.psd-node-tools button:hover{background:rgba(255,255,255,.09);color:#fff}
+.psd-node-tools button.active{background:rgba(91,140,255,.22);color:#dbe7ff}
+.psd-node-tools svg{width:15px;height:15px;flex:0 0 auto;display:block;stroke-width:1.9}
+
+/* 作品：圆角 + 细描边 + 选中光环；内层栈铺满，图层继续用百分比定位。 */
+.psd-canvas{position:relative;flex:1 1 auto;min-height:0;min-width:0;display:flex;align-items:stretch;justify-content:stretch;border-radius:12px;overflow:hidden;background:#0a0d12;box-shadow:inset 0 0 0 1px rgba(255,255,255,.07),0 18px 46px rgba(0,0,0,.45)}
+.image-node.smart-psd-node.selected .psd-canvas{box-shadow:inset 0 0 0 1px rgba(255,255,255,.10),0 0 0 1.5px rgba(140,162,255,.62),0 0 26px rgba(91,140,255,.18),0 18px 46px rgba(0,0,0,.45)}
+.psd-canvas .psd-stack{width:100%;height:100%;max-width:none;max-height:none;overflow:visible;border-radius:0;background:transparent}
 .psd-canvas .psd-stack.interactive .psd-layer-selected{outline:none}
+/* 选中框：圆形手柄（参考图），白底 + 蓝描边。 */
 .psd-sel-box{position:absolute;border:1.5px solid var(--psd-accent);box-shadow:0 0 0 1px rgba(6,10,18,.55);pointer-events:none;z-index:900}
-.psd-sel-handle{position:absolute;width:7px;height:7px;border:1.5px solid #fff;border-radius:2px;background:var(--psd-accent);box-shadow:0 1px 3px rgba(0,0,0,.45);pointer-events:auto}
+.psd-sel-handle{position:absolute;width:8px;height:8px;border:1.5px solid var(--psd-accent);border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.5);pointer-events:auto}
 .psd-sel-handle[data-psd-dir=nw]{left:-4px;top:-4px;cursor:nwse-resize}
-.psd-sel-handle[data-psd-dir=n]{left:calc(50% - 3.5px);top:-4px;cursor:ns-resize}
+.psd-sel-handle[data-psd-dir=n]{left:calc(50% - 4px);top:-4px;cursor:ns-resize}
 .psd-sel-handle[data-psd-dir=ne]{right:-4px;top:-4px;cursor:nesw-resize}
-.psd-sel-handle[data-psd-dir=e]{right:-4px;top:calc(50% - 3.5px);cursor:ew-resize}
+.psd-sel-handle[data-psd-dir=e]{right:-4px;top:calc(50% - 4px);cursor:ew-resize}
 .psd-sel-handle[data-psd-dir=se]{right:-4px;bottom:-4px;cursor:nwse-resize}
-.psd-sel-handle[data-psd-dir=s]{left:calc(50% - 3.5px);bottom:-4px;cursor:ns-resize}
+.psd-sel-handle[data-psd-dir=s]{left:calc(50% - 4px);bottom:-4px;cursor:ns-resize}
 .psd-sel-handle[data-psd-dir=sw]{left:-4px;bottom:-4px;cursor:nesw-resize}
-.psd-sel-handle[data-psd-dir=w]{left:-4px;top:calc(50% - 3.5px);cursor:ew-resize}
-.psd-float{position:absolute;left:50%;bottom:6px;transform:translateX(-50%);display:flex;align-items:center;gap:2px;padding:3px;border-radius:999px;background:rgba(8,12,19,.92);box-shadow:0 8px 22px rgba(2,6,23,.55),inset 0 0 0 1px rgba(148,163,184,.18);z-index:901}
-.psd-float button{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:999px;background:transparent;color:#c7d4e6;cursor:pointer;transition:background .12s ease,color .12s ease}
+.psd-sel-handle[data-psd-dir=w]{left:-4px;top:calc(50% - 4px);cursor:ew-resize}
+.psd-float{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);display:flex;align-items:center;gap:2px;padding:3px;border-radius:999px;background:rgba(8,12,19,.92);box-shadow:0 8px 22px rgba(2,6,23,.55),inset 0 0 0 1px rgba(148,163,184,.18);z-index:901}
+.psd-float button{-webkit-appearance:none;appearance:none;width:24px;height:24px;padding:0;display:grid;place-items:center;border:0;border-radius:999px;background:transparent;color:#c7d4e6;cursor:pointer}
 .psd-float button:hover{background:rgba(91,140,255,.26);color:#fff}
-.psd-float button i{width:12px;height:12px}
+.psd-float button svg{width:13px;height:13px;display:block;stroke-width:1.9}
 .psd-float-sep{width:1px;height:12px;background:rgba(148,163,184,.24)}
-.psd-drawer{flex:0 0 184px;display:flex;flex-direction:column;min-height:0;border-radius:9px;background:rgba(10,15,23,.72);box-shadow:inset 0 0 0 1px var(--psd-line);overflow:hidden}
-.psd-drawer-head{flex:0 0 26px;display:flex;align-items:center;gap:6px;padding:0 5px 0 9px;border-bottom:1px solid var(--psd-line);color:#cfdaea;font-size:calc(10.5px * var(--canvas-font-scale,1));font-weight:700}
-.psd-drawer-head b{margin-left:3px;font-variant-numeric:tabular-nums;font-weight:700;color:#93a6c0}
-.psd-drawer-head b{font-variant-numeric:tabular-nums;color:#fff}
+
+/* 底部操作胶囊：提示 + 下载（向上展开导出菜单）+ 白色合并主按钮。 */
+.psd-bar{position:relative;z-index:40;flex:0 0 40px;align-self:center;display:flex;align-items:center;gap:4px;height:40px;max-width:100%;padding:4px 4px 4px 16px;border-radius:999px;background:linear-gradient(180deg,#181b21,#0f1115);box-shadow:inset 0 0 0 1px rgba(255,255,255,.07),0 12px 30px rgba(0,0,0,.45)}
+.psd-bar-hint{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:6px;color:#7a8492;font-size:calc(12px * var(--canvas-font-scale,1));font-weight:550}
+.psd-bar-btn{-webkit-appearance:none;appearance:none;font-family:inherit;flex:0 0 auto;height:32px;padding:0 10px;display:inline-flex;align-items:center;gap:5px;border:0;border-radius:999px;background:transparent;color:#c6d0dc;cursor:pointer;font-size:calc(12px * var(--canvas-font-scale,1));font-weight:650;letter-spacing:.01em;white-space:nowrap;transition:background .12s ease,color .12s ease}
+.psd-bar-btn:hover{background:rgba(255,255,255,.08);color:#fff}
+.psd-bar-btn svg{width:14px;height:14px;flex:0 0 auto;display:block;stroke-width:1.9}
+.psd-bar-btn.primary{background:#f2f4f7;color:#14171c;font-weight:750;padding:0 17px;margin-left:2px}
+.psd-bar-btn.primary:hover{background:#fff}
+.psd-download{position:relative;display:flex;flex:0 0 auto}
+.psd-download .psd-bar-btn{background:rgba(255,255,255,.06)}
+.psd-download:hover .psd-bar-btn,.psd-download:focus-within .psd-bar-btn{background:rgba(255,255,255,.11);color:#fff}
+/* 菜单向上展开；隐藏延迟 0.25s 是为了让鼠标从按钮穿过 10px 缝隙进入菜单时菜单还活着
+   （菜单是按钮的兄弟/子级，进入菜单后 :hover 仍算在 .psd-download 上，延迟只是给穿越留时间）。 */
+.psd-menu{position:absolute;right:0;bottom:calc(100% + 10px);z-index:41;min-width:186px;padding:5px;border-radius:12px;background:#1a1c21;box-shadow:inset 0 0 0 1px rgba(255,255,255,.07),0 18px 44px rgba(0,0,0,.55);opacity:0;visibility:hidden;transform:translateY(4px);pointer-events:auto;transition:opacity .12s ease,transform .12s ease,visibility 0s linear .25s}
+.psd-download:hover .psd-menu,.psd-download:focus-within .psd-menu{opacity:1;visibility:visible;transform:none;transition-delay:0s}
+.psd-menu button{-webkit-appearance:none;appearance:none;font-family:inherit;width:100%;height:38px;padding:0 12px;display:flex;align-items:center;gap:10px;border:0;border-radius:8px;background:transparent;color:#e2e7ee;cursor:pointer;font-size:calc(12.5px * var(--canvas-font-scale,1));font-weight:600;text-align:left;white-space:nowrap}
+.psd-menu button:hover{background:rgba(255,255,255,.07)}
+.psd-menu svg{width:16px;height:16px;flex:0 0 auto;display:block;color:#b8c2d0;stroke-width:1.9}
+.psd-menu-badge{flex:0 0 auto;display:grid;place-items:center;width:16px;height:16px;border-radius:4px;background:#b8c2d0;color:#14171c;font-size:7px;font-weight:800;letter-spacing:0}
+
+/* 图层抽屉：独立玻璃面板，行高 40、缩略图 30 带透明棋盘格。 */
+.psd-drawer{flex:0 0 232px;display:flex;flex-direction:column;min-height:0;border-radius:14px;background:linear-gradient(180deg,rgba(27,30,36,.95),rgba(17,19,24,.97));box-shadow:inset 0 0 0 1px rgba(255,255,255,.06),0 16px 40px rgba(0,0,0,.42);backdrop-filter:blur(20px);overflow:hidden}
+.psd-drawer-head{flex:0 0 40px;display:flex;align-items:center;gap:6px;padding:0 6px 0 14px;border-bottom:1px solid rgba(255,255,255,.05);color:#8b95a4;font-size:calc(12px * var(--canvas-font-scale,1));font-weight:600}
+.psd-drawer-head b{font-variant-numeric:tabular-nums;font-weight:700;color:#f2f5f9}
 .psd-drawer-spacer{flex:1 1 auto}
-.psd-drawer-head button{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;border:0;border-radius:5px;background:transparent;color:#8ea1ba;cursor:pointer}
-.psd-drawer-head button:hover{background:rgba(148,163,184,.18);color:#fff}
-.psd-drawer-head i{width:12px;height:12px}
-.psd-drawer-list{flex:1 1 auto;min-height:0;overflow-y:auto;padding:4px;display:flex;flex-direction:column;gap:1px;scrollbar-width:thin;scrollbar-color:rgba(148,163,184,.3) transparent}
+.psd-drawer-head button{-webkit-appearance:none;appearance:none;width:26px;height:26px;padding:0;display:grid;place-items:center;border:0;border-radius:8px;background:transparent;color:#8b95a4;cursor:pointer}
+.psd-drawer-head button:hover{background:rgba(255,255,255,.08);color:#fff}
+.psd-drawer-head svg{width:15px;height:15px;flex:0 0 auto;display:block;stroke-width:1.9}
+.psd-drawer-list{flex:1 1 auto;min-height:0;overflow-y:auto;padding:6px;display:flex;flex-direction:column;gap:2px;scrollbar-width:thin;scrollbar-color:rgba(148,163,184,.28) transparent}
 .psd-drawer-list::-webkit-scrollbar{width:8px}
 .psd-drawer-list::-webkit-scrollbar-thumb{background:rgba(148,163,184,.26);border-radius:999px;border:2px solid transparent;background-clip:padding-box}
 .psd-drawer-list::-webkit-scrollbar-thumb:hover{background:rgba(148,163,184,.42);background-clip:padding-box}
-.psd-drawer-row{display:grid;grid-template-columns:24px minmax(0,1fr) auto auto;align-items:center;gap:6px;min-height:26px;padding:2px 4px;border-radius:6px;color:#cbd6e4;font-size:calc(10.5px * var(--canvas-font-scale,1));cursor:pointer;transition:background .12s ease}
-.psd-drawer-row:hover{background:rgba(148,163,184,.12)}
-.psd-drawer-row.selected{background:rgba(91,140,255,.20);color:#fff;box-shadow:inset 0 0 0 1px rgba(91,140,255,.42)}
-.psd-row-thumb{display:grid;place-items:center;width:24px;height:24px;overflow:hidden}
-.psd-row-thumb img{max-width:100%;max-height:100%}
-.psd-row-crop{position:relative;overflow:hidden;height:100%;max-width:24px;border-radius:4px;box-shadow:inset 0 0 0 1px rgba(148,163,184,.20);background:rgba(148,163,184,.08)}
-.psd-row-crop img{position:absolute;display:block;max-width:none;max-height:none}
-.psd-drawer-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.psd-drawer-order{display:flex;gap:0;opacity:0;transition:opacity .12s ease}
-.psd-drawer-row:hover .psd-drawer-order,.psd-drawer-row:focus-within .psd-drawer-order{opacity:1}
-.psd-drawer-eye,.psd-drawer-order button{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;border:0;border-radius:4px;background:transparent;color:inherit;cursor:pointer}
-.psd-drawer-eye:hover,.psd-drawer-order button:hover:not(:disabled){background:rgba(148,163,184,.22);color:#fff}
+.psd-drawer-row{display:flex;align-items:center;gap:10px;padding:5px 6px;border-radius:10px;color:#cfd7e2;font-size:calc(12px * var(--canvas-font-scale,1));font-weight:520;cursor:pointer;transition:background .12s ease}
+.psd-drawer-row:hover{background:rgba(255,255,255,.05)}
+.psd-drawer-row.selected{background:rgba(91,140,255,.16);box-shadow:inset 0 0 0 1px rgba(91,140,255,.36);color:#fff}
+.psd-row-thumb{flex:0 0 30px;width:30px;height:30px;border-radius:8px;overflow:hidden;display:grid;place-items:center;box-shadow:inset 0 0 0 1px rgba(255,255,255,.09);background-color:#141821;background-image:linear-gradient(45deg,rgba(255,255,255,.07) 25%,transparent 25%),linear-gradient(-45deg,rgba(255,255,255,.07) 25%,transparent 25%),linear-gradient(45deg,transparent 75%,rgba(255,255,255,.07) 75%),linear-gradient(-45deg,transparent 75%,rgba(255,255,255,.07) 75%);background-size:10px 10px;background-position:0 0,0 5px,5px -5px,-5px 0}
+.psd-row-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.psd-drawer-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.psd-drawer-order{display:flex;gap:0;width:0;overflow:hidden;opacity:0;transition:opacity .12s ease}
+/* 调序按钮只在悬停时让出宽度：常驻占位会把 232px 抽屉里的图层名挤成四五个字。 */
+.psd-drawer-row:hover .psd-drawer-order,.psd-drawer-row:focus-within .psd-drawer-order{width:52px;opacity:1}
+.psd-drawer-eye,.psd-drawer-order button{-webkit-appearance:none;appearance:none;width:26px;height:26px;padding:0;display:grid;place-items:center;border:0;border-radius:7px;background:transparent;color:inherit;cursor:pointer}
+.psd-drawer-eye{opacity:.6}
+.psd-drawer-row:hover .psd-drawer-eye,.psd-drawer-row.selected .psd-drawer-eye{opacity:.9}
+.psd-drawer-eye:hover,.psd-drawer-order button:hover:not(:disabled){background:rgba(255,255,255,.08);color:#fff;opacity:1}
 .psd-drawer-order button:disabled{opacity:.28;cursor:default}
-.psd-drawer-eye i,.psd-drawer-order i{width:11px;height:11px}
-.psd-drawer .psd-rename-input{grid-column:1 / -1;min-width:0;height:20px;border:1px solid rgba(91,140,255,.75);border-radius:5px;background:#0d1420;color:#eaf1fb;font-size:calc(10.5px * var(--canvas-font-scale,1));padding:0 5px}
-.psd-bar{flex:0 0 26px;display:flex;align-items:center;gap:4px;min-width:0}
-.psd-bar-hint{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#77879e;font-size:calc(10px * var(--canvas-font-scale,1))}
-.psd-bar-spacer{flex:1 1 auto}
-.psd-bar-btn{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border:1px solid rgba(148,163,184,.22);border-radius:7px;background:rgba(148,163,184,.10);color:#d5dfee;font-family:inherit;font-size:calc(10px * var(--canvas-font-scale,1));font-weight:650;letter-spacing:.01em;cursor:pointer;white-space:nowrap;transition:background .12s ease,border-color .12s ease,color .12s ease}
-.psd-bar-btn:hover{background:rgba(148,163,184,.20);border-color:rgba(148,163,184,.42);color:#fff}
-.psd-bar-btn.primary{border-color:transparent;background:#3f6fe0;color:#fff}
-.psd-bar-btn.primary:hover{background:#4d7cf0}
-.psd-bar-btn i{width:12px;height:12px}
-.psd-bar-btn:focus-visible,.psd-head-btn:focus-visible,.psd-head-ico:focus-visible,.psd-float button:focus-visible,.psd-drawer-row:focus-visible{outline:2px solid #7ea6ff;outline-offset:1px}
-#psdExportLayersBtn.busy{opacity:.6;pointer-events:none}
-/* lucide 会把 <i data-lucide> 换成 <svg>，只按 i 写的尺寸对它无效——svg 会留着 24px 默认值，
-   直接压过按钮文字（上一版按钮发灰、工具条变成三个糊掉的圆就是这个原因）。尺寸必须同时命中 svg。 */
-/* 关键：<button> 的半透明/透明背景在 Chrome 里会被判定为「没有自定义外壳」，于是继续用原生
-   appearance 画那个浅灰立体按钮——我的一整排控件（标题栏图标、抽屉眼睛、底部 ZIP/PSD/合并）
-   就是这么变成灰方块的。必须显式关掉原生外观，自定义背景/描边才生效。 */
-.psd-head-ico,.psd-head-btn,.psd-head-link,.psd-float button,.psd-drawer-head button,.psd-drawer-eye,.psd-drawer-order button,.psd-bar-btn{-webkit-appearance:none;appearance:none;font:inherit}
-.psd-head-ico svg,.psd-head-btn svg,.psd-head-link svg,.psd-float button svg,.psd-drawer-head button svg,.psd-bar-btn svg{width:12px;height:12px;flex:0 0 auto;display:block;stroke-width:1.9}
-.psd-drawer-eye svg,.psd-drawer-order button svg{width:11px;height:11px;flex:0 0 auto;display:block;stroke-width:2}
+.psd-drawer-eye svg,.psd-drawer-order svg{width:14px;height:14px;flex:0 0 auto;display:block;stroke-width:1.9}
+.psd-drawer .psd-rename-input{flex:1 1 auto;min-width:0;height:24px;border:1px solid rgba(91,140,255,.75);border-radius:6px;background:#0d1420;color:#eaf1fb;font-size:calc(12px * var(--canvas-font-scale,1));padding:0 6px;font-family:inherit}
 
-/* 窄节点（用户把盒子拖小）时按容器宽度降级：先丢提示文案和「图层」标签，保住按钮与文件名。
-   用容器查询而不是媒体查询——这里量的是节点盒宽，不是视口。 */
-@container (max-width: 470px){
+.psd-node-tools button:focus-visible,.psd-bar-btn:focus-visible,.psd-menu button:focus-visible,.psd-drawer-head button:focus-visible,.psd-drawer-row:focus-visible,.psd-drawer-eye:focus-visible,.psd-float button:focus-visible{outline:2px solid #7ea6ff;outline-offset:1px}
+
+/* 窄节点（用户把盒子拖小）时按容器宽度降级：先丢提示文案，再丢下载文字，保住「合并」。 */
+@container (max-width: 420px){
     .psd-bar-hint{display:none}
-    .psd-head-tag{display:none}
 }
-@container (max-width: 400px){
-    .psd-head-name{font-size:calc(10.5px * var(--canvas-font-scale,1))}
-    .psd-bar-btn span{display:none}
-    .psd-bar-btn{padding:0 6px}
+@container (max-width: 360px){
+    .psd-download .psd-bar-btn span{display:none}
+    .psd-download .psd-bar-btn{padding:0 9px}
+    .psd-node-count{display:none}
 }
-/* 图层拆分节点的标题栏自己带着文件名与图层数，外面那层「图层拆分」角色标签就成了重复的一行；
-   右上角还有节点通用的悬浮删除按钮（.floating-node-actions），会正好压住标题栏右侧的控件——
-   这两样在这个节点上都去掉。删节点仍可选中后按 Delete。 */
-.image-node.smart-psd-node .node-role-label,
-.image-node.smart-psd-node .floating-node-actions{display:none}
+
 /* —— RunningHub 参数面板：滑杆行、合成比例格、两级模型菜单（步骤②） —— */
 .cap-slider{display:flex;align-items:center;gap:8px;width:100%}
 .cap-slider input[type="range"]{flex:1;min-width:0;accent-color:var(--accent, #4299ff);height:18px}

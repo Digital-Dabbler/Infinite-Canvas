@@ -980,7 +980,8 @@
         ,"smart.psd.openDrawer": { zh: "图层面板", en: "Layer panel" }
         ,"smart.psd.exportImages": { zh: "导出全部图片", en: "Export all images" }
         ,"smart.psd.exportImagesShort": { zh: "图片", en: "Images" }
-        ,"smart.psd.exportPsd": { zh: "导出 PSD", en: "Export PSD" }
+        ,"smart.psd.exportPsd": { zh: "导出为 PSD", en: "Export as PSD" }
+        ,"smart.psd.download": { zh: "下载", en: "Download" }
         ,"smart.psd.merge": { zh: "合并", en: "Merge" }
         ,"smart.psd.mergeHint": { zh: "合并为新图片节点", en: "Merge into a new image node" }
         ,"smart.psd.merged": { zh: "已合并为新图片节点", en: "Merged into a new image node" }

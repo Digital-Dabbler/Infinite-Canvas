@@ -2803,26 +2803,23 @@ function smartGroupImageGridLayout(node){
 function imageLayout(images, scale=1, node=null){
     if(isSmart3dDirectorNode(node)) return {cols:1, rows:1, width:Number(node.w) || 260, height:Number(node.h) || 240, thumb:96, single:true};
     // 图层拆分节点：服务端 finalize 会把各图层 PNG 登记进 node.images（媒体目录用途），
-    // 节点盒子不参与多图网格布局。已有拆分结果（psd.size 有效）时，盒高按拆分画布宽高比跟随盒宽，
-    // 让盒子贴合合成图本身——端口/删除按钮/缩放手柄才会贴着图边缘，而不是钉在方形盒边角离图很远；
-    // pending/失败态没有 psd 尺寸可依据，保持创建时的显式 w/h（420×420 方形占位）不变。
+    // 节点盒子不参与多图网格布局。node.w 现在是「作品宽度」，盒高按拆分画布宽高比反推 + 操作条；
+    // pending/失败态没有 psd 尺寸可依据，保持创建时的显式 h（560×380 占位）不变。
     if(isSmartPsdNode(node)){
-        // 下限 460：这是「画布 + 抽屉」并排的面板，再窄就不是压缩而是互相挤死（画布只剩一条缝）。
-        const psdBoxW = Math.max(460, Math.round(Number(node.w) || 620));
+        // node.w 只记作品宽度（默认 560，下限 320）；右侧图层抽屉是本地视图态，
+        // 展开时在作品右侧额外加一列，作品本身不变窄——这是与上一版（抽屉挤占作品宽度）最大的差别。
+        const psdArtW = Math.max(PSD_ART_MIN_W, Math.round(Number(node.w) || PSD_DEFAULT_ART_W));
+        const psdDrawer = psdDrawerNodeId === node.id ? PSD_DRAWER_W + PSD_GAP : 0;
         const psdSize = node.psd && node.psd.size;
         const psdSrcW = Number(psdSize?.width) || 0;
         const psdSrcH = Number(psdSize?.height) || 0;
         if(psdSrcW > 0 && psdSrcH > 0){
-            // 有拆分结果时，盒高由「画布实际可用宽度」反推：抽屉展开会占掉一列，
-            // 若仍按整体盒宽算高，contain 后画布上下会留出大片棋盘空带（图变窄、盒没变短）。
-            // 抽屉开关是本地视图态，因此节点高度也只在本机视图变化，不写回 node.h。
-            const psdDrawer = psdDrawerNodeId === node.id ? PSD_DRAWER_W + 8 : 0;
-            const psdInner = Math.max(120, psdBoxW - PSD_NODE_PAD * 2 - psdDrawer);
-            const psdChrome = PSD_NODE_PAD * 2 + PSD_NODE_HEAD_H + PSD_NODE_BAR_H + PSD_NODE_GAP * 2;
-            // 下限 160：卡片要容纳标题栏 + 操作条，极端长图不能把画布压成一条缝。
-            return {cols:1, rows:1, width:psdBoxW, height:Math.max(160, Math.round(psdInner * psdSrcH / psdSrcW) + psdChrome), thumb:Math.round(96 * (Number.isFinite(scale) && scale > 0 ? scale : 1)), single:true};
+            // 盒高 = 作品高度（按宽高比换算）+ 间距 + 操作条；
+            // 作品/抽屉/操作条的间距与高度必须和 CSS 常量一致（PSD_GAP / PSD_BAR_H）。
+            const psdArtH = Math.max(120, Math.round(psdArtW * psdSrcH / psdSrcW));
+            return {cols:1, rows:1, width:psdArtW + psdDrawer, height:psdArtH + PSD_GAP + PSD_BAR_H, thumb:Math.round(96 * (Number.isFinite(scale) && scale > 0 ? scale : 1)), single:true};
         }
-        return {cols:1, rows:1, width:psdBoxW, height:Math.max(140, Math.round(Number(node.h) || 440)), thumb:Math.round(96 * (Number.isFinite(scale) && scale > 0 ? scale : 1)), single:true};
+        return {cols:1, rows:1, width:psdArtW + psdDrawer, height:Math.max(200, Math.round(Number(node.h) || 380)), thumb:Math.round(96 * (Number.isFinite(scale) && scale > 0 ? scale : 1)), single:true};
     }
     if(node?.type === 'smart-group'){
         const groupThumbLayout = smartGroupThumbLayout(node);
@@ -12732,17 +12729,20 @@ function psdStackHtml(psd, options={}){
 // 交互只做「容器像素 ↔ 原图像素」换算，绝不引入第二套坐标，也不把视图态写进节点。
 var psdSelected = psdSelected || {nodeId:'', layerId:''};
 var psdDrawerNodeId = psdDrawerNodeId || '';
+// 抽屉滚动位置是视图态：选中/重命名/显隐都会整节点重渲染，不记住就会跳回列表顶部。
+var psdDrawerScroll = psdDrawerScroll || new Map();
 var psdNodeGesture = null;
 var psdMergeTimers = psdMergeTimers || new Map();
 var psdMergeInFlight = psdMergeInFlight || new Set();
 var psdLayersExporting = psdLayersExporting || new Set();
 var psdMergeFailed = psdMergeFailed || new Set();
-// 与 CSS 的 .psd-card 布局一一对应：padding 8 / gap 6 / 标题栏 20 / 操作条 26 / 抽屉 168。
-const PSD_NODE_HEAD_H = 20;
-const PSD_NODE_BAR_H = 26;
-const PSD_NODE_PAD = 8;
-const PSD_NODE_GAP = 6;
-const PSD_DRAWER_W = 184;
+// 与 CSS 布局一一对应：作品、抽屉、操作条之间的留白（10）、操作条高度（40）、抽屉宽度（232）。
+// 节点盒 = 作品 + gap + 操作条；抽屉展开时在右侧再加一列（CSS 的 .psd-main gap 同值）。
+const PSD_GAP = 10;
+const PSD_BAR_H = 40;
+const PSD_DRAWER_W = 232;
+const PSD_ART_MIN_W = 320;
+const PSD_DEFAULT_ART_W = 560;
 const PSD_HANDLE_DIRS = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 function psdSelectedLayerIdFor(node){
     return node && psdSelected.nodeId === node.id ? psdSelected.layerId : '';
@@ -12758,14 +12758,6 @@ function psdNodeStem(node){
     const title = String(node?.title || '').trim();
     const fromTitle = title.replace(/_?图层(拆分)?$/, '').trim();
     return fromTitle || tr('smart.psd.nodeTitle');
-}
-function psdNodeStageBox(node, layout){
-    // 节点盒扣除内边距、标题栏、操作条与两条 gap，再扣掉展开的抽屉，剩下的才是画布盒；
-    // 原图按 contain 放进这个盒子，长图短图都按统一比例居中，不会被拉伸。
-    const drawer = psdDrawerNodeId === node?.id ? PSD_DRAWER_W + 8 : 0;
-    const boxW = Math.max(40, (Number(layout?.width) || 480) - PSD_NODE_PAD * 2 - drawer);
-    const boxH = Math.max(40, (Number(layout?.height) || 440) - PSD_NODE_PAD * 2 - PSD_NODE_HEAD_H - PSD_NODE_BAR_H - PSD_NODE_GAP * 2);
-    return psdContainBox(boxW, boxH, node?.psd?.size?.width, node?.psd?.size?.height);
 }
 function psdSelectionHtml(node){
     const layer = psdSelectedLayer(node);
@@ -12784,26 +12776,15 @@ function psdSelToolsHtml(node){
         <button type="button" data-psd-op="reset" title="${escapeAttr(tr('smart.psd.resetBox'))}" aria-label="${escapeAttr(tr('smart.psd.resetBox'))}"><i data-lucide="maximize"></i></button>
     </div>`;
 }
-function psdRowThumbHtml(layer, size){
+function psdRowThumbHtml(layer){
     const url = String(layer?.url || '');
     if(!url) return '<span class="psd-row-thumb"></span>';
-    // 图层图是整幅画布大小、大量像素透明：整图 cover/contain 都会缩成一片黑。
-    // 正确做法是把「图层自己的包围盒」放大到铺满缩略图——缩略图裁切盒用包围盒宽高比，
-    // 内部整图按 画布/包围盒 的百分比反向偏移，正好只露出这一层的内容。
-    const sw = Math.max(1, Number(size?.width) || 1);
-    const sh = Math.max(1, Number(size?.height) || 1);
-    const lw = Math.max(1, Number(layer.width) || sw);
-    const lh = Math.max(1, Number(layer.height) || sh);
-    const left = Math.min(0, Number(layer.x) || 0);
-    const top = Math.min(0, Number(layer.y) || 0);
-    const imgW = (sw / lw * 100).toFixed(3);
-    const imgH = (sh / lh * 100).toFixed(3);
-    const imgL = (-left / lw * 100).toFixed(3);
-    const imgT = (-top / lh * 100).toFixed(3);
+    // 每层的 PNG 本身就是「自身包围盒」尺寸（见 psd_layers.py 顶部实测说明），
+    // 直接铺满方形缩略图即可。旧实现按整张画布反算百分比偏移，透明层会被裁成空白或错位。
     const flip = layer?.flipX === true || layer?.flipY === true
-        ? `;transform:scale(${layer?.flipX === true ? -1 : 1},${layer?.flipY === true ? -1 : 1})`
+        ? ` style="transform:scale(${layer?.flipX === true ? -1 : 1},${layer?.flipY === true ? -1 : 1})"`
         : '';
-    return `<span class="psd-row-thumb"><span class="psd-row-crop" style="aspect-ratio:${lw}/${lh}"><img src="${escapeAttr(url)}" alt="" loading="lazy" decoding="async" draggable="false" style="width:${imgW}%;height:${imgH}%;left:${imgL}%;top:${imgT}%${flip}"></span></span>`;
+    return `<span class="psd-row-thumb"><img src="${escapeAttr(url)}" alt="" loading="lazy" decoding="async" draggable="false"${flip}></span>`;
 }
 function psdDrawerRowsHtml(node){
     const layers = Array.isArray(node.psd?.layers) ? node.psd.layers : [];
@@ -12813,7 +12794,7 @@ function psdDrawerRowsHtml(node){
         const visible = layer.visible !== false;
         const selected = selectedId === layer.id ? ' selected' : '';
         return `<div class="psd-drawer-row${selected}" data-psd-row-id="${escapeAttr(layer.id || '')}">
-            ${psdRowThumbHtml(layer, node.psd?.size)}
+            ${psdRowThumbHtml(layer)}
             <span class="psd-drawer-name" data-psd-rename="${escapeAttr(layer.id || '')}" title="${escapeAttr(layer.name || '')} · ${escapeAttr(tr('smart.psd.renameHint'))}">${escapeHtml(layer.name || '')}</span>
             <span class="psd-drawer-order">
                 <button type="button" data-psd-row-op="up" title="${escapeAttr(tr('smart.psd.moveUp'))}" ${index >= layers.length - 1 || layer.isBase ? 'disabled' : ''}><i data-lucide="chevron-up"></i></button>
@@ -12830,52 +12811,54 @@ function psdDrawerHtml(node){
         <div class="psd-drawer-list">${psdDrawerRowsHtml(node)}</div>
     </div>`;
 }
-function psdCardHeadHtml(node){
+function psdNodeTitleHtml(node){
     const layers = Array.isArray(node.psd?.layers) ? node.psd.layers : [];
-    const exported = node?.psd?.exportedFile;
-    const drawerOpen = psdDrawerNodeId === node.id;
-    const link = exported?.url
-        ? `<a class="psd-head-link" href="${escapeAttr(exported.url)}" target="_blank" rel="noopener" data-psd-action="open-exported" title="${escapeAttr(exported.name || tr('smart.psd.export'))}"><i data-lucide="file-check-2"></i></a>`
-        : '';
-    // 图层抽屉开关放在标题栏最右侧：它开的抽屉就在右下，按钮跟它贴边才顺手；
-    // 左端留给文件名，标题栏读起来才像「这个作品 + 操作」，而不是一排并列控件。
-    return `<div class="psd-card-head">
-        <span class="psd-head-name" title="${escapeAttr(psdNodeStem(node))}">${escapeHtml(psdNodeStem(node))}</span>
-        <span class="psd-head-tag">${escapeHtml(tr('smart.psd.layerTag'))}</span>
-        <span class="psd-head-count">${layers.length}</span>
-        <span class="psd-head-spacer"></span>
-        ${link}
-        <button type="button" class="psd-head-btn" data-psd-action="open-editor" title="${escapeAttr(tr('smart.psd.openEditor'))}" aria-label="${escapeAttr(tr('smart.psd.openEditor'))}"><i data-lucide="maximize-2"></i></button>
-        <button type="button" class="psd-head-ico${drawerOpen ? ' active' : ''}" data-psd-action="drawer-toggle" title="${escapeAttr(drawerOpen ? tr('smart.psd.collapse') : tr('smart.psd.openDrawer'))}" aria-label="${escapeAttr(tr('smart.psd.openDrawer'))}" aria-expanded="${drawerOpen ? 'true' : 'false'}"><i data-lucide="layers"></i></button>
+    const name = psdNodeStem(node);
+    return `<div class="psd-node-title" aria-hidden="true">
+        <i data-lucide="layers-3"></i>
+        <span class="psd-node-name" title="${escapeAttr(name)}">${escapeHtml(name)}</span>
+        <span class="psd-node-count">${escapeHtml(trf('smart.psd.layerCount', {n:layers.length}))}</span>
     </div>`;
 }
-function psdCardBarHtml(node){
-    // 导出走格式按钮而不是下拉菜单：两个格式都只有一步，藏进菜单只会多一次点击。
+function psdNodeToolsHtml(node){
+    const drawerOpen = psdDrawerNodeId === node.id;
+    return `<div class="psd-node-tools">
+        <button type="button" data-psd-action="open-editor" title="${escapeAttr(tr('smart.psd.openEditor'))}" aria-label="${escapeAttr(tr('smart.psd.openEditor'))}"><i data-lucide="maximize-2"></i></button>
+        <button type="button" class="psd-tool-drawer${drawerOpen ? ' active' : ''}" data-psd-action="drawer-toggle" title="${escapeAttr(drawerOpen ? tr('smart.psd.collapse') : tr('smart.psd.openDrawer'))}" aria-label="${escapeAttr(tr('smart.psd.openDrawer'))}" aria-expanded="${drawerOpen ? 'true' : 'false'}"><i data-lucide="layers"></i></button>
+    </div>`;
+}
+function psdCardBarHtml(){
     return `<div class="psd-bar">
         <span class="psd-bar-hint" title="${escapeAttr(tr('smart.psd.barHint'))}">${escapeHtml(tr('smart.psd.barHint'))}</span>
-        <span class="psd-bar-spacer"></span>
-        <button type="button" class="psd-bar-btn" data-psd-action="export-images" title="${escapeAttr(tr('smart.psd.exportImages'))}"><i data-lucide="folder-down"></i><span>ZIP</span></button>
-        <button type="button" class="psd-bar-btn" data-psd-action="export-psd" title="${escapeAttr(tr('smart.psd.exportPsd'))}"><i data-lucide="file-down"></i><span>PSD</span></button>
-        <button type="button" class="psd-bar-btn primary" data-psd-action="merge" title="${escapeAttr(tr('smart.psd.mergeHint'))}"><i data-lucide="combine"></i><span>${escapeHtml(tr('smart.psd.merge'))}</span></button>
+        <div class="psd-download">
+            <button type="button" class="psd-bar-btn" data-psd-action="download" title="${escapeAttr(tr('smart.psd.exportImages'))} / ${escapeAttr(tr('smart.psd.exportPsd'))}" aria-haspopup="menu"><i data-lucide="download"></i><span>${escapeHtml(tr('smart.psd.download'))}</span></button>
+            <div class="psd-menu" role="menu">
+                <button type="button" role="menuitem" data-psd-action="export-images"><i data-lucide="download"></i><span>${escapeHtml(tr('smart.psd.exportImages'))}</span></button>
+                <button type="button" role="menuitem" data-psd-action="export-psd"><span class="psd-menu-badge" aria-hidden="true">PSD</span><span>${escapeHtml(tr('smart.psd.exportPsd'))}</span></button>
+            </div>
+        </div>
+        <button type="button" class="psd-bar-btn primary" data-psd-action="merge" title="${escapeAttr(tr('smart.psd.mergeHint'))}"><span>${escapeHtml(tr('smart.psd.merge'))}</span></button>
     </div>`;
 }
 function smartPsdBodyHtml(node, layout){
     if(node.psd && Array.isArray(node.psd.layers) && node.psd.layers.length){
-        const box = psdNodeStageBox(node, layout);
         const drawerOpen = psdDrawerNodeId === node.id;
         // 下游连线取的是合成图：有图层但还没合成过时，渲染期补一次静默合成。
         // 只在没有排队任务时排期——持续 re-render 不能不断把定时器往后推，否则永远不合成。
         if(!node.psd.mergedFile && !psdMergeTimers.has(node.id)) schedulePsdMergeSync(node.id, 1200);
         return `<div class="psd-card${drawerOpen ? ' drawer-open' : ''}" data-psd-card="${escapeAttr(node.id)}">
-            ${psdCardHeadHtml(node)}
+            ${psdNodeTitleHtml(node)}
             <div class="psd-main">
-                <div class="psd-canvas" data-psd-stage>
-                    ${psdStackHtml(node.psd, {interactive:true, fitW:box.width, fitH:box.height, attrs:'data-psd-stack="1"', overlayHtml:psdSelectionHtml(node)})}
-                    ${psdSelToolsHtml(node)}
+                <div class="psd-col">
+                    ${psdNodeToolsHtml(node)}
+                    <div class="psd-canvas" data-psd-stage>
+                        ${psdStackHtml(node.psd, {interactive:true, attrs:'data-psd-stack="1"', overlayHtml:psdSelectionHtml(node)})}
+                        ${psdSelToolsHtml(node)}
+                    </div>
+                    ${psdCardBarHtml()}
                 </div>
                 ${drawerOpen ? psdDrawerHtml(node) : ''}
             </div>
-            ${psdCardBarHtml(node)}
         </div>`;
     }
     if(node.lastRunError && !node.pending) return failedGenerationCellHtml(node, layout);
@@ -13182,6 +13165,12 @@ function bindPsdNodeInteractions(el, node){
     card.querySelectorAll('[data-psd-drawer]').forEach(drawer => {
         drawer.addEventListener('mousedown', event => event.stopPropagation());
         drawer.addEventListener('pointerdown', event => event.stopPropagation());
+        const list = drawer.querySelector('.psd-drawer-list');
+        if(list){
+            const saved = Number(psdDrawerScroll.get(node.id)) || 0;
+            if(saved > 0) list.scrollTop = saved;
+            list.addEventListener('scroll', () => psdDrawerScroll.set(node.id, list.scrollTop), {passive:true});
+        }
     });
     card.querySelectorAll('[data-psd-row-id]').forEach(row => {
         row.addEventListener('mousedown', event => event.stopPropagation());
@@ -14501,7 +14490,8 @@ function psdSourceInfo(node){
 }
 function createSmartPsdNodeAt(point, options={}){
     if(!options.skipUndo) pushUndo();
-    const node = {id:uid('psd'), type:'smart-psd', x:Math.round((point?.x || 0) - 310), y:Math.round((point?.y || 0) - 230), w:620, h:380, title:tr('smart.psd.nodeTitle'), images:[], activeImageIndex:0, psd:null, created_at:Date.now()};
+    // w 是作品宽度（不含抽屉），h 只在还没结果时占位；默认值与设计稿的 560 宽一致。
+    const node = {id:uid('psd'), type:'smart-psd', x:Math.round((point?.x || 0) - 280), y:Math.round((point?.y || 0) - 190), w:PSD_DEFAULT_ART_W, h:380, title:tr('smart.psd.nodeTitle'), images:[], activeImageIndex:0, psd:null, created_at:Date.now()};
     nodes.push(node);
     localUnsyncedNodeIds.add(node.id);
     localDeletedNodeIds.delete(node.id);
@@ -29615,6 +29605,15 @@ window.onmousemove = e => {
             node.w = Math.round(startW * factor);
             node.h = Math.round(startH * factor);
             node.fontSize = Math.max(10, Math.min(48, Math.round(resizeState.startFontSize * factor * 10) / 10));
+        } else if(isSmartPsdNode(node)){
+            // 作品宽度跟手柄走；当前抽屉宽度先从目标宽度里扣掉，
+            // 否则展开抽屉时一拖就会把抽屉宽度也算进 node.w，松手后作品突然变宽。
+            const psdDrawer = psdDrawerNodeId === node.id ? PSD_DRAWER_W + PSD_GAP : 0;
+            node.w = Math.max(PSD_ART_MIN_W, Math.round(resizeState.startW + dx - psdDrawer));
+            node.h = Math.max(200, Math.round(Number(node.h) || 380));
+            node.scale = 1;
+            updateNodeElementDuringResize(node);
+            return;
         } else {
             node.w = Math.max(minW, Math.round(resizeState.startW + dx));
             node.h = Math.max(minH, Math.round(resizeState.startH + dy));
