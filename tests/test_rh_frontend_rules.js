@@ -16,7 +16,7 @@ const capability = {
     provider: 'runninghub',
     display: {
         format_field: 'outputFormat',
-        alpha_formats: ['png', 'webp', 'gif'],
+        alpha_formats: ['png', 'webp'],
         size_string: { multiple: 16, separator: 'x' },
         ratio_grid: rules.RATIO_GRID,
         gif_ratios: rules.GIF_RATIOS,
@@ -30,7 +30,7 @@ const capability = {
         { key: 'frameCount', type: 'INT', default: 9, min: 1, max: 30, step: 1, visible_when: { field: 'outputformat', values: ['gif'] } },
         { key: 'frameDurationMs', type: 'INT', default: 200, min: 40, max: 2000, step: 10, visible_when: { field: 'outputformat', values: ['gif'] } },
         { key: 'outputCompression', type: 'INT', default: 80, min: 1, max: 100, step: 1, visible_when: { field: 'outputformat', values: ['jpeg', 'jpg', 'webp'] } },
-        { key: 'background', type: 'LIST', default: 'auto', alpha_formats: ['png', 'webp', 'gif'], options: [
+        { key: 'background', type: 'LIST', default: 'auto', alpha_formats: ['png', 'webp'], options: [
             { value: 'auto', label: 'Auto' }, { value: 'transparent', label: '透明' }, { value: 'opaque', label: '不透明' },
         ] },
         { key: 'quality', type: 'LIST', default: 'high', options: [
@@ -43,7 +43,7 @@ const extras = capability.fields.filter(f => f.key !== 'outputFormat');
 
 test('rule table matches backend contract', () => {
     assert.deepStrictEqual(Object.keys(rules.FIELD_VISIBILITY).sort(), ['framecount', 'framedurationms', 'outputcompression', 'svgmodel', 'svgreasoningeffort']);
-    assert.deepStrictEqual(rules.ALPHA_FORMATS, ['png', 'webp', 'gif']);
+    assert.deepStrictEqual(rules.ALPHA_FORMATS, ['png', 'webp']);
     assert.deepStrictEqual(rules.GIF_RATIOS, ['1:1', '3:2', '2:3', '4:3', '3:4', '16:9', '9:16']);
     assert.strictEqual(rules.RATIO_GRID.length, 15);
 });
@@ -67,7 +67,8 @@ test('transparent background only for alpha formats', () => {
     const background = capability.fields.find(f => f.key === 'background');
     assert.strictEqual(rules.backgroundOptions(capability, background, 'jpeg').map(o => o.value).join(','), 'auto,opaque');
     assert.strictEqual(rules.backgroundOptions(capability, background, 'png').length, 3);
-    assert.strictEqual(rules.backgroundOptions(capability, background, 'gif').length, 3);
+    // GIF 不支持透明背景（官方文档只给 png/webp 透明）。
+    assert.strictEqual(rules.backgroundOptions(capability, background, 'gif').length, 2);
 });
 
 test('switching gif to jpeg drops invalidated params', () => {
@@ -75,6 +76,11 @@ test('switching gif to jpeg drops invalidated params', () => {
     const dropped = rules.invalidParamKeys(capability, params, 'jpeg');
     assert.ok(dropped.includes('frameCount') && dropped.includes('frameDurationMs') && dropped.includes('background'));
     assert.ok(!dropped.includes('outputFormat'));
+});
+
+test('switching png to gif drops the transparent background', () => {
+    const dropped = rules.invalidParamKeys(capability, { background: 'transparent' }, 'gif');
+    assert.deepStrictEqual(dropped, ['background']);
 });
 
 test('size-string synthesis switches ratio subset and title for gif', () => {

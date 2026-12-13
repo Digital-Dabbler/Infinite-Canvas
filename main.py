@@ -17568,7 +17568,7 @@ def runninghub_apply_field_detail_overrides(fields, provider, model):
 # 只作用于 RunningHub 能力结构与请求校验；其他平台的能力结构不经过这些函数。
 # 规则按 fieldKey 小写匹配，与官方画布行为对齐：切格式后失效的参数不再显示、
 # 不再下发；透明背景只给带 alpha 通道的格式；gif 的比例是官方的子集。
-RUNNINGHUB_ALPHA_FORMATS = ("png", "webp", "gif")
+RUNNINGHUB_ALPHA_FORMATS = ("png", "webp")
 RUNNINGHUB_FIELD_VISIBILITY = {
     "framecount": ("outputformat", ("gif",)),
     "framedurationms": ("outputformat", ("gif",)),
@@ -17682,6 +17682,83 @@ def runninghub_size_string_for_request(field, ratio, resolution="", fallback="")
     separator = constraints.get("separator") or "x"
     return f"{width}{separator}{height}"
 
+# GPT Image 2.6 的 GIF 规则（官方 API 文档）：size 是「单帧尺寸」，所有帧共用
+# 8,294,400 像素预算（单边不超过 3840）；1024x1024 这类静图预设不能用于 GIF。
+# 官方给出的方形单帧上限：2–9 帧 960×960，10/11/12 帧 896/864/816，13–16 帧 720。
+# 帧数越多单帧越小；不能拿静图的比例换算当 GIF 尺寸。
+RUNNINGHUB_GIF_TOTAL_PIXELS = 8294400
+RUNNINGHUB_GIF_DEFAULT_FRAMES = 9
+RUNNINGHUB_GIF_MAX_FRAMES = 16
+RUNNINGHUB_GIF_MIN_FRAMES = 2
+RUNNINGHUB_GIF_RATIO_MIN = 1 / 3
+RUNNINGHUB_GIF_RATIO_MAX = 3.0
+RUNNINGHUB_GIF_FRAME_LIMITS = ((9, 960), (10, 896), (11, 864), (12, 816), (16, 720))
+RUNNINGHUB_GIF_SIZE_ERROR_RE = re.compile(r"GIF\s+size\s*/\s*frame_count\s+combination", re.I)
+
+def runninghub_gif_frame_count(value):
+    """GIF 帧数归一：缺省按官方默认 9 帧，越界夹到 2–16。"""
+    try:
+        frames = int(value)
+    except (TypeError, ValueError):
+        frames = RUNNINGHUB_GIF_DEFAULT_FRAMES
+    if frames <= 0:
+        frames = RUNNINGHUB_GIF_DEFAULT_FRAMES
+    return max(RUNNINGHUB_GIF_MIN_FRAMES, min(RUNNINGHUB_GIF_MAX_FRAMES, frames))
+
+def runninghub_gif_frame_cap(frame_count):
+    """GIF 单帧的方形边长上限：帧数越多，单帧越小（官方表）。"""
+    frames = runninghub_gif_frame_count(frame_count)
+    for max_frames, cap in RUNNINGHUB_GIF_FRAME_LIMITS:
+        if frames <= max_frames:
+            return cap
+    return RUNNINGHUB_GIF_FRAME_LIMITS[-1][1]
+
+def runninghub_gif_size_for_request(field, ratio, frame_count=None):
+    """GIF：按帧数把所选比例换算成官方允许的单帧 size。
+
+    GIF 的 size 是单帧尺寸，所有帧共用像素预算，因此不能用静图的
+    runninghub_size_string_for_request()；自适应比例直接交上游（auto）。
+    换算结果按 16 取整并夹在面积预算内，避免再触发上游 1007。
+    """
+    ratio_text = str(ratio or "").strip().lower()
+    if ratio_text in {"", "auto", "adaptive", "source", "empty", "keep_ratio"}:
+        constraints = runninghub_size_string_constraints(field)
+        return constraints.get("adaptive_value") or constraints.get("default_value") or "auto"
+    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*[:/x]\s*(\d+(?:\.\d+)?)\s*", ratio_text)
+    if not match:
+        return "auto"
+    numerator, denominator = float(match.group(1)), float(match.group(2))
+    if numerator <= 0 or denominator <= 0:
+        return "auto"
+    ratio_value = numerator / denominator
+    if not (RUNNINGHUB_GIF_RATIO_MIN <= ratio_value <= RUNNINGHUB_GIF_RATIO_MAX):
+        return "auto"
+    area = runninghub_gif_frame_cap(frame_count) ** 2
+    step = max(1, int((field or {}).get("step") or 16))
+    width = max(step, int(math.floor(math.sqrt(area * ratio_value) / step)) * step)
+    height = max(step, int(math.floor(math.sqrt(area / ratio_value) / step)) * step)
+    # 取整只会让面积变小；这里再兜一层，保证绝不超预算与单边上限。
+    while width * height > area and (width > step or height > step):
+        if width >= height:
+            width -= step
+        else:
+            height -= step
+    if width < step or height < step or max(width, height) > 3840:
+        return "auto"
+    constraints = runninghub_size_string_constraints(field)
+    separator = constraints.get("separator") or "x"
+    return f"{width}{separator}{height}"
+
+def runninghub_gif_size_error_detail(message):
+    """把上游「GIF 尺寸×帧数超预算」翻成可照做的中文；其他报错返回空串。"""
+    if not message or not RUNNINGHUB_GIF_SIZE_ERROR_RE.search(str(message)):
+        return ""
+    return (
+        "GIF 尺寸超出上游像素预算：所有帧共用约 829 万像素（单边不超过 3840）。"
+        "方形单帧上限：2–9 帧 960×960，10/11/12 帧 896/864/816，13–16 帧 720×720。"
+        "请减少帧数，或把尺寸改为「自适应」后重试。"
+    )
+
 def runninghub_display_metadata(fields, output_type):
     """能力结构里的显示元数据：格式门控、alpha 格式、size 字符串模型的比例网格。"""
     display = {}
@@ -17692,6 +17769,8 @@ def runninghub_display_metadata(fields, output_type):
     if format_field:
         display["format_field"] = str(format_field.get("key") or "")
         display["alpha_formats"] = list(RUNNINGHUB_ALPHA_FORMATS)
+        # GIF 单帧上限表随能力一起下发，面板据此提示当前帧数对应的尺寸。
+        display["gif_frame_limits"] = [[max_frames, cap] for max_frames, cap in RUNNINGHUB_GIF_FRAME_LIMITS]
     if output_type != "image":
         return display
     size_field = next(
@@ -18578,7 +18657,11 @@ async def wait_for_runninghub_image_task(client, provider, task_id):
         if state == "succeeded":
             return raw
         if state == "failed":
-            raise HTTPException(status_code=502, detail=f"RunningHub 任务失败：{raw}")
+            reason = runninghub_fail_reason(raw) or raw
+            raise HTTPException(
+                status_code=502,
+                detail=runninghub_gif_size_error_detail(reason) or f"RunningHub 任务失败：{reason}",
+            )
         if state == "pending":
             indeterminate_count = 0
             continue
@@ -19046,7 +19129,11 @@ async def generate_runninghub_entry_image(prompt, size, model, reference_images,
                         return {"type": "url", "value": str(remote)}, query_raw
                 raise HTTPException(status_code=502, detail=f"RunningHub 任务无图片输出：{query_raw}")
             if code in (805, "805"):
-                raise HTTPException(status_code=502, detail=f"RunningHub 任务失败：{runninghub_fail_reason(query_raw) or query_raw}")
+                reason = runninghub_fail_reason(query_raw) or query_raw
+                raise HTTPException(
+                    status_code=502,
+                    detail=runninghub_gif_size_error_detail(reason) or f"RunningHub 任务失败：{reason}",
+                )
             if runninghub_poll_state(query_raw, code) == "pending":
                 indeterminate_count = 0
                 continue
@@ -19075,14 +19162,19 @@ async def generate_runninghub_provider_image(
     if runninghub_schema_field(params, "resolution") and not explicit_dimensions:
         field = runninghub_schema_field(params, "resolution")
         body["resolution"] = runninghub_schema_value(field, requested_resolution)
-    if runninghub_schema_field(params, "size"):
-        field = runninghub_schema_field(params, "size")
+    size_field = runninghub_schema_field(params, "size")
+    size_string_model = bool(
+        size_field
+        and str(size_field.get("type") or "").strip().upper() == "STRING"
+        and not runninghub_schema_options(size_field)
+    )
+    if size_field:
         size_value = size
-        if str(field.get("type") or "").strip().upper() == "STRING" and not runninghub_schema_options(field):
+        if size_string_model:
             # size 字符串模型（如 gpt-image-2.6 / krea-v3）：面板的比例网格是显示层，
             # 提交前按说明书约束换算成上游认可的 size 字符串。
-            size_value = runninghub_size_string_for_request(field, aspect_ratio, resolution, size)
-        body["size"] = runninghub_schema_value(field, size_value)
+            size_value = runninghub_size_string_for_request(size_field, aspect_ratio, resolution, size)
+        body["size"] = runninghub_schema_value(size_field, size_value)
     width, height = parse_size_pair(size)
     if width and height and not explicit_dimensions:
         # 上游用像素总量/比例约束代替 width/height 的可选值时，按请求比例换算出该模型一定接受的像素对。
@@ -19112,6 +19204,19 @@ async def generate_runninghub_provider_image(
     if quality_field:
         body["quality"] = runninghub_schema_value(quality_field, str(quality or "").strip() or "medium")
     body.update(runninghub_image_model_params(params, model_params))
+    if size_string_model:
+        # GIF 的 size 是单帧尺寸，所有帧共用像素预算：必须按帧数重新换算，
+        # 不能沿用静图比例换算（1520×1520 这类尺寸会被上游 1007 拒绝）。
+        output_format = next(
+            (str(value).strip().lower() for key, value in body.items() if str(key).lower() == "outputformat"),
+            "",
+        )
+        if output_format == "gif":
+            frame_count = next(
+                (value for key, value in body.items() if str(key).lower() == "framecount"),
+                None,
+            )
+            body["size"] = runninghub_gif_size_for_request(size_field, aspect_ratio, frame_count)
     image_field = runninghub_schema_field(
         params,
         "imageUrls", "image_urls", "imageUrl", "image_url", "images", "image",
@@ -19200,7 +19305,11 @@ async def wait_for_runninghub_openapi_task(client, provider, task_id, output_kin
         if state == "succeeded":
             return raw
         if state == "failed":
-            raise HTTPException(status_code=502, detail=f"RunningHub 任务失败：{runninghub_fail_reason(raw) or raw}")
+            reason = runninghub_fail_reason(raw) or raw
+            raise HTTPException(
+                status_code=502,
+                detail=runninghub_gif_size_error_detail(reason) or f"RunningHub 任务失败：{reason}",
+            )
         if output_kind == "video" and video_output_urls(raw):
             return raw
         if state == "pending":

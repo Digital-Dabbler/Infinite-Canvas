@@ -540,6 +540,7 @@
         "smart.ratioAuto": { zh: "自适应", en: "Adaptive" },
         "smart.outputSize": { zh: "输出尺寸", en: "Output size" },
         "smart.framesUnit": { zh: "帧", en: "frames" },
+        "smart.gifFrameBudgetNote": { zh: "GIF 单帧上限 {size}（{frames} 帧共用约 829 万像素）", en: "GIF frame cap {size} ({frames} frames share an 8.29MP budget)" },
         "smart.recommended": { zh: "推荐", en: "Recommended" },
         "smart.modelFilterPlaceholder": { zh: "过滤模型…", en: "Filter models…" },
         "smart.rhNeedConfig": { zh: "请先在 API 设置里添加并保存 RunningHub 应用或工作流", en: "Add and save a RunningHub app or workflow in API Settings first" },

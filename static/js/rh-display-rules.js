@@ -15,7 +15,8 @@
         svgreasoningeffort: { field: 'outputformat', values: ['svg'] },
         outputcompression: { field: 'outputformat', values: ['jpeg', 'jpg', 'webp'] },
     };
-    const ALPHA_FORMATS = ['png', 'webp', 'gif'];
+    // 透明背景只支持带 alpha 通道的 png/webp；GIF 不支持透明（官方 API 文档）。
+    const ALPHA_FORMATS = ['png', 'webp'];
     const GIF_RATIOS = ['1:1', '3:2', '2:3', '4:3', '3:4', '16:9', '9:16'];
     const RATIO_GRID = ['1:1', '1:2', '2:1', '1:3', '3:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '21:9', '9:21', '16:9'];
     const OPTION_LABELS_ZH = {

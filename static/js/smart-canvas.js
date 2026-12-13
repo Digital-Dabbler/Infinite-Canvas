@@ -5193,6 +5193,31 @@ function renderDynamicParams(options={}){
 let rhMenuFamily = '';
 let rhMenuFilter = '';
 let lastFlatCapability = null;
+// GIF 单帧上限（与 main.py RUNNINGHUB_GIF_FRAME_LIMITS 同源）：帧数越多，单帧越小。
+// 能力结构里带了 gif_frame_limits 就用服务端的表，缺省回落到同一份常量。
+function gifFrameCountFor(capability){
+    const field = videoCapabilityField(capability, 'frameCount', 'frame_count', 'framecount');
+    const value = field ? Number(imageCapabilityParamValue(field)) : 0;
+    return Number.isFinite(value) && value >= 2 ? Math.min(16, Math.floor(value)) : 9;
+}
+function gifFrameCapFor(capability, frameCount){
+    const declared = Array.isArray(capability?.display?.gif_frame_limits) ? capability.display.gif_frame_limits : [];
+    const limits = declared.length ? declared : [[9, 960], [10, 896], [11, 864], [12, 816], [16, 720]];
+    const frames = Math.max(2, Math.min(16, Number(frameCount) || 9));
+    for(const pair of limits){
+        const maxFrames = Number(pair?.[0]);
+        const cap = Number(pair?.[1]);
+        if(maxFrames > 0 && cap > 0 && frames <= maxFrames) return cap;
+    }
+    return 960;
+}
+function gifFrameBudgetNote(capability){
+    const frames = gifFrameCountFor(capability);
+    const cap = gifFrameCapFor(capability, frames);
+    return tr('smart.gifFrameBudgetNote')
+        .replace('{size}', `${cap}×${cap}`)
+        .replace('{frames}', String(frames));
+}
 function capabilitySummaryText(capability){
     if(!capability) return '';
     const field = (...names) => videoCapabilityField(capability, ...names);
@@ -5369,8 +5394,13 @@ function renderFlatCapabilitySections(capability){
     // 3) 分辨率
     const resolutionField = field('resolution');
     if(synth.synthesized){
-        addSection(tr(synth.resolutionTitleKey), capSeg([{ value:'', label:tr('smart.ratioAuto') }], String(settings.resolution || ''), (option, value) =>
-            `data-smart-param="resolution" data-smart-value="${escapeAttr(value)}"`));
+        const resolutionBody = capSeg([{ value:'', label:tr('smart.ratioAuto') }], String(settings.resolution || ''), (option, value) =>
+            `data-smart-param="resolution" data-smart-value="${escapeAttr(value)}"`);
+        // GIF 的尺寸不能手选，由服务端按帧数换算；这里直接显示当前帧数对应的单帧上限。
+        const gifNote = String(format || '').toLowerCase() === 'gif'
+            ? `<div class="cap-note"><div class="muted-note gif-cap-note">${escapeHtml(gifFrameBudgetNote(capability))}</div></div>`
+            : '';
+        addSection(tr(synth.resolutionTitleKey), resolutionBody + gifNote);
     } else if(resolutionField && videoCapabilityOptions(resolutionField).length){
         const options = videoCapabilityOptions(resolutionField);
         if(resolutionField.required !== true && !options.some(option => option.value === '')){
@@ -7127,6 +7157,8 @@ function bindDynamicParams(){
             });
             const summaryNode = dynamicParams.querySelector('.capability-params-control .pill-summary');
             if(summaryNode && lastFlatCapability) summaryNode.textContent = capabilitySummaryText(lastFlatCapability);
+            const gifNoteNode = dynamicParams.querySelector('.gif-cap-note');
+            if(gifNoteNode && lastFlatCapability) gifNoteNode.textContent = gifFrameBudgetNote(lastFlatCapability);
             persistActiveSmartSettings();
             rememberRecentSmartSettings(settings, activeSettingsSubject());
             scheduleSave();

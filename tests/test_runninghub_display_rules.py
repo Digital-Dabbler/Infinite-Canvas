@@ -59,13 +59,14 @@ class VisibilityCleanupTests(unittest.TestCase):
         for key in ("frameCount", "frameDurationMs", "svgModel", "background"):
             self.assertNotIn(key, result)
 
-    def test_gif_keeps_frames_and_transparent(self):
+    def test_gif_keeps_frames_but_drops_transparent(self):
         result = main.runninghub_image_model_params(self.params, {
             "outputFormat": "gif", "frameCount": 9, "frameDurationMs": 200, "background": "transparent",
         })
         self.assertEqual(result["frameCount"], 9)
         self.assertEqual(result["frameDurationMs"], 200)
-        self.assertEqual(result["background"], "transparent")
+        # 官方文档：透明背景只支持 png / webp，GIF 不能带透明。
+        self.assertNotIn("background", result)
 
     def test_png_keeps_transparent_but_not_frames(self):
         result = main.runninghub_image_model_params(self.params, {
@@ -106,7 +107,7 @@ class CapabilityDisplayTests(unittest.TestCase):
         fields = {f["key"]: f for f in self.cap["fields"]}
         self.assertEqual(fields["frameCount"]["visible_when"], {"field": "outputformat", "values": ["gif"]})
         self.assertEqual(fields["outputCompression"]["visible_when"]["values"], ["jpeg", "jpg", "webp"])
-        self.assertEqual(fields["background"]["alpha_formats"], ["png", "webp", "gif"])
+        self.assertEqual(fields["background"]["alpha_formats"], ["png", "webp"])
         self.assertEqual(self.cap["display"]["format_field"], "outputFormat")
 
     def test_size_string_display_metadata(self):
@@ -118,6 +119,8 @@ class CapabilityDisplayTests(unittest.TestCase):
         self.assertEqual(display["resolution_mode"], "adaptive")
         self.assertEqual(len(display["ratio_grid"]), 15)
         self.assertEqual(display["gif_ratios"], ["1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16"])
+        # GIF 单帧上限表随能力下发：帧数 → 方形单帧边长（官方表）。
+        self.assertEqual(display["gif_frame_limits"], [[9, 960], [10, 896], [11, 864], [12, 816], [16, 720]])
 
     def test_models_with_real_ratio_field_get_no_synthesis(self):
         schema = image_schema()
