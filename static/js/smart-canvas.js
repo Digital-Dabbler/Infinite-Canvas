@@ -4627,7 +4627,10 @@ async function ensureImageModelCapability(providerId, model){
         if(imageModelCapabilityCache.has(key)) return imageModelCapabilityCache.get(key);
     }
     if(imageModelCapabilityRequests.has(key)) return imageModelCapabilityRequests.get(key);
-    const request = fetch(`/api/image-model-capabilities?provider_id=${encodeURIComponent(providerId)}&model=${encodeURIComponent(model)}`)
+    // 上游说明书解析可能 hang：无超时的 fetch 会让面板永远停在"加载中"。20s 兜底落失败态。
+    const abort = new AbortController();
+    const abortTimer = setTimeout(() => abort.abort(), 20000);
+    const request = fetch(`/api/image-model-capabilities?provider_id=${encodeURIComponent(providerId)}&model=${encodeURIComponent(model)}`, {signal: abort.signal})
         .then(async response => {
             const data = await response.json().catch(() => ({}));
             if(!response.ok) throw new Error(data.detail || tr('smart.imageCapabilityFailed'));
@@ -4645,7 +4648,7 @@ async function ensureImageModelCapability(providerId, model){
             if(settings.provider_id === providerId && settings.model === model) renderDynamicParams({force:true});
             return failed;
         })
-        .finally(() => imageModelCapabilityRequests.delete(key));
+        .finally(() => { clearTimeout(abortTimer); imageModelCapabilityRequests.delete(key); });
     imageModelCapabilityRequests.set(key, request);
     return request;
 }
@@ -5085,17 +5088,23 @@ function dynamicParamsStateKey(){
 // 记住重渲染前哪个控件的弹层是打开的：pinned=点击药丸锁定，interacting=悬浮打开后点了里面的参数。
 // 重渲染会重建 DOM、丢掉这两个状态，所以渲染后要按原样恢复，否则点一下就收起来了。
 function openControlState(){
-    const el = dynamicParams?.querySelector('.smart-control.pinned, .smart-control.interacting');
-    const key = controlTypeKey(el);
-    if(!key) return null;
-    return { key, pinned: el.classList.contains('pinned'), interacting: el.classList.contains('interacting') };
+    // 可能同时开着多个弹层（模型菜单 + 参数面板）；只记第一个会让另一个在重渲染后收起。
+    const els = [...(dynamicParams?.querySelectorAll('.smart-control.pinned, .smart-control.interacting') || [])];
+    const states = els.map(el => {
+        const key = controlTypeKey(el);
+        if(!key) return null;
+        return { key, pinned: el.classList.contains('pinned'), interacting: el.classList.contains('interacting') };
+    }).filter(Boolean);
+    return states.length ? states : null;
 }
 function restoreOpenControl(state){
     if(!state) return;
-    const match = dynamicParams?.querySelector(`.smart-control.${state.key}`);
-    if(!match) return;
-    if(state.pinned) match.classList.add('pinned');
-    if(state.interacting) match.classList.add('interacting');
+    for(const item of Array.isArray(state) ? state : [state]){
+        const match = dynamicParams?.querySelector(`.smart-control.${item.key}`);
+        if(!match) continue;
+        if(item.pinned) match.classList.add('pinned');
+        if(item.interacting) match.classList.add('interacting');
+    }
 }
 function dynamicParamsScrollSnapshot(){
     if(!dynamicParams) return null;
@@ -24142,7 +24151,8 @@ function positionComposerForNode(node){
     if(!node) return;
     const rect = nodeRect(node);
     const gap = 14;
-    const cardW = 540;
+    // 与 CSS 的 .composer 宽度保持一致（单排底栏）；内联宽度会覆盖样式表，不能写死旧值。
+    const cardW = Math.min(960, Math.max(320, (window.innerWidth || 1200) - 48));
     composer.style.width = `${cardW}px`;
     composer.style.left = `${rect.x + rect.width / 2 - cardW / 2}px`;
     composer.style.top = `${rect.y + rect.height + gap}px`;
