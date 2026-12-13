@@ -13377,6 +13377,9 @@ function updateImageActionToolbar(){
             || (action === 'erase' && !canRemoveBackground)
             // 图层拆分节点只保留「图层拆分」入口，其余图片操作对它无意义。
             || (target && target.psdSource && action !== 'psd')
+            // SVG 图层入口只对 SVG 结果出现（普通 PNG 没有分组可切）。
+            // 脚本没加载或缓存了旧版时按「不可用」处理，不能让它把整条工具栏拖崩。
+            || (action === 'svg-layers' && (typeof isSvgMediaItem !== 'function' || !isSvgMediaItem(target?.item)))
         );
         button.disabled = !target || (action === 'upscale' && !upscaleModesAvailable());
     });
@@ -14378,6 +14381,11 @@ function runImageToolbarAction(action, mode){
     // 图层拆分：图片节点工具栏入口（smart-psd 节点上为重拆源图）。
     if(action === 'psd'){
         openPsdCreateDialog(node);
+        return;
+    }
+    // 分层 SVG 结果：画布内查看/显隐顶层分组并导出当前 SVG。
+    if(action === 'svg-layers'){
+        if(typeof openSvgLayersPanel === 'function') openSvgLayersPanel(node.id, index);
         return;
     }
     // 「更多」按钮：点击（触屏兜底）直接弹出「更多」下拉，菜单项再走本分发。

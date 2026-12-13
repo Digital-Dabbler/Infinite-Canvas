@@ -2693,6 +2693,44 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
     .psd-node-count{display:none}
 }
 
+/* 分层 SVG 查看器（静态 SVG 结果）：左侧整图预览、右侧图层显隐、底部导出当前 SVG。 */
+.svg-layers-modal{position:fixed;inset:0;z-index:96;display:none;align-items:center;justify-content:center;padding:18px;background:rgba(2,6,23,.62);backdrop-filter:blur(14px)}
+.svg-layers-modal.open{display:flex}
+.svg-layers-panel{width:min(1080px,100%);height:min(720px,100%);display:flex;flex-direction:column;min-height:0;background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:0 30px 90px rgba(0,0,0,.45);overflow:hidden;color:var(--text)}
+.svg-layers-head{flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:13px 16px;border-bottom:1px solid var(--line)}
+.svg-layers-head-icon{flex:0 0 auto;display:grid;place-items:center;width:30px;height:30px;border-radius:9px;background:var(--soft);color:var(--muted)}
+.svg-layers-head-icon i,.svg-layers-head-icon svg{width:16px;height:16px}
+.svg-layers-head-text{display:flex;flex-direction:column;gap:2px;min-width:0}
+.svg-layers-head-text strong{font-size:calc(14px * var(--canvas-font-scale,1));font-weight:800;white-space:nowrap}
+.svg-layers-head-text span{color:var(--muted);font-size:calc(11px * var(--canvas-font-scale,1));font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.svg-layers-close{margin-left:auto;flex:0 0 auto;width:34px;height:34px;display:grid;place-items:center;border:0;border-radius:10px;background:transparent;color:var(--muted);cursor:pointer}
+.svg-layers-close:hover{background:var(--soft);color:var(--text)}
+.svg-layers-close i,.svg-layers-close svg{width:17px;height:17px}
+.svg-layers-body{flex:1 1 auto;min-height:0;display:flex}
+.svg-layers-stage{flex:1 1 auto;min-width:0;min-height:0;display:grid;place-items:center;padding:18px;overflow:hidden;background-color:var(--soft);background-image:conic-gradient(from 90deg at 50% 50%,rgba(148,163,184,.16) 0 25%,transparent 0 50%,rgba(148,163,184,.16) 0 75%,transparent 0);background-size:22px 22px}
+.svg-layers-stage > svg{width:100%;height:100%;display:block;filter:drop-shadow(0 14px 34px rgba(0,0,0,.28))}
+.svg-layers-loading,.svg-layers-empty{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:calc(12px * var(--canvas-font-scale,1))}
+.svg-layers-loading i,.svg-layers-loading svg{width:16px;height:16px;animation:svgLayersSpin 1s linear infinite}
+@keyframes svgLayersSpin{to{transform:rotate(360deg)}}
+.svg-layers-side{flex:0 0 268px;display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--line);background:var(--card)}
+.svg-layers-side-head{flex:0 0 auto;padding:11px 14px;border-bottom:1px solid var(--line);color:var(--muted);font-size:calc(11px * var(--canvas-font-scale,1));font-weight:750}
+.svg-layers-list{flex:1 1 auto;min-height:0;overflow:auto;padding:7px;display:flex;flex-direction:column;gap:2px}
+.svg-layers-row{display:flex;align-items:center;gap:10px;padding:5px 6px;border-radius:10px;font-size:calc(12px * var(--canvas-font-scale,1));color:var(--text);transition:background .12s ease,opacity .12s ease}
+.svg-layers-row:hover{background:var(--soft)}
+.svg-layers-row.off{opacity:.45}
+.svg-layers-thumb{flex:0 0 40px;width:40px;height:40px;border-radius:8px;overflow:hidden;display:grid;place-items:center;background-color:var(--soft);background-image:linear-gradient(45deg,rgba(100,116,139,.18) 25%,transparent 25%),linear-gradient(-45deg,rgba(100,116,139,.18) 25%,transparent 25%),linear-gradient(45deg,transparent 75%,rgba(100,116,139,.18) 75%),linear-gradient(-45deg,transparent 75%,rgba(100,116,139,.18) 75%);background-size:10px 10px;background-position:0 0,0 5px,5px -5px,-5px 0;box-shadow:inset 0 0 0 1px rgba(148,163,184,.22)}
+.svg-layers-thumb img{width:100%;height:100%;object-fit:contain;display:block}
+.svg-layers-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.svg-layers-eye{flex:0 0 auto;width:30px;height:30px;display:grid;place-items:center;border:0;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer}
+.svg-layers-eye:hover{background:var(--soft);color:var(--text)}
+.svg-layers-eye i,.svg-layers-eye svg{width:15px;height:15px}
+.svg-layers-foot{flex:0 0 auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;border-top:1px solid var(--line)}
+.svg-layers-hint{flex:1 1 100%;color:var(--muted);font-size:calc(10.5px * var(--canvas-font-scale,1));line-height:1.45}
+.svg-layers-btn{-webkit-appearance:none;appearance:none;height:34px;padding:0 12px;border:1px solid var(--line);border-radius:9px;background:var(--card);color:var(--text);font-family:inherit;font-size:calc(11.5px * var(--canvas-font-scale,1));font-weight:750;cursor:pointer}
+.svg-layers-btn:hover{border-color:var(--strong)}
+.svg-layers-btn.primary{background:var(--strong);border-color:var(--strong);color:var(--strong-text)}
+.svg-layers-btn.primary:hover{filter:brightness(1.05)}
+
 /* —— RunningHub 参数面板：滑杆行、合成比例格、两级模型菜单（步骤②） —— */
 .cap-slider{display:flex;align-items:center;gap:8px;width:100%}
 .cap-slider input[type="range"]{flex:1;min-width:0;accent-color:var(--accent, #4299ff);height:18px}

@@ -990,5 +990,22 @@
         ,"smart.psd.merged": { zh: "已合并为新图片节点", en: "Merged into a new image node" }
         ,"smart.psd.mergeFailed": { zh: "合并失败", en: "Merge failed" }
         ,"smart.psd.saveAs": { zh: "重新导出并保存", en: "Re-export and save" }
+        ,"smart.svgLayers.action": { zh: "图层", en: "Layers" }
+        ,"smart.svgLayers.title": { zh: "分层 SVG", en: "Layered SVG" }
+        ,"smart.svgLayers.subtitle": { zh: "{n} 个图层 · 切换显隐预览", en: "{n} layers · toggle visibility" }
+        ,"smart.svgLayers.loading": { zh: "正在读取 SVG…", en: "Loading SVG…" }
+        ,"smart.svgLayers.loadFailed": { zh: "SVG 读取失败", en: "Failed to load SVG" }
+        ,"smart.svgLayers.noLayers": { zh: "这个 SVG 没有可切换的分组", en: "This SVG has no groups to toggle" }
+        ,"smart.svgLayers.background": { zh: "背景", en: "Background" }
+        ,"smart.svgLayers.titleLayer": { zh: "标题", en: "Title" }
+        ,"smart.svgLayers.subtitleLayer": { zh: "副标题", en: "Subtitle" }
+        ,"smart.svgLayers.text": { zh: "文字", en: "Text" }
+        ,"smart.svgLayers.subject": { zh: "主体", en: "Subject" }
+        ,"smart.svgLayers.layerN": { zh: "图层 {n}", en: "Layer {n}" }
+        ,"smart.svgLayers.toggle": { zh: "显示 / 隐藏图层", en: "Show or hide layer" }
+        ,"smart.svgLayers.showAll": { zh: "全部显示", en: "Show all" }
+        ,"smart.svgLayers.exportSvg": { zh: "导出 SVG", en: "Export SVG" }
+        ,"smart.svgLayers.exportHint": { zh: "导出当前显示；隐藏图层会保留", en: "Exports the current view; hidden layers are kept" }
+        ,"smart.svgLayers.close": { zh: "关闭", en: "Close" }
     });
 })();
