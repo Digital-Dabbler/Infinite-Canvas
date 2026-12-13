@@ -92,6 +92,7 @@ Infinite Canvas 是局域网、多用户、本地优先的 AI 创作工作台，
 
 - **开工先看状态**：运行 `git status --short --branch` 与 `git diff --stat`。保留工作区已有用户改动，**禁止** `git reset --hard`、`git checkout --` 或 `git add .`。
 - **绝不提交运行时与敏感文件**：`API/.env`、`data/*.json`、`data/canvases/`、`data/usage_audit/`、`assets/`、`output/`、生成媒体及 HTML 中单纯的 `?v=` 缓存戳噪声；同一 HTML 含功能改动时按 hunk 精确暂存。
+- **改前端界面前后**：对照 `docs/UI自查清单.md` 过一遍（35 条检查点 + 交付前总检）。重点看三类高发问题：浮层层级（z-index 阶层、层叠上下文、`fixed` 浮层定位）、异步终态（禁止永久「加载中」）、重渲染后的状态恢复（弹层、滚动位置）。`position: fixed` 浮层截不进整面板截图，只能做 DOM 检查的部分须在交付说明里写明，不得写成「已验收」。
 - **测试与验证（按改动范围执行）**：
   ```powershell
   # Python 语法（不导入 main.py）
