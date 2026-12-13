@@ -4272,6 +4272,74 @@ function syncImageModelForCurrentInputs(node=imageModelSelectionNode()){
     if(nextModel) rememberImageModelForMode(settings.provider_id, hasReference, nextModel);
     return {...selection, changed:true};
 }
+// RunningHub 模型菜单按节点输入图硬过滤：无图只列文生图，有图只列图生图/编辑。
+// 推断不出任务的模型两种状态都保留，避免误藏可用模型（与 RhModelNames 同一条规则）。
+function runningHubImageSelected(){
+    return settings.engine === 'api'
+        && settings.apiKind !== 'video'
+        && String(settings.provider_id || '').trim().toLowerCase() === 'runninghub'
+        && Boolean(runningHubProvider());
+}
+function rhInputReferenceImages(node=imageModelSelectionNode()){
+    return node ? imageRefsOnly(defaultReferenceImagesFor(node)) : [];
+}
+function rhModelDisplayInfo(model){
+    const rh = window.RhModelNames;
+    if(!rh) return null;
+    const provider = runningHubProvider() || {};
+    const configuredNames = provider.model_names && typeof provider.model_names === 'object' ? provider.model_names : {};
+    return rh.display(model, configuredNames[model]);
+}
+function rhImageModelsForCurrentInputs(models, node=imageModelSelectionNode()){
+    const rh = window.RhModelNames;
+    const hasReference = rhInputReferenceImages(node).length > 0;
+    if(!rh || typeof rh.taskAllowed !== 'function') return {models: models || [], hasReference};
+    const filtered = (models || []).filter(model => {
+        const info = rhModelDisplayInfo(model);
+        return !info || rh.taskAllowed(info.task, hasReference);
+    });
+    return {models:filtered, hasReference};
+}
+function syncRhImageModelForCurrentInputs(node=imageModelSelectionNode(), notify=false){
+    if(!runningHubImageSelected()) return {models:[], hasReference:false, changed:false};
+    const selection = rhImageModelsForCurrentInputs(providerImageModels(settings.provider_id), node);
+    const {models, hasReference} = selection;
+    if(models.includes(settings.model)){
+        rememberImageModelForMode(settings.provider_id, hasReference, settings.model);
+        return {...selection, changed:false};
+    }
+    // 没有兼容模型时保留当前选择，菜单显示空状态，不把模型清空。
+    if(!models.length) return {...selection, changed:false};
+    const remembered = rememberedImageModelForMode(settings.provider_id, hasReference);
+    const nextModel = models.includes(remembered) ? remembered : models[0];
+    if(nextModel === settings.model) return {...selection, changed:false};
+    settings.model = nextModel;
+    settings.imageCapabilityKey = '';
+    settings.imageCapabilitySize = '';
+    settings.imageCapabilityWidth = '';
+    settings.imageCapabilityHeight = '';
+    settings.imageModelParams = {};
+    rememberImageModelForMode(settings.provider_id, hasReference, nextModel);
+    if(notify){
+        const info = rhModelDisplayInfo(nextModel);
+        toast(tr(hasReference ? 'smart.modelSwitchedImage' : 'smart.modelSwitchedText')
+            .replace('{model}', info?.label || nextModel));
+    }
+    return {...selection, changed:true};
+}
+// 参考图增减会翻转换模型：首次同步静默收敛，之后切换才提示，避免打开旧画布就弹 toast。
+let _rhLastReferenceMode = null;
+function syncRhModelForRefs(node=imageModelSelectionNode()){
+    if(!runningHubImageSelected()){
+        _rhLastReferenceMode = null;
+        return {changed:false};
+    }
+    const hasReference = rhInputReferenceImages(node).length > 0;
+    const firstSync = _rhLastReferenceMode === null;
+    const modeChanged = !firstSync && _rhLastReferenceMode !== hasReference;
+    _rhLastReferenceMode = hasReference;
+    return syncRhImageModelForCurrentInputs(node, modeChanged);
+}
 // 即梦 image_upscale 支持的放大分辨率（与后端 JIMENG_UPSCALE_RESOLUTIONS 保持一致）
 const JIMENG_UPSCALE_RESOLUTIONS = ['2k', '4k', '8k'];
 function jimengImageProviderId(){
@@ -5487,14 +5555,14 @@ function renderMsFlatCapabilitySections(capability){
 function renderApiParams(){
     const providers = imageProviders();
     if(!settings.provider_id || !providers.some(p => p.id === settings.provider_id)) settings.provider_id = providers[0]?.id || '';
-    // RunningHub 的家族/档位菜单是用户显式选择：文生图/图生图档都保留在列表里，
-    // 不做"没挂参考图就静默回退到上一个模型"的输入模式过滤（其他平台保持原行为）。
+    // RunningHub 也按输入图过滤模型：没挂参考图只给文生图，挂了只给图生图/编辑。
     const rhProviderSelected = String(settings.provider_id || '').trim().toLowerCase() === 'runninghub';
     const inputSelection = rhProviderSelected
-        ? { models: providerImageModels(settings.provider_id), hasReference: imageModelUsesReferenceInput(), changed:false }
+        ? syncRhImageModelForCurrentInputs()
         : syncImageModelForCurrentInputs();
     const models = filterJimengImageModels(inputSelection.models);
-    if(!settings.model || !models.includes(settings.model)) settings.model = models[0] || '';
+    // 没有兼容模型时保留当前选择（菜单显示空状态），不把模型清空。
+    if(!settings.model || (!models.includes(settings.model) && models.length)) settings.model = models[0] || '';
     const runningHub = isRunningHubVideoProvider(settings.provider_id);
     const capabilityKey = imageCapabilityCacheKey(settings.provider_id, settings.model);
     const capability = currentImageModelCapability();
@@ -5931,27 +5999,51 @@ function renderModelControl(models){
     const rhProviderId = settings.apiKind === 'video' ? settings.videoProvider : settings.provider_id;
     const rh = settings.engine === 'api' && String(rhProviderId || '').trim().toLowerCase() === 'runninghub' ? window.RhModelNames : null;
     if(rh){
-        // 两级菜单：左家族、右档位；过滤框跨家族命中时平铺结果；推荐标记来自管理员治理。
+        // 按节点输入图硬过滤：无图只列文生图，有图只列图生图/编辑；
+        // 推断不出任务的模型两种状态都保留（RhModelNames.taskAllowed 同一条规则）。
         const provider = runningHubProvider() || {};
         const configuredNames = provider.model_names && typeof provider.model_names === 'object' ? provider.model_names : {};
-        const groups = rh.group(models, configuredNames);
+        const hasReference = rhInputReferenceImages().length > 0;
+        const referenceCount = rhInputReferenceImages().length;
+        const groups = typeof rh.compatibleGroups === 'function'
+            ? rh.compatibleGroups(models, configuredNames, hasReference)
+            : rh.group(models, configuredNames);
         const recommended = new Set(Array.isArray(provider.recommended_models) ? provider.recommended_models : []);
         const filter = String(rhMenuFilter || '').trim().toLowerCase();
-        const match = info => !filter || info.label.toLowerCase().includes(filter) || info.id.toLowerCase().includes(filter);
+        const match = info => !filter
+            || info.label.toLowerCase().includes(filter)
+            || info.id.toLowerCase().includes(filter)
+            || String(info.taskLabel || '').toLowerCase().includes(filter);
         let activeFamily = rhMenuFamily;
         if(!groups.some(group => group.family === activeFamily)) activeFamily = groups[0]?.family || '';
         const active = groups.find(group => group.family === activeFamily);
         const hits = filter ? groups.flatMap(group => group.items.filter(match)) : (active?.items || []).filter(match);
-        const listHtml = hits.map(info => `<button type="button" class="direct-option ${info.id === settings.model ? 'active' : ''}" data-smart-param="model" data-smart-value="${escapeAttr(info.id)}"><span>${escapeHtml(info.label)}</span>${recommended.has(info.id) ? `<small class="rh-recommended">${escapeHtml(tr('smart.recommended'))}</small>` : ''}${info.taskLabel ? `<small>${escapeHtml(info.taskLabel)}</small>` : ''}</button>`).join('');
+        const modelRow = info => `<button type="button" class="rh-model-row ${info.id === settings.model ? 'active' : ''}" data-smart-param="model" data-smart-value="${escapeAttr(info.id)}" title="${escapeAttr(info.id)}">
+            <span class="rh-model-row-text"><span class="rh-model-name">${escapeHtml(info.label)}</span><span class="rh-model-meta">${escapeHtml(info.taskLabel || info.id)}</span></span>
+            ${recommended.has(info.id) ? `<span class="rh-model-badge">${escapeHtml(tr('smart.recommended'))}</span>` : ''}
+            <span class="rh-model-check" aria-hidden="true"><i data-lucide="check"></i></span>
+        </button>`;
+        const listHtml = hits.length ? hits.map(modelRow).join('') : `<div class="rh-model-empty">${escapeHtml(tr(filter ? 'smart.modelFilterEmpty' : 'smart.noImageModel'))}</div>`;
+        const familyHtml = groups.length
+            ? groups.map(group => `<button type="button" class="rh-family-option ${!filter && group.family === activeFamily ? 'active' : ''}" data-rh-family="${escapeAttr(group.family)}"><span class="rh-family-name">${escapeHtml(group.familyLabel)}</span><span class="rh-family-count">${group.items.length}</span></button>`).join('')
+            : `<div class="rh-model-empty">${escapeHtml(tr('smart.noImageModel'))}</div>`;
+        const contextText = hasReference
+            ? tr('smart.modelContextImage').replace('{count}', String(referenceCount))
+            : tr('smart.modelContextText');
         const currentLabel = rh.display(settings.model, configuredNames[settings.model]).label;
         return `<div class="smart-control model-control">
             <button class="smart-pill" type="button"><i data-lucide="sparkles"></i><span class="sub">${escapeHtml(currentLabel || tr('smart.model'))}</span></button>
             <div class="smart-popover compact-popover rh-model-popover">
                 <div class="smart-popover-title">${escapeHtml(tr('smart.imageModel'))}</div>
-                <input class="rh-model-filter" type="text" data-rh-model-filter value="${escapeAttr(rhMenuFilter)}" placeholder="${escapeAttr(tr('smart.modelFilterPlaceholder'))}">
+                <div class="rh-model-context"><i data-lucide="${hasReference ? 'image' : 'sparkles'}"></i><span>${escapeHtml(contextText)}</span></div>
+                <div class="rh-model-search">
+                    <i data-lucide="search"></i>
+                    <input class="rh-model-filter" type="text" data-rh-model-filter value="${escapeAttr(rhMenuFilter)}" placeholder="${escapeAttr(tr('smart.modelFilterPlaceholder'))}">
+                    ${rhMenuFilter ? `<button type="button" class="rh-model-search-clear" data-rh-model-filter-clear title="${escapeAttr(tr('smart.modelFilterClear'))}" aria-label="${escapeAttr(tr('smart.modelFilterClear'))}"><i data-lucide="x"></i></button>` : ''}
+                </div>
                 <div class="rh-model-menu">
-                    <div class="rh-model-families">${groups.map(group => `<button type="button" class="rh-family-option ${!filter && group.family === activeFamily ? 'active' : ''}" data-rh-family="${escapeAttr(group.family)}"><span>${escapeHtml(group.familyLabel)}</span><i data-lucide="chevron-right"></i></button>`).join('')}</div>
-                    <div class="model-list rh-model-tiers">${listHtml || `<div class="muted-note">${escapeHtml(tr('smart.noImageModel'))}</div>`}</div>
+                    <div class="rh-model-families">${familyHtml}</div>
+                    <div class="model-list rh-model-tiers">${listHtml}</div>
                 </div>
             </div>
         </div>`;
@@ -7201,6 +7293,40 @@ function bindDynamicParams(){
             if(again){
                 again.focus();
                 again.setSelectionRange(again.value.length, again.value.length);
+            }
+        };
+        input.onkeydown = event => {
+            if(event.key === 'ArrowDown'){
+                event.preventDefault();
+                dynamicParams.querySelector('.rh-model-row')?.focus();
+            } else if(event.key === 'Escape'){
+                event.preventDefault();
+                input.closest('.smart-control')?.classList.remove('pinned', 'interacting');
+            }
+        };
+    });
+    dynamicParams.querySelectorAll('[data-rh-model-filter-clear]').forEach(btn => {
+        btn.onclick = event => {
+            event.preventDefault();
+            event.stopPropagation();
+            rhMenuFilter = '';
+            renderDynamicParams({force:true});
+            dynamicParams.querySelector('[data-rh-model-filter]')?.focus();
+        };
+    });
+    const rhModelRows = [...dynamicParams.querySelectorAll('.rh-model-row')];
+    rhModelRows.forEach((row, index) => {
+        row.onkeydown = event => {
+            if(event.key === 'ArrowDown'){
+                event.preventDefault();
+                rhModelRows[Math.min(index + 1, rhModelRows.length - 1)]?.focus();
+            } else if(event.key === 'ArrowUp'){
+                event.preventDefault();
+                if(index === 0) dynamicParams.querySelector('[data-rh-model-filter]')?.focus();
+                else rhModelRows[index - 1]?.focus();
+            } else if(event.key === 'Escape'){
+                event.preventDefault();
+                row.closest('.smart-control')?.classList.remove('pinned', 'interacting');
             }
         };
     });
@@ -24310,8 +24436,16 @@ function renderInputThumbsRow(node){
     if(!inputThumbsRow) return;
     const restoredSettings = activeComposerNode()?.id === node?.id && restoreSmartGenerationSettingsMemory(node);
     if(restoredSettings) scheduleDynamicParamsRefresh(80);
-    const imageModelSelection = syncImageModelForCurrentInputs(node);
-    if(imageModelSelection.changed) scheduleDynamicParamsRefresh(80);
+    const rhModelSync = runningHubImageSelected();
+    const imageModelSelection = rhModelSync ? syncRhModelForRefs(node) : syncImageModelForCurrentInputs(node);
+    if(imageModelSelection.changed){
+        if(rhModelSync){
+            persistActiveSmartSettings();
+            rememberRecentSmartSettings(settings, activeSettingsSubject());
+            scheduleSave();
+        }
+        scheduleDynamicParamsRefresh(80);
+    }
     const videoModelSelection = syncVideoModelForCurrentInputs(node);
     if(videoModelSelection.changed) scheduleDynamicParamsRefresh(80);
     syncJimengModelPillForRefs();

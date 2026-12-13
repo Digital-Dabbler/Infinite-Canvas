@@ -56,6 +56,7 @@
         'official-stable': '官方稳定版',
         'channel-low-price': '低价渠道版',
         'stable-token': '',
+        'economy': '经济版',
         'low-price': '低价版',
         'official': '官方版',
     };
@@ -71,6 +72,20 @@
         'hunyuan', 'doubao', 'jimeng',
     ];
 
+    // 任务类型推断：面板按节点输入图决定只列文生图还是图生图/编辑，
+    // 除路径段外还要认「Luma uni-1 Text to Image」这类自然语言命名。
+    const TASK_PATTERNS = [
+        ['image-edit', /(image[\s_-]*edit|image[\s_-]*editor|图片编辑|图像编辑)/i],
+        ['image-to-image', /(image[\s_-]*to[\s_-]*(image|img)|img[\s_-]*to[\s_-]*img|i2i|图生图)/i],
+        ['text-to-image', /(text[\s_-]*to[\s_-]*(image|img)|txt[\s_-]*to[\s_-]*(image|img)|t2i|文生图)/i],
+    ];
+    function inferTask(text){
+        const value = String(text || '');
+        for(const [task, pattern] of TASK_PATTERNS){
+            if(pattern.test(value)) return task;
+        }
+        return '';
+    }
     function splitId(id){
         return String(id || '').trim().split('/').filter(Boolean);
     }
@@ -116,7 +131,16 @@
                 }
             }
         }
+        if(!task) task = inferTask(id);
         return { family, variant, channel, task };
+    }
+    // 配置名如果是原始 ID（注册表自动填充的 display_name），回退到可读名；
+    // 管理员手写的中文名仍优先，测试锁定这一条。
+    function isRawConfiguredName(name, id){
+        const text = String(name || '').trim();
+        if(!text) return false;
+        if(text === String(id || '').trim()) return true;
+        return text.includes('/');
     }
     function tierLabelOf(parts){
         const variantLabel = parts.variant ? (VARIANT_LABELS[parts.variant] || parts.variant) : '';
@@ -134,16 +158,19 @@
     function display(id, configuredName){
         const raw = String(id || '').trim();
         const parts = parse(raw);
+        if(!parts.task) parts.task = inferTask(configuredName);
         const familyLabel = familyLabelOf(raw);
         const tier = tierLabelOf(parts);
         const taskLabel = TASK_LABELS[parts.task] || '';
         const autoLabel = tier ? `${familyLabel}-${tier}` : familyLabel;
-        const label = String(configuredName || '').trim() || autoLabel;
+        const custom = String(configuredName || '').trim();
+        const label = custom && !isRawConfiguredName(custom, raw) ? custom : autoLabel;
         return {
             id: raw,
             family: parts.family,
             familyLabel,
             tierLabel: tier,
+            task: parts.task,
             taskLabel,
             label,
             autoLabel,
@@ -170,5 +197,18 @@
         groups.sort((a, b) => rank(a.family) - rank(b.family));
         return groups;
     }
-    return { FAMILY_LABELS, VARIANT_LABELS, CHANNEL_LABELS, TASK_LABELS, FAMILY_ORDER, display, group, parse };
+    // 按节点是否已有输入图筛选任务类型：无图只给文生图，有图只给图生图/编辑；
+    // 推断不出任务的模型两种状态都保留，避免误藏可用模型。
+    function taskAllowed(task, hasReferenceInput){
+        if(!task) return true;
+        return hasReferenceInput
+            ? (task === 'image-to-image' || task === 'image-edit')
+            : task === 'text-to-image';
+    }
+    function compatibleGroups(models, configuredNames, hasReferenceInput){
+        return group(models, configuredNames)
+            .map(entry => ({ ...entry, items: entry.items.filter(info => taskAllowed(info.task, hasReferenceInput)) }))
+            .filter(entry => entry.items.length);
+    }
+    return { FAMILY_LABELS, VARIANT_LABELS, CHANNEL_LABELS, TASK_LABELS, FAMILY_ORDER, display, group, parse, inferTask, taskAllowed, compatibleGroups, isRawConfiguredName };
 });

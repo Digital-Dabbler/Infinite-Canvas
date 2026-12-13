@@ -132,4 +132,38 @@ test('naming: configured name wins, unknown families never hidden', () => {
     assert.strictEqual(groups[groups.length - 1].family, 'brand-new-model');
 });
 
+test('naming: raw configured IDs fall back to readable labels, custom names win', () => {
+    const rawName = 'RH gpt-image-2.5/flare/image-to-image/economy';
+    const info = names.display('gpt-image-2.5/flare/image-to-image/economy', rawName);
+    assert.strictEqual(info.label, '全能图片G2.5-极速版·经济版');
+    assert.strictEqual(info.task, 'image-to-image');
+    assert.strictEqual(info.taskLabel, '图生图');
+    // 管理员手写的中文名仍然优先。
+    assert.strictEqual(names.display('gpt-image-2.5/flare/image-to-image/economy', '我的极速图生图').label, '我的极速图生图');
+});
+
+test('naming: task inferred from natural-language model names', () => {
+    assert.strictEqual(names.display('Luma uni-1 Text to Image').task, 'text-to-image');
+    assert.strictEqual(names.display('Luma uni-1 Image to Image').task, 'image-to-image');
+    assert.strictEqual(names.display('Luma uni-1 Image Edit').task, 'image-edit');
+    assert.strictEqual(names.display('brand-new-model').task, '');
+});
+
+test('compatible groups filter by input images, unknown task stays visible', () => {
+    const models = [
+        'gpt-image-2.5/flare/text-to-image/stable-token',
+        'gpt-image-2.5/flare/image-to-image/stable-token',
+        'gpt-image-2.5/flare/image-to-image/economy',
+        'brand-new-model',
+    ];
+    const textOnly = names.compatibleGroups(models, {}, false);
+    const textItems = textOnly.flatMap(group => group.items);
+    assert.deepStrictEqual(textItems.map(info => info.id), ['gpt-image-2.5/flare/text-to-image/stable-token', 'brand-new-model']);
+    assert.ok(textItems.every(info => info.task === 'text-to-image' || !info.task));
+    const withImage = names.compatibleGroups(models, {}, true);
+    const imageItems = withImage.flatMap(group => group.items);
+    assert.deepStrictEqual(imageItems.map(info => info.id), ['gpt-image-2.5/flare/image-to-image/stable-token', 'gpt-image-2.5/flare/image-to-image/economy', 'brand-new-model']);
+    assert.ok(imageItems.every(info => info.task === 'image-to-image' || info.task === 'image-edit' || !info.task));
+});
+
 console.log(`\n${passed} tests passed`);
