@@ -2650,3 +2650,16 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
 .rh-family-option i{width:12px;height:12px;opacity:.5}
 .rh-model-tiers{overflow-y:auto;max-height:320px}
 .rh-recommended{color:var(--accent, #4299ff);border:1px solid currentColor;border-radius:4px;padding:0 4px;font-size:10px;margin-left:6px}
+/* —— 生成面板布局与交互（2026-12-13 用户验收）：加宽到参考图的一排式底栏；浮层改为点击打开 —— */
+/* 520px 时底栏控件被迫折行（模型/参数/工具/计数/费用/发送散成多排）。参考官方画布约 900+px 一排铺满。 */
+.composer{width:min(960px, calc(100vw - 48px));}
+.composer .param-row{flex-wrap:nowrap;}
+.composer .param-row .smart-control{flex:0 1 auto;min-width:0;}
+.composer .composer-actions{flex-wrap:nowrap;}
+/* 鼠标路过不再弹层：只保留点击锁定(pinned)、层内操作(interacting)与键盘焦点(focus-within)三种打开方式，
+   避免悬浮弹层盖住真正要点的目标。特异性高于通用 :hover 规则，故放在文件末尾覆盖。 */
+.composer .smart-control:hover .smart-popover{opacity:0;visibility:hidden;pointer-events:none;transform:translate(-50%, 4px);}
+.composer .smart-control.pinned .smart-popover,
+.composer .smart-control.interacting .smart-popover,
+.composer .smart-control:focus-within .smart-popover{opacity:1;visibility:visible;pointer-events:auto;transform:translate(-50%, 0);}
+@media (max-width:760px){ .composer .param-row{flex-wrap:wrap;} }
