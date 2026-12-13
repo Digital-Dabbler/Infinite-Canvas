@@ -137,6 +137,8 @@ body.smart-canvas-panning iframe { pointer-events:none !important; }
 .image-upscale-menu::before { content:""; position:absolute; left:0; right:0; top:-10px; height:10px; }
 .image-upscale-menu.open { display:flex; }
 .image-upscale-menu-title { padding:2px 8px 4px; color:var(--faint); font-size:calc(9.5px * var(--canvas-font-scale, 1)); line-height:1.2; font-weight:600; letter-spacing:.06em; text-transform:uppercase; }
+.image-upscale-menu-subtitle { margin:5px 8px 1px; color:var(--faint); font-size:calc(9px * var(--canvas-font-scale, 1)); line-height:1.2; font-weight:650; }
+.image-upscale-menu-title + .image-upscale-menu-subtitle { margin-top:0; }
 .upscale-mode-option { min-height:30px; padding:5px 8px; border-radius:8px; display:flex; align-items:center; gap:7px; color:var(--muted); background:transparent; border:1px solid transparent; font-size:calc(11px * var(--canvas-font-scale, 1)); line-height:1.2; font-weight:800; text-align:left; white-space:nowrap; cursor:pointer; transition:background .14s ease,color .14s ease,border-color .14s ease,transform .14s ease; }
 .upscale-mode-option svg { width:15px; height:15px; flex:0 0 auto; }
 .upscale-mode-option:hover:not(:disabled) { background:var(--soft); border-color:var(--line); color:var(--text); transform:translateY(-1px); }

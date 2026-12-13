@@ -8260,7 +8260,7 @@ def looks_like_generated_image_url(value):
     if text.startswith("data:image/"):
         return True
     clean = text.split("?", 1)[0].split("#", 1)[0].lower()
-    return text.startswith(("http://", "https://", "/output/", "/assets/")) and re.search(r"\.(png|jpe?g|webp|gif|bmp|tiff?)$", clean)
+    return text.startswith(("http://", "https://", "/output/", "/assets/")) and re.search(r"\.(png|jpe?g|webp|gif|bmp|tiff?|svg)$", clean)
 
 def looks_like_image_base64(value):
     text = str(value or "").strip()
@@ -15295,7 +15295,10 @@ async def save_ai_image_to_output(image_data, prefix="online_", category="output
     path = output_path_for(filename, category)
     if image_data["type"] == "b64":
         mime_type = str(image_data.get("mime_type") or "").lower()
-        if "jpeg" in mime_type or "jpg" in mime_type:
+        if "svg" in mime_type:
+            filename = filename[:-4] + ".svg"
+            path = output_path_for(filename, category)
+        elif "jpeg" in mime_type or "jpg" in mime_type:
             filename = filename[:-4] + ".jpg"
             path = output_path_for(filename, category)
         elif "webp" in mime_type:
@@ -15308,13 +15311,17 @@ async def save_ai_image_to_output(image_data, prefix="online_", category="output
     if value.startswith("/output/") or value.startswith("/assets/"):
         return value
     value = rewrite_runninghub_file_url(value)
+    url_ext = os.path.splitext(str(value).split("?", 1)[0].split("#", 1)[0])[1].lower()
     try:
         timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
             response = await client.get(value)
             response.raise_for_status()
             content_type = response.headers.get("Content-Type", "")
-            if "jpeg" in content_type or "jpg" in content_type:
+            if "svg" in content_type or url_ext == ".svg":
+                filename = filename[:-4] + ".svg"
+                path = output_path_for(filename, category)
+            elif "jpeg" in content_type or "jpg" in content_type:
                 filename = filename[:-4] + ".jpg"
                 path = output_path_for(filename, category)
             elif "webp" in content_type:
@@ -16855,7 +16862,7 @@ def runninghub_local_asset_path(url):
 def runninghub_output_ext(remote, content_type=""):
     tail = str(remote or "").split("?", 1)[0].split("#", 1)[0]
     ext = os.path.splitext(tail)[1].lower().strip(".")
-    allowed = {"png","jpg","jpeg","webp","gif","bmp","mp4","webm","mov","m4v","mkv","mp3","wav","ogg","m4a","flac","aac"}
+    allowed = {"png","jpg","jpeg","webp","gif","bmp","svg","mp4","webm","mov","m4v","mkv","mp3","wav","ogg","m4a","flac","aac"}
     if ext in allowed:
         return ext
     ct = str(content_type or "").lower()
@@ -16873,6 +16880,8 @@ def runninghub_output_ext(remote, content_type=""):
         return "ogg"
     if "webp" in ct:
         return "webp"
+    if "svg" in ct:
+        return "svg"
     if "jpeg" in ct:
         return "jpg"
     return "png"
@@ -17586,6 +17595,7 @@ RUNNINGHUB_OPTION_LABELS_ZH = {
     "background": {"auto": "自动", "transparent": "透明", "opaque": "不透明"},
     "complexity": {"auto": "自动", "low": "低", "medium": "中等", "high": "高"},
     "moderation": {"auto": "自动", "low": "低", "medium": "中等", "high": "高"},
+    "thinkinglevel": {"minimal": "快速", "medium": "标准", "high": "深入"},
     "reasoninglevel": {"low": "低", "medium": "中", "high": "高"},
     "svgreasoningeffort": {"low": "低", "medium": "中", "high": "高"},
 }
@@ -19250,6 +19260,110 @@ async def generate_runninghub_provider_image(
                     detail=runninghub_prompt_payload_error(raw, provider, model)
                     or f"RunningHub 未返回 taskId 或图片结果：{raw}",
                 )
+        result = await wait_for_runninghub_image_task(client, provider, task_id)
+        return runninghub_extract_image(result), result
+
+# 放大模型：即梦智能超清（原即梦 CLI 放大已切换到这里）与 Nano Banana 3 放大。
+# 两者都是“无提示词”的标准模型端点，各自声明 imageUrl(s) + resolution。
+RUNNINGHUB_UPSCALE_MODEL_JIMENG = "bytedance/jimeng-seed3-tilesr/image-upscale"
+RUNNINGHUB_UPSCALE_MODEL_NANO_BANANA_3 = "nano banana 3/upscale/stable-token"
+RUNNINGHUB_JIMENG_UPSCALE_MAX_EDGE = 4096
+
+def runninghub_is_upscale_model(model):
+    return str(model or "").strip() in {
+        RUNNINGHUB_UPSCALE_MODEL_JIMENG,
+        RUNNINGHUB_UPSCALE_MODEL_NANO_BANANA_3,
+    }
+
+def runninghub_upscale_resolution_value(field, resolution_type):
+    """把前端档位（2k/4K/8K）对齐到模型声明的枚举值。"""
+    options = runninghub_schema_options(field)
+    wanted = str(resolution_type or "").strip().lower()
+    for option in options:
+        if option.lower() == wanted:
+            return option
+    default = str((field or {}).get("defaultValue") or "").strip()
+    if default:
+        return default
+    return options[0] if options else str(resolution_type or "")
+
+def runninghub_prepare_jimeng_upscale_source(url):
+    """即梦智能超清只收 JPEG/PNG、≤4096 单边；先把本地图统一成 JPEG 再上传。"""
+    path = output_file_from_url(url)
+    if not path or not os.path.exists(path):
+        return url
+    try:
+        with Image.open(path) as source:
+            source.load()
+            image = source
+            if max(image.width, image.height) > RUNNINGHUB_JIMENG_UPSCALE_MAX_EDGE:
+                scale = RUNNINGHUB_JIMENG_UPSCALE_MAX_EDGE / max(image.width, image.height)
+                image = image.resize(
+                    (max(1, round(image.width * scale)), max(1, round(image.height * scale))),
+                    Image.LANCZOS,
+                )
+            if image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info):
+                rgba = image.convert("RGBA")
+                background = Image.new("RGB", rgba.size, (255, 255, 255))
+                background.paste(rgba, mask=rgba.split()[-1])
+                image = background
+            else:
+                image = image.convert("RGB")
+        filename = f"rh_upscale_{uuid.uuid4().hex[:10]}.jpg"
+        output_path = output_path_for(filename, "output")
+        image.save(output_path, format="JPEG", quality=90)
+        return output_url_for(filename, "output")
+    except Exception:
+        return url
+
+async def generate_runninghub_upscale_image(model, image_refs, resolution_type, provider):
+    """调用 RunningHub 标准模型放大端点（即梦智能超清 / Nano Banana 3）。"""
+    model_def = await runninghub_model_definition(provider, model)
+    params = model_def.get("params") or []
+    endpoint = runninghub_task_endpoint(provider, model_def.get("endpoint") or model)
+    image_field = runninghub_schema_field(params, "imageUrl", "imageUrls", "image_url", "image_urls")
+    if not image_field:
+        raise HTTPException(status_code=502, detail="当前放大模型没有声明图片输入字段。")
+    image_key = str(image_field.get("fieldKey") or "imageUrls")
+    multiple = runninghub_schema_is_multiple(image_field)
+    resolution_field = runninghub_schema_field(params, "resolution")
+    resolution_value = runninghub_upscale_resolution_value(resolution_field, resolution_type) if resolution_field else ""
+    refs = [ref for ref in (image_refs or []) if (ref.get("url") if isinstance(ref, dict) else ref)][:14]
+    if not refs:
+        raise HTTPException(status_code=400, detail="请先选择要放大的图片")
+    async with httpx.AsyncClient(timeout=httpx.Timeout(connect=20.0, read=1800.0, write=180.0, pool=20.0)) as client:
+        uploaded = []
+        for ref in refs:
+            source = dict(ref) if isinstance(ref, dict) else {"url": ref}
+            original_url = source.get("url")
+            if model == RUNNINGHUB_UPSCALE_MODEL_JIMENG:
+                source["url"] = runninghub_prepare_jimeng_upscale_source(source.get("url"))
+            value = await runninghub_upload_reference(client, provider, source, expected_kind="image")
+            if source.get("url") != original_url:
+                converted_path = output_file_from_url(source.get("url"))
+                if converted_path:
+                    try:
+                        os.remove(converted_path)
+                    except OSError:
+                        pass
+            if value:
+                uploaded.append(value)
+        if not uploaded:
+            raise HTTPException(status_code=502, detail="RunningHub 放大素材上传失败。")
+        body = {image_key: uploaded if multiple else uploaded[0]}
+        if resolution_value:
+            body["resolution"] = resolution_value
+        runninghub_apply_schema_defaults(body, params, skip_keys={image_key})
+        response = await client.post(endpoint, headers=runninghub_json_headers(provider), json=body)
+        try:
+            raw = response.json()
+        except Exception:
+            raw = {"message": response.text}
+        if response.status_code >= 400:
+            raise HTTPException(status_code=502, detail=f"RunningHub 放大提交失败：{raw}")
+        task_id = runninghub_extract_task_id(raw)
+        if not task_id:
+            raise HTTPException(status_code=502, detail=f"RunningHub 未返回 taskId：{raw}")
         result = await wait_for_runninghub_image_task(client, provider, task_id)
         return runninghub_extract_image(result), result
 
@@ -22998,14 +23112,22 @@ async def build_online_image_result(payload: OnlineImageRequest, api_profile_id=
     count = max(1, min(8, int(payload.n or 1)))
     operation = str(getattr(payload, "operation", "") or "").strip().lower()
     if operation == "upscale":
-        if not is_jimeng_provider(provider):
-            raise HTTPException(status_code=400, detail="图片放大目前仅支持即梦（Dreamina）平台")
+        if is_runninghub_provider(provider):
+            if not runninghub_is_upscale_model(model):
+                raise HTTPException(status_code=400, detail="当前 RunningHub 模型不支持图片放大。")
+        elif not is_jimeng_provider(provider):
+            raise HTTPException(status_code=400, detail="图片放大目前仅支持即梦或 RunningHub 平台")
         if not image_refs:
             raise HTTPException(status_code=400, detail="请先选择要放大的图片")
         count = 1
     async def generate_one():
         if operation == "upscale":
-            image_data, raw_item = await generate_jimeng_upscale_image(image_refs, payload.resolution_type)
+            if is_runninghub_provider(provider):
+                image_data, raw_item = await generate_runninghub_upscale_image(
+                    model, image_refs, payload.resolution_type, provider
+                )
+            else:
+                image_data, raw_item = await generate_jimeng_upscale_image(image_refs, payload.resolution_type)
         else:
             image_data, raw_item = await generate_ai_image(
                 payload.prompt, request_size, payload.quality, model, image_refs,

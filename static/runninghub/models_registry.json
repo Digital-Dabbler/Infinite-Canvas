@@ -1,6 +1,6 @@
 {
  "schema_version": 1,
- "count": 546,
+ "count": 550,
  "models": [
   {
    "class_name": "RhartVideoSOfficialImageToVideoRealistic",
@@ -68196,6 +68196,704 @@
        "value": "gif",
        "description": "GIF",
        "descriptionEn": "GIF"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "class_name": "GoogleNanoBanana3",
+   "display_name": "Nano Banana 3 文生图",
+   "name_cn": "Nano Banana 3 文生图",
+   "name_en": "nano banana 3/text to Image/stable-token",
+   "endpoint": "google/nano-banana-3/text-to-image",
+   "output_type": "image",
+   "category": "RunningHub/Nano Banana",
+   "params": [
+    {
+     "fieldKey": "prompt",
+     "type": "STRING",
+     "required": true,
+     "label": "prompt",
+     "description": "要生成的画面。写清主体、风格、光线，以及画面里要出现的文字。",
+     "maxLength": 100000
+    },
+    {
+     "fieldKey": "aspectRatio",
+     "type": "LIST",
+     "required": false,
+     "label": "aspectRatio",
+     "description": "输出画幅。不传时，文生图和 SVG 分层按 1:1，图像编辑跟随参考图。可选 1:1、1:4、4:1、1:8、8:1、2:3、3:2、3:4、4:3、4:5、5:4、9:16、16:9、21:9。",
+     "options": [
+      {
+       "value": "1:1",
+       "description": "1:1",
+       "descriptionEn": "1:1"
+      },
+      {
+       "value": "1:4",
+       "description": "1:4",
+       "descriptionEn": "1:4"
+      },
+      {
+       "value": "4:1",
+       "description": "4:1",
+       "descriptionEn": "4:1"
+      },
+      {
+       "value": "1:8",
+       "description": "1:8",
+       "descriptionEn": "1:8"
+      },
+      {
+       "value": "8:1",
+       "description": "8:1",
+       "descriptionEn": "8:1"
+      },
+      {
+       "value": "2:3",
+       "description": "2:3",
+       "descriptionEn": "2:3"
+      },
+      {
+       "value": "3:2",
+       "description": "3:2",
+       "descriptionEn": "3:2"
+      },
+      {
+       "value": "3:4",
+       "description": "3:4",
+       "descriptionEn": "3:4"
+      },
+      {
+       "value": "4:3",
+       "description": "4:3",
+       "descriptionEn": "4:3"
+      },
+      {
+       "value": "4:5",
+       "description": "4:5",
+       "descriptionEn": "4:5"
+      },
+      {
+       "value": "5:4",
+       "description": "5:4",
+       "descriptionEn": "5:4"
+      },
+      {
+       "value": "9:16",
+       "description": "9:16",
+       "descriptionEn": "9:16"
+      },
+      {
+       "value": "16:9",
+       "description": "16:9",
+       "descriptionEn": "16:9"
+      },
+      {
+       "value": "21:9",
+       "description": "21:9",
+       "descriptionEn": "21:9"
+      }
+     ],
+     "defaultValue": "1:1"
+    },
+    {
+     "fieldKey": "resolution",
+     "type": "LIST",
+     "required": false,
+     "label": "resolution",
+     "description": "输出清晰度：1K、2K、4K、8K。不传是 1K。档位越高，输出图像 token 越多。",
+     "defaultValue": "1K",
+     "options": [
+      {
+       "value": "1K",
+       "description": "1K",
+       "descriptionEn": "1K"
+      },
+      {
+       "value": "2K",
+       "description": "2K",
+       "descriptionEn": "2K"
+      },
+      {
+       "value": "4K",
+       "description": "4K",
+       "descriptionEn": "4K"
+      },
+      {
+       "value": "8K",
+       "description": "8K",
+       "descriptionEn": "8K"
+      }
+     ]
+    },
+    {
+     "fieldKey": "background",
+     "type": "LIST",
+     "required": false,
+     "label": "background",
+     "description": "背景。自动：按提示词决定。透明：强制透明 PNG，适合贴纸、图标。不透明：强制实底。透明背景必须搭配 PNG。",
+     "defaultValue": "auto",
+     "options": [
+      {
+       "value": "auto",
+       "description": "自动",
+       "descriptionEn": "自动"
+      },
+      {
+       "value": "transparent",
+       "description": "透明",
+       "descriptionEn": "透明"
+      },
+      {
+       "value": "opaque",
+       "description": "不透明",
+       "descriptionEn": "不透明"
+      }
+     ]
+    },
+    {
+     "fieldKey": "outputFormat",
+     "type": "LIST",
+     "required": false,
+     "label": "outputFormat",
+     "description": "输出格式，PNG 或 JPEG。不传时，透明背景为 PNG，其余为 JPEG。选了透明背景就不能用 JPEG。",
+     "defaultValue": "png",
+     "options": [
+      {
+       "value": "png",
+       "description": "PNG",
+       "descriptionEn": "PNG"
+      },
+      {
+       "value": "jpeg",
+       "description": "JPEG",
+       "descriptionEn": "JPEG"
+      }
+     ]
+    },
+    {
+     "fieldKey": "thinkingLevel",
+     "type": "LIST",
+     "required": false,
+     "label": "thinkingLevel",
+     "description": "思考深度。快速：简单构图，延迟更低。标准：默认。深入：文字多、物体多或构图复杂时用。思考按输出文本计费，不能关闭。",
+     "defaultValue": "medium",
+     "options": [
+      {
+       "value": "minimal",
+       "description": "快速",
+       "descriptionEn": "快速"
+      },
+      {
+       "value": "medium",
+       "description": "标准",
+       "descriptionEn": "标准"
+      },
+      {
+       "value": "high",
+       "description": "深入",
+       "descriptionEn": "深入"
+      }
+     ]
+    },
+    {
+     "fieldKey": "systemPrompt",
+     "type": "STRING",
+     "required": false,
+     "label": "systemPrompt",
+     "description": "系统提示词，用来固定风格或禁止事项。留空则不传。",
+     "maxLength": 20000
+    },
+    {
+     "fieldKey": "enableWebSearch",
+     "type": "BOOLEAN",
+     "required": false,
+     "label": "enableWebSearch",
+     "description": "打开后先用 Google 网页检索再出图，适合天气、赛事、新闻。",
+     "defaultValue": false
+    },
+    {
+     "fieldKey": "enableImageSearch",
+     "type": "BOOLEAN",
+     "required": false,
+     "label": "enableImageSearch",
+     "description": "打开 Google 图片检索。搜索额度和网页检索共用。",
+     "defaultValue": false
+    }
+   ]
+  },
+  {
+   "class_name": "GoogleNanoBanana3",
+   "display_name": "Nano Banana 3 图像编辑",
+   "name_cn": "Nano Banana 3 图像编辑",
+   "name_en": "nano banana 3/image edit/stable-token",
+   "endpoint": "google/nano-banana-3/edit",
+   "output_type": "image",
+   "category": "RunningHub/Nano Banana",
+   "params": [
+    {
+     "fieldKey": "prompt",
+     "type": "STRING",
+     "required": true,
+     "label": "prompt",
+     "description": "写要怎么改。抠图/图层拆分/密集感知都在这条里完成。",
+     "maxLength": 100000
+    },
+    {
+     "fieldKey": "imageUrls",
+     "type": "IMAGE",
+     "required": false,
+     "label": "imageUrls",
+     "description": "参考图，最多 14 张。参考图、视频、PDF 至少提供一个。有蒙版时，第一张是要修改的底图。",
+     "maxSize": 15,
+     "maxInputNum": 14,
+     "multipleInputs": true
+    },
+    {
+     "fieldKey": "videoUrl",
+     "type": "VIDEO",
+     "required": false,
+     "label": "videoUrl",
+     "description": "参考视频，可以是视频文件或 YouTube 链接。本地视频最大 15MB。",
+     "maxSize": 15
+    },
+    {
+     "fieldKey": "pdfUrl",
+     "type": "STRING",
+     "required": false,
+     "label": "pdfUrl",
+     "description": "PDF 文件。按页计入输入。",
+     "maxLength": 2000
+    },
+    {
+     "fieldKey": "maskUrl",
+     "type": "IMAGE",
+     "required": false,
+     "label": "maskUrl",
+     "description": "黑白蒙版。白色区域允许修改，黑色区域保持原图。尺寸必须和第一张参考图一致。",
+     "maxSize": 15
+    },
+    {
+     "fieldKey": "aspectRatio",
+     "type": "LIST",
+     "required": false,
+     "label": "aspectRatio",
+     "description": "输出画幅，选项与文生图相同。不传时跟随参考图。图层拆分请选和原图相同的画幅，否则各层会对不齐。",
+     "options": [
+      {
+       "value": "1:1",
+       "description": "1:1",
+       "descriptionEn": "1:1"
+      },
+      {
+       "value": "1:4",
+       "description": "1:4",
+       "descriptionEn": "1:4"
+      },
+      {
+       "value": "4:1",
+       "description": "4:1",
+       "descriptionEn": "4:1"
+      },
+      {
+       "value": "1:8",
+       "description": "1:8",
+       "descriptionEn": "1:8"
+      },
+      {
+       "value": "8:1",
+       "description": "8:1",
+       "descriptionEn": "8:1"
+      },
+      {
+       "value": "2:3",
+       "description": "2:3",
+       "descriptionEn": "2:3"
+      },
+      {
+       "value": "3:2",
+       "description": "3:2",
+       "descriptionEn": "3:2"
+      },
+      {
+       "value": "3:4",
+       "description": "3:4",
+       "descriptionEn": "3:4"
+      },
+      {
+       "value": "4:3",
+       "description": "4:3",
+       "descriptionEn": "4:3"
+      },
+      {
+       "value": "4:5",
+       "description": "4:5",
+       "descriptionEn": "4:5"
+      },
+      {
+       "value": "5:4",
+       "description": "5:4",
+       "descriptionEn": "5:4"
+      },
+      {
+       "value": "9:16",
+       "description": "9:16",
+       "descriptionEn": "9:16"
+      },
+      {
+       "value": "16:9",
+       "description": "16:9",
+       "descriptionEn": "16:9"
+      },
+      {
+       "value": "21:9",
+       "description": "21:9",
+       "descriptionEn": "21:9"
+      }
+     ],
+     "defaultValue": "auto"
+    },
+    {
+     "fieldKey": "resolution",
+     "type": "LIST",
+     "required": false,
+     "label": "resolution",
+     "description": "输出清晰度：1K、2K、4K、8K。不传是 1K。图层拆分和密集感知建议从 2K 起。",
+     "defaultValue": "1K",
+     "options": [
+      {
+       "value": "1K",
+       "description": "1K",
+       "descriptionEn": "1K"
+      },
+      {
+       "value": "2K",
+       "description": "2K",
+       "descriptionEn": "2K"
+      },
+      {
+       "value": "4K",
+       "description": "4K",
+       "descriptionEn": "4K"
+      },
+      {
+       "value": "8K",
+       "description": "8K",
+       "descriptionEn": "8K"
+      }
+     ]
+    },
+    {
+     "fieldKey": "background",
+     "type": "LIST",
+     "required": false,
+     "label": "background",
+     "description": "背景。自动：按提示词决定。透明：强制透明 PNG，适合贴纸、图标。不透明：强制实底。透明背景必须搭配 PNG。",
+     "defaultValue": "auto",
+     "options": [
+      {
+       "value": "auto",
+       "description": "自动",
+       "descriptionEn": "自动"
+      },
+      {
+       "value": "transparent",
+       "description": "透明",
+       "descriptionEn": "透明"
+      },
+      {
+       "value": "opaque",
+       "description": "不透明",
+       "descriptionEn": "不透明"
+      }
+     ]
+    },
+    {
+     "fieldKey": "outputFormat",
+     "type": "LIST",
+     "required": false,
+     "label": "outputFormat",
+     "description": "输出格式，PNG 或 JPEG。不传时，透明背景为 PNG，其余为 JPEG。选了透明背景就不能用 JPEG。",
+     "defaultValue": "png",
+     "options": [
+      {
+       "value": "png",
+       "description": "PNG",
+       "descriptionEn": "PNG"
+      },
+      {
+       "value": "jpeg",
+       "description": "JPEG",
+       "descriptionEn": "JPEG"
+      }
+     ]
+    },
+    {
+     "fieldKey": "thinkingLevel",
+     "type": "LIST",
+     "required": false,
+     "label": "thinkingLevel",
+     "description": "思考深度，选项与文生图相同。图层拆分、密集感知、一次抠多个物体时选「深入」。",
+     "defaultValue": "medium",
+     "options": [
+      {
+       "value": "minimal",
+       "description": "快速",
+       "descriptionEn": "快速"
+      },
+      {
+       "value": "medium",
+       "description": "标准",
+       "descriptionEn": "标准"
+      },
+      {
+       "value": "high",
+       "description": "深入",
+       "descriptionEn": "深入"
+      }
+     ]
+    },
+    {
+     "fieldKey": "systemPrompt",
+     "type": "STRING",
+     "required": false,
+     "label": "systemPrompt",
+     "description": "系统提示词，用来固定风格或禁止事项。留空则不传。",
+     "maxLength": 20000
+    },
+    {
+     "fieldKey": "enableWebSearch",
+     "type": "BOOLEAN",
+     "required": false,
+     "label": "enableWebSearch",
+     "description": "打开后先用 Google 网页检索再出图，适合天气、赛事、新闻。",
+     "defaultValue": false
+    },
+    {
+     "fieldKey": "enableImageSearch",
+     "type": "BOOLEAN",
+     "required": false,
+     "label": "enableImageSearch",
+     "description": "打开 Google 图片检索。搜索额度和网页检索共用。",
+     "defaultValue": false
+    }
+   ]
+  },
+  {
+   "class_name": "GoogleNanoBanana3",
+   "display_name": "Nano Banana 3 SVG 分层",
+   "name_cn": "Nano Banana 3 SVG 分层",
+   "name_en": "nano banana 3/SVG Layering/stable-token",
+   "endpoint": "google/nano-banana-3/svg-layering",
+   "output_type": "image",
+   "category": "RunningHub/Nano Banana",
+   "params": [
+    {
+     "fieldKey": "prompt",
+     "type": "STRING",
+     "required": true,
+     "label": "prompt",
+     "description": "要生成的矢量画面。写清标题文字、配色，以及要分成哪些图层。",
+     "maxLength": 100000
+    },
+    {
+     "fieldKey": "imageUrls",
+     "type": "IMAGE",
+     "required": false,
+     "label": "imageUrls",
+     "description": "参考图，最多 14 张。可以不传。",
+     "maxSize": 15,
+     "maxInputNum": 14,
+     "multipleInputs": true
+    },
+    {
+     "fieldKey": "aspectRatio",
+     "type": "LIST",
+     "required": false,
+     "label": "aspectRatio",
+     "description": "输出画幅。不传时，文生图和 SVG 分层按 1:1，图像编辑跟随参考图。可选 1:1、1:4、4:1、1:8、8:1、2:3、3:2、3:4、4:3、4:5、5:4、9:16、16:9、21:9。",
+     "options": [
+      {
+       "value": "1:1",
+       "description": "1:1",
+       "descriptionEn": "1:1"
+      },
+      {
+       "value": "1:4",
+       "description": "1:4",
+       "descriptionEn": "1:4"
+      },
+      {
+       "value": "4:1",
+       "description": "4:1",
+       "descriptionEn": "4:1"
+      },
+      {
+       "value": "1:8",
+       "description": "1:8",
+       "descriptionEn": "1:8"
+      },
+      {
+       "value": "8:1",
+       "description": "8:1",
+       "descriptionEn": "8:1"
+      },
+      {
+       "value": "2:3",
+       "description": "2:3",
+       "descriptionEn": "2:3"
+      },
+      {
+       "value": "3:2",
+       "description": "3:2",
+       "descriptionEn": "3:2"
+      },
+      {
+       "value": "3:4",
+       "description": "3:4",
+       "descriptionEn": "3:4"
+      },
+      {
+       "value": "4:3",
+       "description": "4:3",
+       "descriptionEn": "4:3"
+      },
+      {
+       "value": "4:5",
+       "description": "4:5",
+       "descriptionEn": "4:5"
+      },
+      {
+       "value": "5:4",
+       "description": "5:4",
+       "descriptionEn": "5:4"
+      },
+      {
+       "value": "9:16",
+       "description": "9:16",
+       "descriptionEn": "9:16"
+      },
+      {
+       "value": "16:9",
+       "description": "16:9",
+       "descriptionEn": "16:9"
+      },
+      {
+       "value": "21:9",
+       "description": "21:9",
+       "descriptionEn": "21:9"
+      }
+     ],
+     "defaultValue": "1:1"
+    },
+    {
+     "fieldKey": "resolution",
+     "type": "LIST",
+     "required": false,
+     "label": "resolution",
+     "description": "输出清晰度：1K、2K、4K、8K。不传是 1K。档位越高，输出图像 token 越多。",
+     "defaultValue": "1K",
+     "options": [
+      {
+       "value": "1K",
+       "description": "1K",
+       "descriptionEn": "1K"
+      },
+      {
+       "value": "2K",
+       "description": "2K",
+       "descriptionEn": "2K"
+      },
+      {
+       "value": "4K",
+       "description": "4K",
+       "descriptionEn": "4K"
+      },
+      {
+       "value": "8K",
+       "description": "8K",
+       "descriptionEn": "8K"
+      }
+     ]
+    },
+    {
+     "fieldKey": "thinkingLevel",
+     "type": "LIST",
+     "required": false,
+     "label": "thinkingLevel",
+     "description": "思考深度，选项与文生图相同。文字和分层对象多时选「深入」。",
+     "defaultValue": "medium",
+     "options": [
+      {
+       "value": "minimal",
+       "description": "快速",
+       "descriptionEn": "快速"
+      },
+      {
+       "value": "medium",
+       "description": "标准",
+       "descriptionEn": "标准"
+      },
+      {
+       "value": "high",
+       "description": "深入",
+       "descriptionEn": "深入"
+      }
+     ]
+    },
+    {
+     "fieldKey": "systemPrompt",
+     "type": "STRING",
+     "required": false,
+     "label": "systemPrompt",
+     "description": "系统提示词，用来固定风格或禁止事项。留空则不传。",
+     "maxLength": 20000
+    }
+   ]
+  },
+  {
+   "class_name": "GoogleNanoBanana3",
+   "display_name": "Nano Banana 3 放大",
+   "name_cn": "Nano Banana 3 放大",
+   "name_en": "nano banana 3/upscale/stable-token",
+   "endpoint": "google/nano-banana-3/upsample",
+   "output_type": "image",
+   "category": "RunningHub/Nano Banana",
+   "params": [
+    {
+     "fieldKey": "imageUrls",
+     "type": "IMAGE",
+     "required": true,
+     "label": "imageUrls",
+     "description": "要放大的图，1 到 14 张。每张图各出一张。",
+     "maxSize": 15,
+     "maxInputNum": 14,
+     "multipleInputs": true
+    },
+    {
+     "fieldKey": "resolution",
+     "type": "LIST",
+     "required": false,
+     "label": "resolution",
+     "description": "目标清晰度，只能是 2K、4K、8K。不传是 2K。8K 要求原图本身已经达到 2K 档，更小的图会被拒绝。",
+     "defaultValue": "2K",
+     "options": [
+      {
+       "value": "2K",
+       "description": "2K",
+       "descriptionEn": "2K"
+      },
+      {
+       "value": "4K",
+       "description": "4K",
+       "descriptionEn": "4K"
+      },
+      {
+       "value": "8K",
+       "description": "8K",
+       "descriptionEn": "8K"
       }
      ]
     }

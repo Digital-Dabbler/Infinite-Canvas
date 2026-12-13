@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SMART_CANVAS_JS = (ROOT / "static" / "js" / "smart-canvas.js").read_text(encoding="utf-8")
 I18N_JS = (ROOT / "static" / "js" / "i18n" / "smart-canvas.js").read_text(encoding="utf-8")
+SMART_CANVAS_HTML = (ROOT / "static" / "smart-canvas.html").read_text(encoding="utf-8")
 
 
 class ModelMenuWiringTests(unittest.TestCase):
@@ -61,6 +62,27 @@ class ModelMenuWiringTests(unittest.TestCase):
         ):
             with self.subTest(key=key):
                 self.assertIn(f'"{key}"', I18N_JS)
+
+
+class ToolbarUpscaleMenuTests(unittest.TestCase):
+    def test_toolbar_dropdowns_open_by_click_only(self):
+        self.assertNotIn("imageActionToolbar?.addEventListener('mouseover'", SMART_CANVAS_JS)
+        self.assertNotIn("imageActionToolbar?.addEventListener('mouseout'", SMART_CANVAS_JS)
+        self.assertIn("imageUpscaleMenuToggle()", SMART_CANVAS_JS)
+        self.assertIn("imageMattingMenuToggle()", SMART_CANVAS_JS)
+        self.assertIn("document.addEventListener('pointerdown'", SMART_CANVAS_JS)
+
+    def test_upscale_menu_lists_runninghub_and_local_modes(self):
+        for mode in ("jimeng4k", "jimeng8k", "nb3-2k", "nb3-4k", "nb3-8k", "comfy", "vosr2"):
+            with self.subTest(mode=mode):
+                self.assertIn(f'data-upscale-mode="{mode}"', SMART_CANVAS_HTML)
+        self.assertNotIn('data-upscale-mode="jimeng"', SMART_CANVAS_HTML, "旧的即梦 CLI 模式应已移除")
+
+    def test_runninghub_upscale_uses_standard_model_endpoints(self):
+        self.assertIn("RUNNINGHUB_UPSCALE_MODES", SMART_CANVAS_JS)
+        self.assertIn("runRunningHubUpscale", SMART_CANVAS_JS)
+        self.assertIn("bytedance/jimeng-seed3-tilesr/image-upscale", SMART_CANVAS_JS)
+        self.assertIn("nano banana 3/upscale/stable-token", SMART_CANVAS_JS)
 
 
 if __name__ == "__main__":

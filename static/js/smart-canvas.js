@@ -486,7 +486,6 @@ let settings = {
     enhanceUpscaleRes:2048,
     editUpscale:false,
     editUpscaleRes:2048,
-    jimengUpscaleRes:'2k',
     promptH:124
 };
 const MS_GEN_MODELS = {
@@ -637,7 +636,7 @@ function smartMediaPreviewUrl(itemOrUrl, size=512){
     const displayUrl = displayMediaUrl(displayItem);
     if(!raw || raw.startsWith('data:') || raw.startsWith('blob:')) return displayUrl;
     if(!raw.startsWith('/output/') && !raw.startsWith('/assets/')) return displayUrl;
-    if(!/\.(png|jpe?g|webp|gif|bmp|avif|tiff?|mp4|webm|mov|m4v|avi|mkv)(\?|#|$)/i.test(raw)) return displayUrl;
+    if(!/\.(png|jpe?g|webp|gif|bmp|avif|tiff?|svg|mp4|webm|mov|m4v|avi|mkv)(\?|#|$)/i.test(raw)) return displayUrl;
     const width = Math.max(64, Math.min(2048, Math.round(Number(size) || 512)));
     return `/api/media-preview?w=${width}&url=${encodeURIComponent(raw)}`;
 }
@@ -4342,12 +4341,6 @@ function syncRhModelForRefs(node=imageModelSelectionNode()){
     _rhLastReferenceMode = hasReference;
     return syncRhImageModelForCurrentInputs(node, modeChanged);
 }
-// 即梦 image_upscale 支持的放大分辨率（与后端 JIMENG_UPSCALE_RESOLUTIONS 保持一致）
-const JIMENG_UPSCALE_RESOLUTIONS = ['2k', '4k', '8k'];
-function jimengImageProviderId(){
-    const provider = imageProviders().find(p => isJimengProviderId(p.id));
-    return provider?.id || (isJimengProviderId(settings.provider_id) ? settings.provider_id : '');
-}
 function isJimengProviderId(providerId){
     const id = String(providerId || '').trim().toLowerCase();
     const provider = (apiProviders || []).find(p => String(p.id || '').trim().toLowerCase() === id);
@@ -4600,7 +4593,16 @@ function applyImageCapabilityDefaultsTo(target, capability, key){
         if(optionValues.includes(transformedCurrent)) return transformedCurrent;
         return transform(field.default ?? options[0]?.value ?? current);
     };
-    if(ratioField) target.ratio = choose(target.ratio, ratioField, imageRatioSettingValue);
+    if(ratioField){
+        // 模型声明的默认值就是「自适应」（如跟随参考图）时，按模型默认走；
+        // 否则沿用用户当前比例（只要它在选项里）。
+        const transformedDefault = imageRatioSettingValue(ratioField.default);
+        const ratioValues = videoCapabilityOptions(ratioField).map(option => imageRatioSettingValue(option.value));
+        const adaptiveDefault = ratioField.default != null && String(ratioField.default).trim() !== '' && isAdaptiveImageAspectValue(ratioField.default);
+        target.ratio = adaptiveDefault && ratioValues.includes(transformedDefault)
+            ? transformedDefault
+            : choose(target.ratio, ratioField, imageRatioSettingValue);
+    }
     if(resolutionField){
         const resolutionOptions = videoCapabilityOptions(resolutionField).map(option => option.value);
         const currentResolution = String(target.resolution || '');
@@ -5582,22 +5584,7 @@ function renderApiParams(){
         ${runningHub ? renderRhCapabilityControl('model') : ''}
         ${renderModelControl(models)}
         ${capabilityParams}
-        ${isJimengProviderId(settings.provider_id) ? renderJimengUpscaleControl() : ''}
     `;
-}
-// 即梦 image_upscale 的分辨率设置（2k/4k/8k）。此处只保存选择；实际放大在图片节点工具栏「放大」按钮触发。
-function renderJimengUpscaleControl(){
-    const opts = ['2k', '4k', '8k'];
-    const current = JIMENG_UPSCALE_RESOLUTIONS.includes(settings.jimengUpscaleRes) ? settings.jimengUpscaleRes : '2k';
-    return `<div class="smart-control upscale-control jimeng-upscale-control">
-        <button class="smart-pill" type="button" title="${escapeAttr(tr('smart.jimengUpscale'))}"><i data-lucide="maximize-2"></i><span>${escapeHtml(tr('smart.jimengUpscale'))} · ${escapeHtml(current.toUpperCase())}</span><i data-lucide="chevron-down" class="pill-caret"></i></button>
-        <div class="smart-popover compact-popover">
-            <div class="smart-popover-title">${escapeHtml(tr('smart.upscaleTarget'))}</div>
-            <div class="model-list">
-                ${opts.map(v => `<button type="button" class="direct-option ${v === current ? 'active' : ''}" data-smart-param="jimengUpscaleRes" data-smart-value="${escapeHtml(v)}"><span>${escapeHtml(v.toUpperCase())}</span></button>`).join('')}
-            </div>
-        </div>
-    </div>`;
 }
 function renderApiVideoParams(){
     const providers = videoApiProviders();
@@ -5983,6 +5970,11 @@ function ratioIconClass(value){
     if(value === 'landscape43') return 'r-landscape43';
     if(value === 'wide' || value === 'ultrawide') return 'r-wide';
     if(value === 'story' || value === 'ultratall') return 'r-story';
+    // Nano Banana 3 等模型声明了超出常规档位的极端画幅。
+    if(value === '4:5') return 'r-portrait';
+    if(value === '5:4') return 'r-landscape';
+    if(value === '1:4' || value === '1:8') return 'r-story';
+    if(value === '4:1' || value === '8:1') return 'r-wide';
     if(value === 'source') return 'r-source';
     if(value === 'custom') return 'r-custom';
     return '';
@@ -6232,6 +6224,8 @@ const IMAGE_PARAM_LABELS = {
     complexity:'复杂度', moderation:'审核强度', quality:'质量',
     svgModel:'SVG 模型', svgReasoningEffort:'推理强度', reasoningEffort:'推理强度',
     frameCount:'帧数', frameDurationMs:'帧时长（ms）', outputCompression:'输出压缩',
+    thinkingLevel:'思考深度', systemPrompt:'系统提示词',
+    enableWebSearch:'网页检索', enableImageSearch:'图片检索',
     compression:'压缩强度', compress:'压缩', watermark:'水印',
     promptExtend:'提示词扩写', enablePromptExpansion:'提示词扩写', negativeTags:'反向标签',
     faceLimit:'人脸数量上限', face:'人脸', faceDetail:'人脸细节',
@@ -6563,7 +6557,7 @@ function rhFieldKind(field){
     if(['NUMBER','FLOAT','INTEGER','INT'].includes(type)) return 'number';
     if(['BOOLEAN','BOOL'].includes(type)) return 'boolean';
     const key = `${field?.fieldName || ''} ${field?.fieldValue || ''}`.toLowerCase();
-    if(/\b(image|img|mask|photo|picture)\b/.test(key) || /\.(png|jpe?g|webp|gif|bmp)(\?|$)/i.test(key)) return 'image';
+    if(/\b(image|img|mask|photo|picture)\b/.test(key) || /\.(png|jpe?g|webp|gif|bmp|svg)(\?|$)/i.test(key)) return 'image';
     if(/\b(video|movie|mp4)\b/.test(key) || /\.(mp4|webm|mov|m4v|mkv)(\?|$)/i.test(key)) return 'video';
     if(/\b(audio|sound|music|voice)\b/.test(key) || /\.(mp3|wav|ogg|m4a|flac|aac)(\?|$)/i.test(key)) return 'audio';
     return 'text';
@@ -7093,7 +7087,7 @@ function smartComfyRandomValue(field){
 }
 function setDynamicSetting(key, value){
     const numericKeys = new Set(['count','width','height','imageCapabilityWidth','imageCapabilityHeight','videoDuration','enhanceStrength','enhanceUpscaleRes','editUpscaleRes','customRatioWidth','customRatioHeight','customWidth','customHeight','msCustomRatioWidth','msCustomRatioHeight','msCustomWidth','msCustomHeight']);
-    const layoutKeys = new Set(['provider_id','model','resolution','ratio','imageCapabilitySize','msgenModel','msCustomModel','msResolution','msRatio','videoProvider','videoModel','videoAspect','videoResolution','comfyMode','comfyWorkflow','quality','count','enhanceUpscaleRes','editUpscaleRes','jimengUpscaleRes','rhCapability','rhConfigKey','rhPayment','rhInstanceType']);
+    const layoutKeys = new Set(['provider_id','model','resolution','ratio','imageCapabilitySize','msgenModel','msCustomModel','msResolution','msRatio','videoProvider','videoModel','videoAspect','videoResolution','comfyMode','comfyWorkflow','quality','count','enhanceUpscaleRes','editUpscaleRes','rhCapability','rhConfigKey','rhPayment','rhInstanceType']);
     if(key === 'rhCapability'){
         switchRunningHubCapability(value);
         persistActiveSmartSettings();
@@ -8936,7 +8930,7 @@ function smartManualUrlKind(url, fallback='image'){
     if(!text) return fallback;
     if(text.includes('/video/') || /\.(mp4|webm|mov|m4v|avi|mkv)$/.test(text)) return 'video';
     if(text.includes('/audio/') || /\.(mp3|wav|m4a|aac|ogg|flac)$/.test(text)) return 'audio';
-    if(text.includes('/image/') || /\.(png|jpe?g|webp|gif|bmp|tiff|avif)$/.test(text)) return 'image';
+    if(text.includes('/image/') || /\.(png|jpe?g|webp|gif|bmp|tiff|avif|svg)$/.test(text)) return 'image';
     return fallback;
 }
 function assetNodeImageFromItem(item, fallbackName='asset'){
@@ -9236,7 +9230,7 @@ function bindAssetUrlLibraryEvents(){
 function isAssetUrlImageUploadFile(file){
     const type = String(file?.type || '').toLowerCase();
     const name = String(file?.name || '').toLowerCase();
-    return type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|tiff|avif)(\?|$)/.test(name);
+    return type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|tiff|avif|svg)(\?|$)/.test(name);
 }
 function pickAssetUrlImageFiles(multiple=true){
     return new Promise(resolve => {
@@ -11686,7 +11680,7 @@ function looksLikeImageMediaUrl(url){
     if(text.startsWith('data:image/')) return true;
     if(text.startsWith('asset://')) return false;
     const path = text.split('?', 1)[0].split('#', 1)[0];
-    return /\.(png|jpe?g|webp|gif|bmp|tiff)$/i.test(path);
+    return /\.(png|jpe?g|webp|gif|bmp|tiff|svg)$/i.test(path);
 }
 function videoRefsOnly(refs){
     return (refs || []).filter(ref => ref?.url && mediaKindForItem(ref) === 'video' && !looksLikeImageMediaUrl(ref.url));
@@ -13373,13 +13367,16 @@ function updateImageActionToolbar(){
         );
         button.disabled = !target || (action === 'upscale' && !upscaleModesAvailable());
     });
-    // 「放大」悬停菜单与主按钮同步：任一模式可用即可点，选项按各自能力单独置灰。
+    // 「放大」下拉与主按钮同步：任一模式可用即可点；选项按各自能力单独置灰，
+    // Nano Banana 3 的 8K 还要求原图本身达到 2K 档，先在面板上拦住。
     if(imageUpscaleMenu){
         if(!target || target.kind !== 'image' || target.psdSource){
             imageUpscaleMenuClose();
         } else {
             imageUpscaleMenu.querySelectorAll('[data-upscale-mode]').forEach(option => {
-                option.disabled = !upscaleModeAvailable(option.dataset.upscaleMode || '');
+                const mode = option.dataset.upscaleMode || '';
+                option.disabled = !upscaleModeAvailable(mode)
+                    || (mode === 'nb3-8k' && !upscaleSourceReaches2k(target.item));
             });
         }
     }
@@ -13413,19 +13410,32 @@ function updateImageActionToolbar(){
     }
     if(target) requestAnimationFrame(() => positionImageActionToolbar(target));
 }
-// 「放大」三模式：jimeng 需要配置组内有即梦图片平台；comfy（Flux2-Klein）与 vosr2 走本地 ComfyUI 引擎，
-// 引擎下拉始终可选，后端不可达时由任务本身报错，因此这里视为可用。
+// 放大方式：RunningHub 的两个标准模型（即梦智能超清 / Nano Banana 3）+ 本地 ComfyUI。
+// 即梦放大已从本地即梦 CLI 切换为 RunningHub 端点；分辨率写在菜单项里（4K/8K、2K/4K/8K）。
+const RUNNINGHUB_UPSCALE_MODES = {
+    'jimeng4k': {model:'bytedance/jimeng-seed3-tilesr/image-upscale', resolution:'4k'},
+    'jimeng8k': {model:'bytedance/jimeng-seed3-tilesr/image-upscale', resolution:'8k'},
+    'nb3-2k': {model:'nano banana 3/upscale/stable-token', resolution:'2K'},
+    'nb3-4k': {model:'nano banana 3/upscale/stable-token', resolution:'4K'},
+    'nb3-8k': {model:'nano banana 3/upscale/stable-token', resolution:'8K'},
+};
 function upscaleModeAvailable(mode){
-    if(mode === 'jimeng') return Boolean(jimengImageProviderId());
+    if(RUNNINGHUB_UPSCALE_MODES[mode]) return Boolean(runningHubProvider());
     if(mode === 'comfy' || mode === 'vosr2') return true;
     return false;
 }
 function upscaleModesAvailable(){
-    return upscaleModeAvailable('jimeng') || upscaleModeAvailable('comfy') || upscaleModeAvailable('vosr2');
+    return Object.keys(RUNNINGHUB_UPSCALE_MODES).some(upscaleModeAvailable) || upscaleModeAvailable('comfy') || upscaleModeAvailable('vosr2');
 }
-function defaultUpscaleMode(){
-    return upscaleModeAvailable('jimeng') ? 'jimeng' : 'comfy';
+function upscaleSourceReaches2k(item){
+    const width = Number(item?.natural_w || item?.width || 0);
+    const height = Number(item?.natural_h || item?.height || 0);
+    return width > 0 && height > 0 && Math.max(width, height) >= 2048;
 }
+function imageUpscaleMenuToggle(){ if(imageUpscaleMenu?.classList.contains('open')) imageUpscaleMenuClose(); else imageUpscaleMenuOpen(); }
+function imageMattingMenuToggle(){ if(imageMattingMenu?.classList.contains('open')) imageMattingMenuClose(); else imageMattingMenuOpen(); }
+function imageRedrawMenuToggle(){ if(imageRedrawMenu?.classList.contains('open')) imageRedrawMenuClose(); else imageRedrawMenuOpen(); }
+function imageMoreMenuToggle(){ if(imageMoreMenu?.classList.contains('open')) imageMoreMenuClose(); else imageMoreMenuOpen(); }
 function positionImageUpscaleMenu(){
     if(!imageUpscaleMenu || !imageUpscaleMenu.classList.contains('open')) return;
     const upscaleButton = imageActionToolbar?.querySelector('[data-image-toolbar-action="upscale"]');
@@ -14412,10 +14422,11 @@ function runImageToolbarAction(action, mode){
         return;
     }
     if(action === 'upscale'){
-        // 悬停菜单里选中的模式优先；直接点主按钮时退回默认模式（有即梦走即梦，否则走 Flux2-Klein）。
-        const resolvedMode = ['jimeng','comfy','vosr2'].includes(mode) ? mode : defaultUpscaleMode();
-        if(resolvedMode === 'jimeng'){
-            runJimengUpscale(node, index);
+        const resolvedMode = RUNNINGHUB_UPSCALE_MODES[mode] ? mode : (['comfy','vosr2'].includes(mode) ? mode : '');
+        // 主按钮（没带模式）只负责展开菜单，不再默认执行任何放大。
+        if(!resolvedMode){ imageUpscaleMenuOpen(); return; }
+        if(RUNNINGHUB_UPSCALE_MODES[resolvedMode]){
+            runRunningHubUpscale(node, index, resolvedMode);
         } else {
             runSmartComfyUpscaleAction(node, index, resolvedMode);
         }
@@ -15020,34 +15031,26 @@ imageActionToolbar?.addEventListener('click', event => {
     if(!button || button.disabled) return;
     event.preventDefault();
     event.stopPropagation();
+    const action = button.dataset.imageToolbarAction || '';
+    // 带下拉的四个入口：点击只负责展开/收起菜单，不再默认执行第一项。
+    if(action === 'upscale'){ imageMattingMenuClose(); imageRedrawMenuClose(); imageMoreMenuClose(); imageUpscaleMenuToggle(); return; }
+    if(action === 'matting'){ imageUpscaleMenuClose(); imageRedrawMenuClose(); imageMoreMenuClose(); imageMattingMenuToggle(); return; }
+    if(action === 'remove-redraw'){ imageUpscaleMenuClose(); imageMattingMenuClose(); imageMoreMenuClose(); imageRedrawMenuToggle(); return; }
+    if(action === 'more'){ imageUpscaleMenuClose(); imageMattingMenuClose(); imageRedrawMenuClose(); imageMoreMenuToggle(); return; }
     imageUpscaleMenuClose();
     imageMattingMenuClose();
     imageRedrawMenuClose();
     imageMoreMenuClose();
-    runImageToolbarAction(button.dataset.imageToolbarAction || '');
+    runImageToolbarAction(action);
 });
-// 「放大」「抠图」「移除重绘」「更多」悬停菜单：悬停主按钮弹出模式选择，移出按钮/菜单后收起。
-imageActionToolbar?.addEventListener('mouseover', event => {
-    if(event.target.closest?.('[data-image-toolbar-action="upscale"]')) imageUpscaleMenuOpen();
-    if(event.target.closest?.('[data-image-toolbar-action="matting"]')) imageMattingMenuOpen();
-    if(event.target.closest?.('[data-image-toolbar-action="remove-redraw"]')) imageRedrawMenuOpen();
-    if(event.target.closest?.('[data-image-toolbar-action="more"]')) imageMoreMenuOpen();
+// 点击空白处收起四个下拉；菜单打开后不再跟随悬停自动弹/收。
+document.addEventListener('pointerdown', event => {
+    if(event.target.closest?.('#imageActionToolbar, #imageUpscaleMenu, #imageMattingMenu, #imageRedrawMenu, #imageMoreMenu')) return;
+    imageUpscaleMenuClose();
+    imageMattingMenuClose();
+    imageRedrawMenuClose();
+    imageMoreMenuClose();
 });
-imageActionToolbar?.addEventListener('mouseout', event => {
-    if(event.target.closest?.('[data-image-toolbar-action="upscale"]') && !event.relatedTarget?.closest?.('#imageUpscaleMenu')){
-        imageUpscaleMenuClose();
-    }
-    if(event.target.closest?.('[data-image-toolbar-action="matting"]') && !event.relatedTarget?.closest?.('#imageMattingMenu')){
-        imageMattingMenuClose();
-    }
-    if(event.target.closest?.('[data-image-toolbar-action="remove-redraw"]') && !event.relatedTarget?.closest?.('#imageRedrawMenu')){
-        imageRedrawMenuClose();
-    }
-    if(event.target.closest?.('[data-image-toolbar-action="more"]') && !event.relatedTarget?.closest?.('#imageMoreMenu')){
-        imageMoreMenuClose();
-    }
-});
-imageUpscaleMenu?.addEventListener('mouseleave', () => imageUpscaleMenuClose());
 imageUpscaleMenu?.addEventListener('mousedown', event => event.stopPropagation());
 imageUpscaleMenu?.addEventListener('click', event => {
     const option = event.target.closest?.('[data-upscale-mode]');
@@ -15059,7 +15062,6 @@ imageUpscaleMenu?.addEventListener('click', event => {
     imageUpscaleMenuClose();
     runImageToolbarAction('upscale', option.dataset.upscaleMode);
 });
-imageMattingMenu?.addEventListener('mouseleave', () => imageMattingMenuClose());
 imageMattingMenu?.addEventListener('mousedown', event => event.stopPropagation());
 imageMattingMenu?.addEventListener('click', event => {
     const option = event.target.closest?.('[data-matting-mode]');
@@ -15080,7 +15082,6 @@ imageMattingMenu?.addEventListener('click', event => {
     runSmartBackgroundRemoval(target.node, target.index);
 });
 // 「移除重绘」「更多」菜单本体：菜单项就是带 data-image-toolbar-action 的按钮，点击复用同一分发，不造第二条链路。
-imageRedrawMenu?.addEventListener('mouseleave', () => imageRedrawMenuClose());
 imageRedrawMenu?.addEventListener('mousedown', event => event.stopPropagation());
 imageRedrawMenu?.addEventListener('click', event => {
     const option = event.target.closest?.('[data-image-toolbar-action]');
@@ -15090,7 +15091,6 @@ imageRedrawMenu?.addEventListener('click', event => {
     imageRedrawMenuClose();
     runImageToolbarAction(option.dataset.imageToolbarAction || '');
 });
-imageMoreMenu?.addEventListener('mouseleave', () => imageMoreMenuClose());
 imageMoreMenu?.addEventListener('mousedown', event => event.stopPropagation());
 imageMoreMenu?.addEventListener('click', event => {
     const option = event.target.closest?.('[data-image-toolbar-action]');
@@ -15425,15 +15425,15 @@ function runSmartNodeToolbarAction(nodeId, action){
         return;
     }
 }
-// 对选中图片单独执行即梦 image_upscale：新建一个占位节点承接放大结果，复用画布任务队列 + 排队续查逻辑。
-async function runJimengUpscale(node, index){
+// 对选中图片单独执行 RunningHub 放大（即梦智能超清 / Nano Banana 3）：
+// 新建占位节点承接放大结果，复用画布任务队列 + 排队续查逻辑。
+async function runRunningHubUpscale(node, index, mode){
     node = liveSmartNode(node) || node;
     if(!node) return;
+    const config = RUNNINGHUB_UPSCALE_MODES[mode];
+    if(!config || !runningHubProvider()){ toast(tr('smart.rhNeedConfig')); return; }
     const item = imageForDisplay(node.images?.[index]);
     if(!item?.url || mediaKindForItem(item) !== 'image'){ toast(tr('smart.jimengUpscaleNeedImage')); return; }
-    const providerId = jimengImageProviderId();
-    if(!providerId){ toast(tr('smart.jimengUpscaleNeedImage')); return; }
-    const resolution = JIMENG_UPSCALE_RESOLUTIONS.includes(settings.jimengUpscaleRes) ? settings.jimengUpscaleRes : '2k';
     pushUndo();
     const rect = nodeRect(node);
     const point = {x:rect.x + rect.width + 220, y:rect.y + rect.height / 2};
@@ -15446,11 +15446,11 @@ async function runJimengUpscale(node, index){
     render();
     try {
         const payload = {
-            prompt:`upscale ${resolution}`,
-            provider_id:providerId,
-            model:'',
+            prompt:`upscale ${config.resolution}`,
+            provider_id:'runninghub',
+            model:config.model,
             operation:'upscale',
-            resolution_type:resolution,
+            resolution_type:config.resolution,
             n:1,
             reference_images:[{url:item.url, name:item.name || 'upscale-input.png'}]
         };
@@ -15460,7 +15460,7 @@ async function runJimengUpscale(node, index){
         });
         if(!task.task_id) throw new Error(tr('smart.errRunFailed'));
         const live = liveSmartNode(newNode) || newNode;
-        live.pendingTasks = [{taskId:task.task_id, kind:'image', providerId, model:''}];
+        live.pendingTasks = [{taskId:task.task_id, kind:'image', providerId:'runninghub', model:config.model}];
         live.pending = 1;
         live.running = false;
         render();
@@ -24742,7 +24742,7 @@ function isSupportedUploadFile(file){
     const type = String(file?.type || '').toLowerCase();
     const name = String(file?.name || '').toLowerCase();
     return type.startsWith('image/') || type.startsWith('video/') || type.startsWith('audio/')
-        || /\.(png|jpe?g|webp|gif|mp4|webm|mov|m4v|mp3|wav|m4a|aac|ogg|flac)(\?|$)/.test(name);
+        || /\.(png|jpe?g|webp|gif|svg|mp4|webm|mov|m4v|mp3|wav|m4a|aac|ogg|flac)(\?|$)/.test(name);
 }
 function dataTransferItemEntry(item){
     try { return item?.webkitGetAsEntry?.() || null; } catch { return null; }
@@ -24780,7 +24780,7 @@ function uploadTitleForItems(items, fallback='Upload'){
     if(kinds.has('audio')) return 'Audio';
     return list.length > 1 ? 'Group' : 'Image';
 }
-const SMART_IMAGE_DROP_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|tiff|avif|mp4|webm|mov|m4v|avi|mkv|mp3|wav|m4a|aac|ogg|flac)$/i;
+const SMART_IMAGE_DROP_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|tiff|avif|svg|mp4|webm|mov|m4v|avi|mkv|mp3|wav|m4a|aac|ogg|flac)$/i;
 const SMART_IMAGE_DROP_TEXT_TYPES = [
     'text/uri-list',
     'text/plain',

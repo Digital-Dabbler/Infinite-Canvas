@@ -12,6 +12,7 @@
         ['dola-seedream', 'dola-seedream', 'Dola Seedream'],
         ['nano-banana-pro', 'nano-banana-pro', '全能图片Pro'],
         ['nano-banana2', 'nano-banana2', '全能图片V2'],
+        ['nano banana 3', 'nano-banana-3', 'Nano Banana 3'],
         ['nano-banana', 'nano-banana', '全能图片'],
         ['gpt-image', 'gpt-image', '全能图片G'],
         ['seedream', 'seedream', 'Seedream'],
@@ -61,6 +62,7 @@
         'image-to-image': '图生图',
         'image-edit': '图片编辑',
         'edit': '图片编辑',
+        'svg-layering': 'SVG 分层',
     };
     const FAMILY_ORDER = [
         'gpt-image', 'nano-banana', 'nano-banana-pro', 'nano-banana2',
@@ -70,7 +72,7 @@
     ];
     // 生图链路之外的工具模型：放大 / 3D / 增强。选进生成面板也无法出图，直接从菜单剔除。
     const TOOL_FAMILIES = new Set(['topaz', 'hypir', 'marble', 'tripo']);
-    const TOOL_ID_RE = /(image-upscale|image-to-world|multi-image-to-world|image-to-splat|context-ir|i2va)/i;
+    const TOOL_ID_RE = /(image-upscale|upsample|upscale|image-to-world|multi-image-to-world|image-to-splat|context-ir|i2va)/i;
     const DEPRECATED_RE = /(\[deprecated\]|已下架)/i;
     // 任务类型推断：面板按节点输入图决定只列文生图还是图生图/编辑，
     // 除路径段外还要认「Luma uni-1 Text to Image」这类自然语言命名。
@@ -78,6 +80,7 @@
         ['image-edit', /(image[\s_-]*edit|image[\s_-]*editor|图片编辑|图像编辑)/i],
         ['image-to-image', /(image[\s_-]*to[\s_-]*(image|img)|img[\s_-]*to[\s_-]*img|i2i|图生图)/i],
         ['text-to-image', /(text[\s_-]*to[\s_-]*(image|img)|txt[\s_-]*to[\s_-]*(image|img)|t2i|文生图)/i],
+        ['svg-layering', /(svg[\s_-]*layer|svg[\s_-]*分层|svg 分层)/i],
     ];
     function inferTask(text){
         const value = String(text || '');
@@ -212,6 +215,7 @@
     // 推断不出任务的模型两种状态都保留，避免误藏可用模型；工具类模型永远不进菜单。
     function taskAllowed(task, hasReferenceInput){
         if(!task) return true;
+        if(task === 'svg-layering') return true;
         return hasReferenceInput
             ? (task === 'image-to-image' || task === 'image-edit')
             : task === 'text-to-image';

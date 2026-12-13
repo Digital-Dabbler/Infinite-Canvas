@@ -183,6 +183,23 @@ test('family aliases merge vendor prefixes and keep clean labels', () => {
     assert.strictEqual(names.display('Luma uni-1 Text to Image', 'Luma uni-1 文生图').familyLabel, 'Luma');
 });
 
+test('nano banana 3 family, task inference and svg mode visibility', () => {
+    const t2i = names.display('nano banana 3/text to Image/stable-token');
+    assert.strictEqual(t2i.family, 'nano-banana-3');
+    assert.strictEqual(t2i.familyLabel, 'Nano Banana 3');
+    assert.strictEqual(t2i.task, 'text-to-image');
+    const edit = names.display('nano banana 3/image edit/stable-token');
+    assert.strictEqual(edit.task, 'image-edit');
+    const svg = names.display('nano banana 3/SVG Layering/stable-token');
+    assert.strictEqual(svg.task, 'svg-layering');
+    assert.strictEqual(svg.taskLabel, 'SVG 分层');
+    assert.strictEqual(names.menuEligible(svg, false), true);
+    assert.strictEqual(names.menuEligible(svg, true), true);
+    const upscale = names.display('nano banana 3/upscale/stable-token');
+    assert.strictEqual(upscale.tool, true);
+    assert.strictEqual(names.menuEligible(upscale, true), false);
+});
+
 test('tool models are excluded from the generation menu', () => {
     const tools = [
         'topazlabs-image-upscale-detail-faces',
