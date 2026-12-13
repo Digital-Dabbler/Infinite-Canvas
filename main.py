@@ -1946,6 +1946,15 @@ def public_provider(provider, api_profile_id=""):
             "wallet_key_preview": mask_secret(wallet_key),
             "wallet_key_env": runninghub_wallet_key_env(api_profile_id),
         })
+        # 推荐标记是管理员显式治理结果，随 provider 公开视图下发，供画布菜单打标；
+        # 只含模型 ID，不含凭据或参数值。
+        overrides = provider.get("model_overrides")
+        overrides = overrides if isinstance(overrides, dict) else {}
+        item["recommended_models"] = sorted(
+            model for model, entry in overrides.items()
+            if isinstance(entry, dict) and entry.get("recommended") is True
+            and model in (provider.get("image_models") or [])
+        )
     if provider.get("id") == "volcengine":
         ak = volcengine_access_key_value(api_profile_id)
         sk = volcengine_secret_key_value(api_profile_id)
@@ -17411,7 +17420,12 @@ def public_runninghub_model_capabilities(model_def, provider=None, model=""):
             if isinstance(value, (str, int, float, bool)):
                 options.append({"value": value, "label": str(label or value)[:120]})
         if options:
-            item["options"] = options
+            item["options"] = runninghub_apply_option_labels_zh(key, options)
+        visibility = runninghub_field_visibility_rule(key)
+        if visibility:
+            item["visible_when"] = visibility
+        if RUNNINGHUB_BACKGROUND_KEY_RE.search(key):
+            item["alpha_formats"] = list(RUNNINGHUB_ALPHA_FORMATS)
         fields.append(item)
     output_type = str(model_def.get("output_type") or "").strip().lower()
     if output_type == "image":
@@ -17423,7 +17437,7 @@ def public_runninghub_model_capabilities(model_def, provider=None, model=""):
     resolved_model = model or runninghub_model_id(model_def)
     configured_names = (provider or {}).get("model_names")
     configured_names = configured_names if isinstance(configured_names, dict) else {}
-    return {
+    payload = {
         "provider": "runninghub",
         "model": resolved_model,
         "display_name": configured_names.get(resolved_model) or runninghub_model_display_name(model_def),
@@ -17432,6 +17446,10 @@ def public_runninghub_model_capabilities(model_def, provider=None, model=""):
         "discovered": bool(fields),
         "source": "provider-schema",
     }
+    display = runninghub_display_metadata(fields, output_type)
+    if display:
+        payload["display"] = display
+    return payload
 
 def runninghub_apply_learned_prompt_limit(fields, provider, model):
     """把管理员钉死的提示词上限写进能力结构；没有覆盖时原样返回快照声明。
@@ -17546,6 +17564,167 @@ def runninghub_apply_field_detail_overrides(fields, provider, model):
             field["description"] = str(text)[:500]
             field["description_source"] = "configured"
     return fields
+
+# —— RunningHub 面板显示规则（步骤②③④层）——
+# 只作用于 RunningHub 能力结构与请求校验；其他平台的能力结构不经过这些函数。
+# 规则按 fieldKey 小写匹配，与官方画布行为对齐：切格式后失效的参数不再显示、
+# 不再下发；透明背景只给带 alpha 通道的格式；gif 的比例是官方的子集。
+RUNNINGHUB_ALPHA_FORMATS = ("png", "webp", "gif")
+RUNNINGHUB_FIELD_VISIBILITY = {
+    "framecount": ("outputformat", ("gif",)),
+    "framedurationms": ("outputformat", ("gif",)),
+    "svgmodel": ("outputformat", ("svg",)),
+    "svgreasoningeffort": ("outputformat", ("svg",)),
+    "outputcompression": ("outputformat", ("jpeg", "jpg", "webp")),
+}
+RUNNINGHUB_GIF_RATIO_OPTIONS = ("1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16")
+RUNNINGHUB_RATIO_GRID_OPTIONS = (
+    "1:1", "1:2", "2:1", "1:3", "3:1", "2:3", "3:2", "3:4",
+    "4:3", "4:5", "5:4", "9:16", "21:9", "9:21", "16:9",
+)
+RUNNINGHUB_OPTION_LABELS_ZH = {
+    "quality": {"auto": "自动", "low": "低", "medium": "中等", "high": "高", "xhigh": "极高", "max": "最大"},
+    "background": {"auto": "自动", "transparent": "透明", "opaque": "不透明"},
+    "complexity": {"auto": "自动", "low": "低", "medium": "中等", "high": "高"},
+    "moderation": {"auto": "自动", "low": "低", "medium": "中等", "high": "高"},
+    "reasoninglevel": {"low": "低", "medium": "中", "high": "高"},
+    "svgreasoningeffort": {"low": "低", "medium": "中", "high": "高"},
+}
+RUNNINGHUB_FORMAT_KEY_RE = re.compile(r"(^|_)(output)?format|imageformat|fileformat", re.I)
+RUNNINGHUB_BACKGROUND_KEY_RE = re.compile(r"(^|_)(output)?background|^bg$|backgroundmode", re.I)
+
+def runninghub_field_visibility_rule(key):
+    rule = RUNNINGHUB_FIELD_VISIBILITY.get(str(key or "").strip().lower())
+    if not rule:
+        return None
+    gate, values = rule
+    return {"field": gate, "values": list(values)}
+
+def runninghub_apply_option_labels_zh(key, options):
+    mapping = RUNNINGHUB_OPTION_LABELS_ZH.get(str(key or "").strip().lower()) or {}
+    for option in options or []:
+        if not isinstance(option, dict):
+            continue
+        zh = mapping.get(str(option.get("value") or "").strip().lower())
+        if zh:
+            option["label"] = zh
+    return options
+
+def runninghub_size_string_constraints(field):
+    """把 size 字符串字段说明书里的像素约束解析成结构化约束。
+
+    只认说明书原文（倍数/单边/总像素/宽高比/分隔符），不按模型名硬编码；
+    解析不到的项留空，换算时按缺省保守处理。
+    """
+    desc = str((field or {}).get("description") or "")
+    default = str((field or {}).get("defaultValue") or "").strip()
+    out = {}
+    match = re.search(r"(\d+)\s*的倍数", desc) or re.search(r"multiple of\s*(\d+)", desc, re.I)
+    if match:
+        out["multiple"] = int(match.group(1))
+    match = re.search(r"单边[^\d]{0,8}(\d+)\s*(?:到|至|–|-)\s*(\d+)", desc)
+    if match:
+        out["min_edge"], out["max_edge"] = int(match.group(1)), int(match.group(2))
+    else:
+        match = re.search(r"单边不超过\s*(\d+)", desc)
+        if match:
+            out["max_edge"] = int(match.group(1))
+    match = re.search(r"总像素[^\d]{0,8}(\d+)\s*(?:到|至|–|-)\s*(\d+)", desc)
+    if match:
+        out["min_total_pixels"], out["max_total_pixels"] = int(match.group(1)), int(match.group(2))
+    else:
+        match = re.search(r"总像素不超过约\s*([\d.]+)\s*万", desc)
+        if match:
+            out["max_total_pixels"] = int(float(match.group(1)) * 10000)
+    match = re.search(r"宽高比[^\d]{0,8}(\d+)\s*[:：]\s*(\d+)\s*(?:到|至|–|-)\s*(\d+)\s*[:：]\s*(\d+)", desc)
+    if match:
+        out["min_aspect_ratio"] = int(match.group(1)) / int(match.group(2))
+        out["max_aspect_ratio"] = int(match.group(3)) / int(match.group(4))
+    match = re.search(r"\d+\s*([x*×])\s*\d+", desc) or re.search(r"\d+\s*([x*×])\s*\d+", default)
+    out["separator"] = match.group(1) if match else "x"
+    out["default_value"] = default
+    out["adaptive_value"] = default if default.lower() in {"auto", "adaptive"} else ""
+    return out
+
+def runninghub_size_string_for_request(field, ratio, resolution="", fallback=""):
+    """size 字符串模型：把面板的比例选择换算成上游一定接受的 size 字符串。
+
+    自适应比例 → 说明书的 auto/默认值；具体比例 → 在像素区间内取几何平均、
+    夹到单边与倍数约束后的像素对。分辨率档对这类模型只有「自适应」一档。
+    """
+    constraints = runninghub_size_string_constraints(field)
+    ratio_text = str(ratio or "").strip().lower()
+    adaptive = constraints.get("adaptive_value") or constraints.get("default_value") or fallback or "auto"
+    if ratio_text in {"", "auto", "adaptive", "source", "empty", "keep_ratio"}:
+        return adaptive
+    if not re.fullmatch(r"\d+\s*[:/x]\s*\d+", ratio_text):
+        return adaptive
+    pixels = {
+        key: constraints[key]
+        for key in ("min_total_pixels", "max_total_pixels", "min_aspect_ratio", "max_aspect_ratio")
+        if key in constraints
+    }
+    if "min_total_pixels" not in pixels:
+        match = re.fullmatch(r"(\d+)\s*[x*×]\s*(\d+)", constraints.get("default_value") or "")
+        if match:
+            # 说明书只给上限时，以默认尺寸的像素量为目标（区间收成一点），
+            # 避免几何平均把自适应档顶到上限；krea 的 1:1 因此仍是 1024*1024。
+            default_pixels = int(match.group(1)) * int(match.group(2))
+            pixels["min_total_pixels"] = default_pixels
+            pixels["max_total_pixels"] = default_pixels
+    pair_field = {
+        "min": constraints.get("min_edge") or 1,
+        "max": constraints.get("max_edge") or 0,
+        "step": constraints.get("multiple") or 1,
+    }
+    width, height = runninghub_size_pair_for_ratio(pixels, ratio_text, pair_field)
+    if not width or not height:
+        return adaptive
+    separator = constraints.get("separator") or "x"
+    return f"{width}{separator}{height}"
+
+def runninghub_display_metadata(fields, output_type):
+    """能力结构里的显示元数据：格式门控、alpha 格式、size 字符串模型的比例网格。"""
+    display = {}
+    format_field = next(
+        (f for f in fields if isinstance(f, dict) and RUNNINGHUB_FORMAT_KEY_RE.search(str(f.get("key") or ""))),
+        None,
+    )
+    if format_field:
+        display["format_field"] = str(format_field.get("key") or "")
+        display["alpha_formats"] = list(RUNNINGHUB_ALPHA_FORMATS)
+    if output_type != "image":
+        return display
+    size_field = next(
+        (f for f in fields if isinstance(f, dict) and str(f.get("key") or "").strip().lower() == "size"),
+        None,
+    )
+    has_ratio_options = any(
+        isinstance(f, dict)
+        and str(f.get("key") or "").strip().lower() in RUNNINGHUB_RATIO_FIELD_KEYS
+        and f.get("options")
+        for f in fields
+    )
+    if (
+        size_field
+        and not size_field.get("options")
+        and str(size_field.get("type") or "").upper() == "STRING"
+        and not has_ratio_options
+    ):
+        constraints = runninghub_size_string_constraints(size_field)
+        low = float(constraints.get("min_aspect_ratio") or 0)
+        high = float(constraints.get("max_aspect_ratio") or 0)
+        def within(ratio):
+            match = re.fullmatch(r"(\d+):(\d+)", ratio)
+            if not match:
+                return False
+            value = int(match.group(1)) / int(match.group(2))
+            return (not low or value >= low) and (not high or value <= high)
+        display["size_string"] = constraints
+        display["ratio_grid"] = [r for r in RUNNINGHUB_RATIO_GRID_OPTIONS if within(r)]
+        display["gif_ratios"] = [r for r in RUNNINGHUB_GIF_RATIO_OPTIONS if within(r)]
+        display["resolution_mode"] = "adaptive"
+    return display
 
 # 图片、视频 Composer 都使用这一份规范化能力结构。RunningHub 仍可从上游
 # schema 自动发现；其他平台先返回经过验证的适配器能力，再安全回退到其既有
@@ -18034,6 +18213,15 @@ def runninghub_image_model_params(params, values):
         "prompt", "aspectratio", "aspect_ratio", "ratio", "resolution",
         "size", "width", "height", "quality",
     }
+    fields_lower = {name.lower(): (name, field) for name, field in fields.items()}
+    def current_format():
+        gate_name, gate_field = fields_lower.get("outputformat", (None, None))
+        if gate_name is None:
+            return ""
+        if gate_name in values:
+            return str(values[gate_name] or "").strip().lower()
+        return str(gate_field.get("defaultValue") or "").strip().lower()
+    effective_format = current_format()
     result = {}
     for raw_key, raw_value in values.items():
         key = str(raw_key or "").strip()
@@ -18042,6 +18230,16 @@ def runninghub_image_model_params(params, values):
         field = fields.get(key)
         if not field:
             raise HTTPException(status_code=400, detail=f"当前图片模型不支持参数：{key or '未知参数'}")
+        # 切格式后失效的参数直接丢弃：面板不显示、上游也不该收到（官方画布同行为）。
+        visibility = runninghub_field_visibility_rule(key)
+        if visibility and effective_format not in visibility["values"]:
+            continue
+        if (
+            RUNNINGHUB_BACKGROUND_KEY_RE.search(key)
+            and str(raw_value or "").strip().lower() == "transparent"
+            and effective_format not in RUNNINGHUB_ALPHA_FORMATS
+        ):
+            continue
         field_type = str(field.get("type") or "").strip().upper()
         if key.lower() in reserved or field_type in {"IMAGE", "VIDEO", "AUDIO"}:
             continue
@@ -18880,7 +19078,12 @@ async def generate_runninghub_provider_image(
         body["resolution"] = runninghub_schema_value(field, requested_resolution)
     if runninghub_schema_field(params, "size"):
         field = runninghub_schema_field(params, "size")
-        body["size"] = runninghub_schema_value(field, size)
+        size_value = size
+        if str(field.get("type") or "").strip().upper() == "STRING" and not runninghub_schema_options(field):
+            # size 字符串模型（如 gpt-image-2.6 / krea-v3）：面板的比例网格是显示层，
+            # 提交前按说明书约束换算成上游认可的 size 字符串。
+            size_value = runninghub_size_string_for_request(field, aspect_ratio, resolution, size)
+        body["size"] = runninghub_schema_value(field, size_value)
     width, height = parse_size_pair(size)
     if width and height and not explicit_dimensions:
         # 上游用像素总量/比例约束代替 width/height 的可选值时，按请求比例换算出该模型一定接受的像素对。
