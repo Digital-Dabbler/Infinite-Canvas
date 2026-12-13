@@ -4729,30 +4729,36 @@ function composerComposedPromptText(){
         : raw;
 }
 function composerPromptLimitElement(){
+    // 字数只是提示、不是控件：收进提示词框左下角的小字，不再挤占运行那一排。
+    // 上游提示词接管时提示词框整块隐藏，改挂到同样预留了底部空间的预览框。
+    const card = composer?.querySelector('.composer-card');
+    const host = card?.classList.contains('has-upstream-prompt')
+        ? document.getElementById('inputPromptPreview')
+        : composer?.querySelector('.prompt-row');
+    if(!host) return null;
     let el = document.getElementById('composerPromptLength');
-    if(el) return el;
-    const actions = composer?.querySelector('.composer-actions');
-    if(!actions) return null;
+    if(el){
+        if(el.parentElement !== host) host.appendChild(el);
+        return el;
+    }
     el = document.createElement('span');
     el.id = 'composerPromptLength';
     el.className = 'composer-prompt-length';
     el.hidden = true;
-    // 运行按钮现在包在 .run-pill 里，锚点要取胶囊本身，否则 insertBefore 会因
-    // reference 不是 actions 的直接子节点而抛 NotFoundError。
-    const anchorEl = actions.querySelector('.run-pill') || actions.querySelector('#runBtn');
-    if(anchorEl) actions.insertBefore(el, anchorEl);
-    else actions.appendChild(el);
+    host.appendChild(el);
     return el;
 }
 function updatePromptLengthHint(){
     const el = composerPromptLimitElement();
     if(!el) return 0;
+    const card = composer?.querySelector('.composer-card');
     const limit = composerPromptLimit();
     if(!limit){
         el.hidden = true;
         el.textContent = '';
         el.classList.remove('warn', 'over');
         el.removeAttribute('title');
+        card?.classList.remove('has-prompt-length');
         return 0;
     }
     const used = composerComposedPromptText().length;
@@ -4767,6 +4773,8 @@ function updatePromptLengthHint(){
         ? `${counter} · ${tr('smart.promptLengthOver').replace('{over}', String(over))}`
         : counter;
     el.title = tr('smart.promptLengthTitle');
+    // 输入框底部让出一行高度给字数小字，避免盖住提示词最后一行。
+    card?.classList.add('has-prompt-length');
     return used;
 }
 window.updateComposerPromptLengthHint = updatePromptLengthHint;
