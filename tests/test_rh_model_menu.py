@@ -72,6 +72,14 @@ class ToolbarUpscaleMenuTests(unittest.TestCase):
         self.assertIn("imageMattingMenuToggle()", SMART_CANVAS_JS)
         self.assertIn("document.addEventListener('pointerdown'", SMART_CANVAS_JS)
 
+    def test_dropdown_buttons_have_caret_indicators(self):
+        self.assertEqual(SMART_CANVAS_HTML.count('class="image-toolbar-caret"'), 4)
+        self.assertIn("setToolbarMenuOpenState('upscale', true)", SMART_CANVAS_JS)
+        self.assertIn("setToolbarMenuOpenState('matting', true)", SMART_CANVAS_JS)
+        self.assertIn("setToolbarMenuOpenState('remove-redraw', true)", SMART_CANVAS_JS)
+        self.assertIn("setToolbarMenuOpenState('more', true)", SMART_CANVAS_JS)
+        self.assertIn(".image-toolbar-caret", (ROOT / "static" / "css" / "smart-canvas.css").read_text(encoding="utf-8"))
+
     def test_upscale_menu_lists_runninghub_and_local_modes(self):
         for mode in ("jimeng4k", "jimeng8k", "nb3-2k", "nb3-4k", "nb3-8k", "comfy", "vosr2"):
             with self.subTest(mode=mode):

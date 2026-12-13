@@ -13453,6 +13453,11 @@ function positionImageUpscaleMenu(){
     imageUpscaleMenu.style.left = `${Math.round(left)}px`;
     imageUpscaleMenu.style.top = `${Math.round(top)}px`;
 }
+// 有下拉的工具栏按钮在菜单展开时翻转小箭头。
+function setToolbarMenuOpenState(action, open){
+    const button = imageActionToolbar?.querySelector(`[data-image-toolbar-action="${action}"]`);
+    if(button) button.classList.toggle('menu-open', Boolean(open));
+}
 function imageUpscaleMenuOpen(){
     if(!imageUpscaleMenu) return;
     const target = currentMediaToolbarTarget();
@@ -13461,12 +13466,14 @@ function imageUpscaleMenuOpen(){
     if(!upscaleButton || upscaleButton.disabled) return;
     imageUpscaleMenu.classList.add('open');
     imageUpscaleMenu.setAttribute('aria-hidden', 'false');
+    setToolbarMenuOpenState('upscale', true);
     positionImageUpscaleMenu();
 }
 function imageUpscaleMenuClose(){
     if(!imageUpscaleMenu) return;
     imageUpscaleMenu.classList.remove('open');
     imageUpscaleMenu.setAttribute('aria-hidden', 'true');
+    setToolbarMenuOpenState('upscale', false);
 }
 // 「抠图」悬停菜单：去背景（原流程）、半透明产品（心宝3S 工作流）、指定抠图（打开提示词面板）。
 function positionImageMattingMenu(){
@@ -13492,12 +13499,14 @@ function imageMattingMenuOpen(){
     if(!target?.kind || target.kind !== 'image') return;
     imageMattingMenu.classList.add('open');
     imageMattingMenu.setAttribute('aria-hidden', 'false');
+    setToolbarMenuOpenState('matting', true);
     positionImageMattingMenu();
 }
 function imageMattingMenuClose(){
     if(!imageMattingMenu) return;
     imageMattingMenu.classList.remove('open');
     imageMattingMenu.setAttribute('aria-hidden', 'true');
+    setToolbarMenuOpenState('matting', false);
 }
 // 「移除重绘」下拉（第七轮：工具栏溢出治理）：锚定 remove-redraw 按钮，样式复用 .image-upscale-menu 基类。
 function positionImageRedrawMenu(){
@@ -13526,12 +13535,14 @@ function imageRedrawMenuOpen(){
     if(!hasVisibleRedrawItem) return;
     imageRedrawMenu.classList.add('open');
     imageRedrawMenu.setAttribute('aria-hidden', 'false');
+    setToolbarMenuOpenState('remove-redraw', true);
     positionImageRedrawMenu();
 }
 function imageRedrawMenuClose(){
     if(!imageRedrawMenu) return;
     imageRedrawMenu.classList.remove('open');
     imageRedrawMenu.setAttribute('aria-hidden', 'true');
+    setToolbarMenuOpenState('remove-redraw', false);
 }
 // 「更多」下拉（第七轮）：低频图片操作收纳处；菜单项沿用 data-image-toolbar-action，点击复用 runImageToolbarAction 分发。
 function positionImageMoreMenu(){
@@ -13562,12 +13573,14 @@ function imageMoreMenuOpen(){
     if(!hasVisibleItem) return;
     imageMoreMenu.classList.add('open');
     imageMoreMenu.setAttribute('aria-hidden', 'false');
+    setToolbarMenuOpenState('more', true);
     positionImageMoreMenu();
 }
 function imageMoreMenuClose(){
     if(!imageMoreMenu) return;
     imageMoreMenu.classList.remove('open');
     imageMoreMenu.setAttribute('aria-hidden', 'true');
+    setToolbarMenuOpenState('more', false);
 }
 // 指定抠图面板：锚定在图片节点下方、替换原本的生成面板（composer）；目标图片丢失、翻页或切换节点时自动关闭。
 let mattingPromptTarget = null;

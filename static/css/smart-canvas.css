@@ -131,6 +131,11 @@ body.smart-canvas-panning iframe { pointer-events:none !important; }
 .split-results-confirm:disabled:hover { filter:none; }
 .image-action-toolbar button[hidden] { display:none !important; }
 .image-action-toolbar svg { width:15px; height:15px; }
+/* 有下拉的按钮带一个小箭头，与纯执行按钮区分；菜单展开时箭头翻转。 */
+.image-toolbar-caret { display:inline-flex; align-items:center; justify-content:center; margin-left:-2px; color:currentColor; opacity:.5; transition:transform .16s ease, opacity .16s ease; }
+.image-toolbar-caret svg { width:12px; height:12px; stroke-width:2.4; }
+.image-action-toolbar button:hover:not(:disabled) .image-toolbar-caret { opacity:.85; }
+.image-action-toolbar button.menu-open .image-toolbar-caret { transform:rotate(180deg); opacity:.9; }
 .image-toolbar-remove-background .background-removal-mark, .image-matting-menu .background-removal-mark { width:15px; height:15px; box-sizing:border-box; border:1px solid currentColor; border-radius:4px; background:conic-gradient(from 90deg, color-mix(in srgb, currentColor 34%, transparent) 25%, transparent 0 50%, color-mix(in srgb, currentColor 34%, transparent) 0 75%, transparent 0) 0 0 / 6px 6px; }
 .image-action-divider { flex:0 0 1px; width:1px; height:18px; margin:0 3px; background:var(--line); }
 .image-upscale-menu { position:absolute; left:0; top:0; z-index:56; display:none; flex-direction:column; gap:2px; min-width:158px; padding:6px; border:1px solid var(--line); border-radius:12px; background:color-mix(in srgb, var(--panel) 94%, transparent); box-shadow:0 16px 38px var(--shadow); backdrop-filter:blur(18px); }
