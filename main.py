@@ -3006,13 +3006,21 @@ def finish_scoped_usage_event(scope, status="succeeded", error="", raw_usage=Non
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
+    # 静态 HTML/JS/CSS 统一 no-cache（含未登录的 401/重定向响应）：?v= 只在服务启动时
+    # 刷新，服务不重启时改样式/脚本不会换 URL，浏览器会按启发式缓存续用旧文件。
+    # 保留 ETag/Last-Modified 条件请求，命中返回 304 不重复下载。
+    is_static_doc = path.startswith("/static/") and path.endswith((".html", ".js", ".css"))
+    def with_doc_cache(resp):
+        if is_static_doc:
+            resp.headers.setdefault("Cache-Control", "no-cache")
+        return resp
     if path in AUTH_PUBLIC_PATHS or any(path.startswith(prefix) for prefix in AUTH_PUBLIC_PREFIXES):
-        return await call_next(request)
+        return with_doc_cache(await call_next(request))
     user = authenticated_user(request)
     if not user:
         if path == "/" or (path.startswith("/static/") and path.endswith(".html")):
-            return RedirectResponse("/static/login.html", status_code=307)
-        return JSONResponse(status_code=401, content={"detail": "请先登录后再使用本系统。"})
+            return with_doc_cache(RedirectResponse("/static/login.html", status_code=307))
+        return with_doc_cache(JSONResponse(status_code=401, content={"detail": "请先登录后再使用本系统。"}))
     request.state.user = user
     if path.startswith("/api/admin/") or (
         request.method in {"POST", "PUT", "PATCH", "DELETE"} and any(path.startswith(prefix) for prefix in ADMIN_WRITE_PREFIXES)
@@ -3041,16 +3049,7 @@ async def auth_middleware(request: Request, call_next):
     if event and not getattr(request.state, "usage_async", False):
         finish_usage_event(event, "succeeded" if response.status_code < 400 else "failed", "" if response.status_code < 400 else f"HTTP {response.status_code}")
         response.headers["X-Usage-Event-Id"] = event["id"]
-    # 静态 HTML 由 StaticFiles 直接提供时没有 Cache-Control，浏览器可能按启发式缓存
-    # 续用旧文档（例如面板 iframe），导致改版后仍加载旧 ?v= 资源。强制每次重新校验，
-    # 仍保留 ETag/Last-Modified 条件请求，命中则返回 304 不重复下载。
-    # i18n 词条同理：其 URL 版本由 i18n.js 用页面/加载器版本拼成，词条文件自身更新
-    # 不会改变 ?v=，若无 no-cache 会被浏览器当作可启发式缓存的资源继续用旧词条。
-    is_html = path.startswith("/static/") and path.endswith(".html")
-    is_i18n_dict = path.startswith("/static/js/i18n/") and path.endswith(".js")
-    if (is_html or is_i18n_dict) and response is not None:
-        response.headers.setdefault("Cache-Control", "no-cache")
-    return response
+    return with_doc_cache(response)
 
 # --- Pydantic 模型 ---
 
