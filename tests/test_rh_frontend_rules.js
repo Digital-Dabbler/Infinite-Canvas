@@ -106,19 +106,20 @@ test('quality labels fall back to Chinese when schema is English', () => {
     assert.strictEqual(rules.optionLabel(quality, { value: 'auto', label: 'auto' }), '自动');
 });
 
-test('naming: official tier names for G2.6 / G2.5 / G2', () => {
+test('naming: official tier names for GPT Image 2.6 / 2.5 / 2', () => {
     const sun = names.display('gpt-image-2.6/sunburst/text-to-image/stable-token');
-    assert.strictEqual(sun.familyLabel, '全能图片G');
-    assert.strictEqual(sun.label, '全能图片G2.6-高品质版');
+    assert.strictEqual(sun.familyLabel, 'GPT Image');
+    assert.strictEqual(sun.groupLabel, 'GPT Image');
+    assert.strictEqual(sun.label, 'GPT Image 2.6-高品质版');
     const flare = names.display('gpt-image-2.6/flare/image-to-image/stable-token');
-    assert.strictEqual(flare.label, '全能图片G2.6-极速版');
+    assert.strictEqual(flare.label, 'GPT Image 2.6-极速版');
     assert.strictEqual(flare.taskLabel, '图生图');
     const cheap = names.display('gpt-image-2.5/sunburst/text-to-image/channel-low-price');
-    assert.strictEqual(cheap.label, '全能图片G2.5-高品质低价版');
+    assert.strictEqual(cheap.label, 'GPT Image 2.5-高品质低价版');
     const official = names.display('gpt-image-2/text-to-image-official-stable');
-    assert.strictEqual(official.label, '全能图片G2-官方稳定版');
+    assert.strictEqual(official.label, 'GPT Image 2-官方稳定版');
     const channel = names.display('gpt-image-2/text-to-image-channel-low-price');
-    assert.strictEqual(channel.label, '全能图片G2-低价渠道版');
+    assert.strictEqual(channel.label, 'GPT Image 2-低价渠道版');
 });
 
 test('naming: configured name wins, unknown families never hidden', () => {
@@ -135,7 +136,7 @@ test('naming: configured name wins, unknown families never hidden', () => {
 test('naming: raw configured IDs fall back to readable labels, custom names win', () => {
     const rawName = 'RH gpt-image-2.5/flare/image-to-image/economy';
     const info = names.display('gpt-image-2.5/flare/image-to-image/economy', rawName);
-    assert.strictEqual(info.label, '全能图片G2.5-极速版·经济版');
+    assert.strictEqual(info.label, 'GPT Image 2.5-极速版·经济版');
     assert.strictEqual(info.task, 'image-to-image');
     assert.strictEqual(info.taskLabel, '图生图');
     // 管理员手写的中文名仍然优先。
@@ -175,12 +176,60 @@ test('family aliases merge vendor prefixes and keep clean labels', () => {
     const dola = names.display('Dola-Seedream-5.5/text-to-image');
     assert.strictEqual(dola.family, 'dola-seedream');
     assert.strictEqual(dola.familyLabel, 'Dola Seedream');
+    // Dola 与 Seedream 归入同一分组，但条目名保留各自系列标识。
+    assert.strictEqual(dola.group, 'seedream');
+    assert.strictEqual(dola.groupLabel, 'Seedream');
     assert.strictEqual(names.display('nano-banana2-gemini31flash/text-to-image').family, 'nano-banana2');
-    assert.strictEqual(names.display('nano-banana2-gemini31flash/text-to-image').familyLabel, '全能图片V2');
-    assert.strictEqual(names.display('nano-banana-pro/edit-official-stable').familyLabel, '全能图片Pro');
+    assert.strictEqual(names.display('nano-banana2-gemini31flash/text-to-image').familyLabel, 'Nano Banana V2');
+    assert.strictEqual(names.display('nano-banana-pro/edit-official-stable').familyLabel, 'Nano Banana Pro');
+    // 全能图片 / V2 / Pro / 3 四个系列归入同一个 Nano Banana 分组。
+    for(const id of ['nano-banana-2.1/text-to-image', 'nano-banana2-gemini31flash/text-to-image', 'nano-banana-pro/edit-official-stable', 'nano banana 3/text to Image/stable-token']){
+        assert.strictEqual(names.display(id).group, 'nano-banana', id);
+        assert.strictEqual(names.display(id).groupLabel, 'Nano Banana', id);
+    }
     assert.strictEqual(names.display('qwen-image-2.0-pro/text-to-image').familyLabel, '千问');
     assert.strictEqual(names.display('midjourney-text-to-image-v6').familyLabel, '悠船');
     assert.strictEqual(names.display('Luma uni-1 Text to Image', 'Luma uni-1 文生图').familyLabel, 'Luma');
+    // 即梦保持独立分组，不并入 Seedream。
+    assert.strictEqual(names.display('bytedance/jimeng-4.6/text-to-image').group, 'bytedance');
+    assert.strictEqual(names.display('bytedance/jimeng-4.6/text-to-image').groupLabel, '即梦');
+});
+
+test('group order and newest-first sorting inside each group', () => {
+    const models = [
+        'seedream-v4.5/text-to-image',
+        'seedream-v5.5/text-to-image',
+        'Dola-Seedream-5.5/text-to-image',
+        'Dola-Seedream-5.0-flash/text-to-image',
+        'nano-banana-pro/text-to-image-official-stable',
+        'nano-banana2-gemini31flash/text-to-image-official-stable',
+        'nano-banana-2.1/text-to-image-official-stable',
+        'nano banana 3/text to Image/stable-token',
+        'gpt-image-2/text-to-image-official-stable',
+        'gpt-image-2.6/sunburst/text-to-image/stable-token',
+    ];
+    const groups = names.group(models, {});
+    assert.deepStrictEqual(groups.map(g => g.familyLabel), ['GPT Image', 'Nano Banana', 'Seedream']);
+
+    const gpt = groups[0].items.map(i => i.id);
+    assert.strictEqual(gpt[0], 'gpt-image-2.6/sunburst/text-to-image/stable-token');
+    assert.strictEqual(gpt[gpt.length - 1], 'gpt-image-2/text-to-image-official-stable');
+
+    // Nano Banana 3 固定最上；其余按 2.1 → V2 → Pro。
+    const nb = groups[1].items.map(i => i.family);
+    assert.deepStrictEqual(nb, ['nano-banana-3', 'nano-banana', 'nano-banana2', 'nano-banana-pro']);
+
+    // Dola 5.5 排第一是因为版本号最新，不是写死置顶——出 seedream-v6 会被自动超过。
+    const sd = groups[2].items.map(i => i.id);
+    assert.strictEqual(sd[0], 'Dola-Seedream-5.5/text-to-image');
+    assert.strictEqual(sd[1], 'seedream-v5.5/text-to-image');
+    assert.strictEqual(sd[sd.length - 1], 'seedream-v4.5/text-to-image');
+    const future = names.group(['Dola-Seedream-5.5/text-to-image', 'seedream-v6/text-to-image'], {});
+    assert.strictEqual(future[0].items[0].id, 'seedream-v6/text-to-image');
+
+    // 合并后条目名仍带系列标识，不会撞名。
+    const labels = groups[1].items.map(i => i.label);
+    assert.strictEqual(new Set(labels).size, labels.length);
 });
 
 test('nano banana 3 family, task inference and svg mode visibility', () => {
@@ -198,6 +247,27 @@ test('nano banana 3 family, task inference and svg mode visibility', () => {
     const upscale = names.display('nano banana 3/upscale/stable-token');
     assert.strictEqual(upscale.tool, true);
     assert.strictEqual(names.menuEligible(upscale, true), false);
+});
+
+test('task alias edit is eligible for reference-input models', () => {
+    const ids = [
+        'nano-banana-pro/edit-official-stable',
+        'nano-banana-pro/edit-ultra-official-stable',
+        'nano-banana-pro/edit-channel-low-price',
+        'gpt-image-2.0/edit-channel-low-price',
+        'krea-v3/edit',
+        'xai/grok-imagine-image/edit-official-stable',
+        'xai/rhart-imagine-image-quality/edit-official-stable',
+    ];
+    for(const id of ids){
+        const info = names.display(id);
+        assert.strictEqual(info.task, 'edit', id);
+        assert.strictEqual(info.taskLabel, '图片编辑', id);
+        assert.strictEqual(names.menuEligible(info, true), true, id);
+        assert.strictEqual(names.menuEligible(info, false), false, id);
+    }
+    const groups = names.compatibleGroups(ids, {}, true);
+    assert.strictEqual(groups.flatMap(g => g.items).length, ids.length);
 });
 
 test('tool models are excluded from the generation menu', () => {
