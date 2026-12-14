@@ -9697,12 +9697,17 @@ function migrateSmartGroupImageMembers(){
     });
     return changed;
 }
-async function loadCanvas(){
+// options.prefetched：首屏并行预取到的画布数据（已解析的 JSON）。
+// 预取失败（null）时照旧自己发请求，不改变原有行为。
+async function loadCanvas(options={}){
     if(!canvasId) return;
     try {
-        const res = await fetch(`/api/canvases/${encodeURIComponent(canvasId)}`);
-        if(!res.ok) return;
-        const data = await res.json();
+        let data = options.prefetched;
+        if(!data){
+            const res = await fetch(`/api/canvases/${encodeURIComponent(canvasId)}`);
+            if(!res.ok) return;
+            data = await res.json();
+        }
         canvas = data.canvas;
         canvasSharing = data.sharing || canvasSharing;
         renderCanvasAccessNotice();
@@ -12733,11 +12738,18 @@ function psdStackHtml(psd, options={}){
     const compareBase = options.compare && psd?.source?.url
         ? `<img class="psd-layer psd-compare-base" src="${escapeAttr(psd.source.url)}" alt="" draggable="false" style="left:0;top:0;width:100%;height:100%;z-index:${layers.length + 2}">`
         : '';
+    // 画布卡片传 previewSize：图层改走缩略图代理。图层 PNG 单张可达数 MB（图层拆分节点动辄
+    // 几十张），原图直出是画布首屏最大的一笔开销；编辑弹窗不传 previewSize，仍用原图保证精度。
+    // 合并/导出都走服务端 node.psd（canvas-psd-merge / canvas-psd-layers-export），不读 DOM 的 src，不受影响。
+    const previewSize = Number(options.previewSize) || 0;
     const layerImgs = layers.map((layer, index) => {
         const visible = layer.visible !== false;
         const selected = options.interactive && options.selectedLayerId === layer.id ? ' psd-layer-selected' : '';
         const style = `${psdLayerPositionStyle(layer, size)};z-index:${index + 1}${psdLayerFlipStyle(layer)};${visible ? '' : 'display:none;'}`;
-        return `<img class="psd-layer${selected}" data-psd-layer-id="${escapeAttr(layer.id || '')}" src="${escapeAttr(layer.url || '')}" alt="${escapeAttr(layer.name || '')}" title="${escapeAttr(layer.name || '')}" draggable="false" style="${style}">`;
+        const attrs = `class="psd-layer${selected}" data-psd-layer-id="${escapeAttr(layer.id || '')}" alt="${escapeAttr(layer.name || '')}" title="${escapeAttr(layer.name || '')}" draggable="false" style="${style}"`;
+        return previewSize
+            ? smartPreviewImgHtml(layer, previewSize, attrs)
+            : `<img src="${escapeAttr(layer.url || '')}" ${attrs}>`;
     }).join('');
     const attrs = options.attrs ? ` ${options.attrs}` : '';
     return `<div class="psd-stack${interactive}"${options.id ? ` id="${options.id}"` : ''}${attrs} style="${sizeStyle}">${compareBase}${layerImgs}${options.overlayHtml || ''}</div>`;
@@ -12799,10 +12811,11 @@ function psdRowThumbHtml(layer){
     if(!url) return '<span class="psd-row-thumb"></span>';
     // 每层的 PNG 本身就是「自身包围盒」尺寸（见 psd_layers.py 顶部实测说明），
     // 直接铺满方形缩略图即可。旧实现按整张画布反算百分比偏移，透明层会被裁成空白或错位。
+    // 缩略图走预览代理：抽屉里每层只显示几十像素，没必要为此拉原图。
     const flip = layer?.flipX === true || layer?.flipY === true
         ? ` style="transform:scale(${layer?.flipX === true ? -1 : 1},${layer?.flipY === true ? -1 : 1})"`
         : '';
-    return `<span class="psd-row-thumb"><img src="${escapeAttr(url)}" alt="" loading="lazy" decoding="async" draggable="false"${flip}></span>`;
+    return `<span class="psd-row-thumb">${smartPreviewImgHtml(layer, 256, `alt="" draggable="false"${flip}`)}</span>`;
 }
 function psdDrawerRowsHtml(node){
     const layers = Array.isArray(node.psd?.layers) ? node.psd.layers : [];
@@ -12870,7 +12883,7 @@ function smartPsdBodyHtml(node, layout){
                 <div class="psd-col">
                     ${psdNodeToolsHtml(node)}
                     <div class="psd-canvas" data-psd-stage>
-                        ${psdStackHtml(node.psd, {interactive:true, attrs:'data-psd-stack="1"', overlayHtml:psdSelectionHtml(node)})}
+                        ${psdStackHtml(node.psd, {interactive:true, previewSize:768, attrs:'data-psd-stack="1"', overlayHtml:psdSelectionHtml(node)})}
                         ${psdSelToolsHtml(node)}
                     </div>
                     ${psdCardBarHtml()}
@@ -31192,15 +31205,25 @@ window.onload = async () => {
     loadPromptPresets();
     loadPromptTemplateGroups();
     loadPromptTemplateOverrides();
-    await loadPromptTemplates();
+    // 首屏并行：四个互不依赖的请求同时发出，缩短串行等待。
+    // 只提前「拿数据」，「用数据」的顺序完全不变：
+    //   - 字号/蒙版颜色依赖 currentApiUserId（/api/config 的产物），仍等 loadConfig 完成；
+    //   - 画布数据依赖 apiProviders 清洗 settings，仍在最后应用。
+    const canvasFetch = canvasId
+        ? fetch(`/api/canvases/${encodeURIComponent(canvasId)}`).then(r => r.ok ? r.json() : null).catch(() => null)
+        : Promise.resolve(null);
+    const promptTemplatesTask = loadPromptTemplates();
+    const configTask = loadConfig();
+    const assetLibraryTask = loadAssetLibrary();
+    await promptTemplatesTask;
     if(window.StudioI18n) window.StudioI18n.apply();
     if(window.lucide) lucide.createIcons();
     connectAssetLibrarySyncSocket();
-    await loadConfig();
+    await configTask;
     await loadCanvasFontScale();
     loadMaskOverlayColor();
-    await loadAssetLibrary();
-    await loadCanvas();
+    await assetLibraryTask;
+    await loadCanvas({prefetched:await canvasFetch});
     syncApiKindToggleVisibility();
     render();
 };

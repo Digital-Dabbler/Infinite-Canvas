@@ -48,6 +48,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse, JSONRes
 from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 # Windows 内置便携 Python（python/python310._pth）会把 sys.path 锁死在解释器目录，
 # 不自动包含脚本目录；`python main.py` 直接启动时必须手动补上，否则本地模块导入失败。
@@ -94,6 +95,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# 静态 JS/CSS/HTML 之前裸传：实测 smart-canvas.js 1.65MB、smart-canvas.css 339KB、lucide.js 392KB，
+# gzip 后分别约 383KB / 56KB / 91KB。starlette 的 GZipMiddleware 默认已排除 text/event-stream，
+# 不影响 /api/chat/stream 等 SSE；WebSocket 与 pathsend 响应也原样透传。
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=6)
 
 # --- WebSocket 状态管理器 ---
 class ConnectionManager:
