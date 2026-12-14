@@ -19127,6 +19127,131 @@ async def generate_runninghub_entry_image(prompt, size, model, reference_images,
                 raise runninghub_recoverable_poll_error(502, f"RunningHub 返回未知任务状态（任务 ID：{task_id}）", task_id)
         raise runninghub_recoverable_poll_error(504, f"RunningHub 仍在处理中，可稍后查询结果（任务 ID：{task_id}）", task_id)
 
+# —— RunningHub 标准模型的参考图遮罩 ——
+# 部分模型（Nano Banana 3 编辑、GPT Image 2.5/2.6 编辑）声明了 maskUrl。画布遮罩是
+# 「黑底白笔、白色=要改」的 PNG；两种模型要求的格式不同：Nano Banana 3 直接收黑白图，
+# GPT Image 2.x 要 alpha 通道（透明=要改，和 OpenAI /images/edits 约定一致）。
+_RUNNINGHUB_MASK_CACHE: dict[str, str] = {}
+
+
+def runninghub_svg_viewbox_size(path: str) -> tuple[int, int]:
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            text = fh.read(20000)
+    except OSError:
+        return 0, 0
+    match = re.search(
+        r'viewBox\s*=\s*["\']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([-\d.]+)[\s,]+([-\d.]+)',
+        text,
+        re.I,
+    )
+    if match:
+        return max(1, int(float(match.group(1)))), max(1, int(float(match.group(2))))
+    width = re.search(r'\bwidth\s*=\s*["\']([\d.]+)', text, re.I)
+    height = re.search(r'\bheight\s*=\s*["\']([\d.]+)', text, re.I)
+    if width and height:
+        return max(1, int(float(width.group(1)))), max(1, int(float(height.group(1))))
+    return 0, 0
+
+
+def reference_media_size_for_mask(url: str) -> tuple[int, int]:
+    path = output_file_from_url(url)
+    if not path:
+        return 0, 0
+    if os.path.splitext(path)[1].lower() == ".svg":
+        return runninghub_svg_viewbox_size(path)
+    try:
+        with Image.open(path) as source:
+            return int(source.width), int(source.height)
+    except Exception:
+        return 0, 0
+
+
+def runninghub_mask_mode(mask_field: dict, model: str = "") -> str:
+    """alpha=透明区域可改（GPT Image 2.x）；bw=白色区域可改（Nano Banana 3）。"""
+    text = " ".join(
+        str((mask_field or {}).get(key) or "") for key in ("description", "label", "fieldKey")
+    ).lower()
+    if "alpha" in text:
+        return "alpha"
+    if "黑白" in text or "black" in text or "white" in text:
+        return "bw"
+    return "alpha" if "gpt-image" in str(model or "").lower() else "bw"
+
+
+def prepare_runninghub_mask(mask_url: str, mask_field: dict, reference_url: str, model: str = "") -> str:
+    """画布遮罩 → 模型要求的格式；尺寸对齐第一张参考图，统一转 PNG。失败返回空串。"""
+    path = output_file_from_url(mask_url)
+    if not path:
+        return ""
+    mode = runninghub_mask_mode(mask_field, model)
+    target_w, target_h = reference_media_size_for_mask(reference_url)
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return ""
+    cache_key = f"{path}|{stat.st_mtime_ns}|{stat.st_size}|{mode}|{target_w}x{target_h}"
+    cached = _RUNNINGHUB_MASK_CACHE.get(cache_key)
+    if cached and os.path.exists(cached):
+        return cached
+    try:
+        with Image.open(path) as source:
+            luma = source.convert("RGBA").convert("L")
+            if mode == "alpha":
+                # 白（要改）→ alpha 0；黑（保留）→ alpha 255。
+                alpha = luma.point(lambda value: 0 if value > 127 else 255)
+                opaque = Image.new("L", luma.size, 255)
+                mask = Image.merge("RGBA", (opaque, opaque, opaque, alpha))
+            else:
+                # 黑白模型直接给二值图，避免画笔边缘的半透明灰度被上游误判。
+                mask = luma.point(lambda value: 255 if value > 127 else 0).convert("RGB")
+        if target_w > 0 and target_h > 0 and mask.size != (target_w, target_h):
+            mask = mask.resize((target_w, target_h), getattr(Image, "Resampling", Image).NEAREST)
+        target_dir = os.path.join(OUTPUT_DIR, ".mask")
+        os.makedirs(target_dir, exist_ok=True)
+        target = os.path.join(
+            target_dir,
+            "rh_" + hashlib.sha1(cache_key.encode("utf-8")).hexdigest()[:16] + ".png",
+        )
+        mask.save(target, format="PNG", optimize=True)
+        limit_mb = 4 if mode == "alpha" else 15
+        if os.path.getsize(target) > limit_mb * 1024 * 1024:
+            return ""
+        _RUNNINGHUB_MASK_CACHE[cache_key] = target
+        return target
+    except Exception as exc:  # 遮罩异常不能阻断生成
+        print(f"⚠️ RunningHub 遮罩准备失败，跳过：{exc}")
+        return ""
+
+
+async def runninghub_attach_reference_mask(client, provider, body, params, reference_images, model=""):
+    """把第一张参考图的画布遮罩挂到模型声明的 maskUrl 字段；没有遮罩或格式不符时跳过。"""
+    field = runninghub_schema_field(params, "maskUrl", "mask_url", "mask")
+    if not field:
+        return False
+    refs = reference_images or []
+    first = refs[0] if refs and isinstance(refs[0], dict) else {}
+    mask_url = str(first.get("mask_url") or "").strip()
+    if not mask_url:
+        return False
+    prepared = prepare_runninghub_mask(mask_url, field, str(first.get("url") or ""), model)
+    if not prepared:
+        return False
+    try:
+        uploaded = await runninghub_upload_reference(
+            client,
+            provider,
+            {"url": "/output/.mask/" + os.path.basename(prepared), "name": os.path.basename(prepared)},
+        )
+    except Exception as exc:  # 遮罩上传失败不应阻断图片生成
+        print(f"⚠️ RunningHub 遮罩上传失败，跳过：{exc}")
+        return False
+    if not uploaded:
+        return False
+    body[str(field.get("fieldKey") or "maskUrl")] = uploaded
+    return True
+
+
 async def generate_runninghub_provider_image(
     prompt, size, model, reference_images=None, provider=None,
     aspect_ratio="", resolution="", quality="", model_params=None
@@ -19236,6 +19361,9 @@ async def generate_runninghub_provider_image(
             else:
                 body[image_key] = image_urls[0]
         runninghub_apply_schema_defaults(body, params, skip_keys=skipped_default_keys)
+        # 遮罩只对第一张参考图有意义：模型（Nano Banana 3 / GPT Image 2.x 编辑）的
+        # maskUrl 都是单张图；有遮罩时和参考图一起上传，不支持 maskUrl 的模型自动跳过。
+        await runninghub_attach_reference_mask(client, provider, body, params, refs_to_upload, model)
         response = await client.post(endpoint, headers=runninghub_json_headers(provider), json=body)
         try:
             raw = response.json()
