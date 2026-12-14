@@ -210,6 +210,11 @@ body.smart-node-drag .image-wrap:hover .image-resolution-badge { opacity:0 !impo
 .image-node.selected > .node-role-label { opacity:1; transform:translateY(0); }
 .media-upload-node > .node-role-label { opacity:.88; transform:translateY(0); }
 .image-node.dragging > .node-role-label { opacity:0 !important; }
+/* 分层 SVG 结果：图层入口跟着节点标题走（与图层拆分输出节点同位置），不占用图片工具栏。 */
+.image-node .node-role-label.has-svg-layers { opacity:1; transform:none; }
+.node-role-label .node-role-layers { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; width:18px; height:16px; margin-left:3px; padding:0; border:0; border-radius:5px; background:rgba(148,163,184,.16); color:var(--muted); cursor:pointer; pointer-events:auto; }
+.node-role-label .node-role-layers:hover { background:rgba(148,163,184,.30); color:var(--text); }
+.node-role-label .node-role-layers svg,.node-role-label .node-role-layers i { width:12px; height:12px; flex:0 0 auto; display:block; }
 .image-node.selected:not(.empty-node):not(.group-node):not(.prompt-smart-node):not(.loop-smart-node):not(.smart-group-node) { box-shadow:none; border-radius:12px; }
 .image-node.selected:not(.empty-node):not(.group-node) .image-wrap > img, .image-node.selected:not(.empty-node):not(.group-node) .image-wrap > .node-img { border-color:var(--strong); box-shadow:0 0 0 1px var(--strong); }
 .image-node.group-node:hover, .image-node.group-node.selected { border-color:var(--strong); box-shadow:0 10px 30px rgba(15,23,42,.08); }

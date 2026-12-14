@@ -13,15 +13,20 @@ class SvgLayersUiTests(unittest.TestCase):
         cls.layers_js = (cls.root / "static" / "js" / "svg-layers.js").read_text(encoding="utf-8")
         cls.i18n = (cls.root / "static" / "js" / "i18n" / "smart-canvas.js").read_text(encoding="utf-8")
 
-    def test_script_and_toolbar_entry_are_wired(self):
-        self.assertIn('data-image-toolbar-action="svg-layers"', self.html)
+    def test_script_and_in_node_entry_are_wired(self):
         self.assertLess(
             self.html.index("/static/js/svg-layers.js"),
             self.html.index("/static/js/smart-canvas.js"),
-            "svg-layers.js 必须先于 smart-canvas.js 加载，工具栏显隐逻辑会直接调用 isSvgMediaItem",
+            "svg-layers.js 必须先于 smart-canvas.js 加载，渲染节点时会调用 isSvgMediaItem",
         )
-        self.assertIn("openSvgLayersPanel(node.id, index)", self.page_js)
-        self.assertIn("isSvgMediaItem(target?.item)", self.page_js)
+        # 入口在节点标题栏（图片上方），不在图片工具栏：工具栏不再有 svg-layers 动作。
+        self.assertNotIn('data-image-toolbar-action="svg-layers"', self.html)
+        self.assertIn('data-svg-layers-entry="${escapeHtml(node.id)}"', self.page_js)
+        self.assertIn("node-role-label${hasSvgLayers", self.page_js)
+        self.assertIn("syncSvgLayersEntry(nodeEl, node)", self.page_js)
+        # 入口是动态插入的，点击统一委托在 svg-layers.js 里，免去逐节点绑定。
+        self.assertIn("openSvgLayersPanel(nodeId, index)", self.layers_js)
+        self.assertIn("[data-svg-layers-entry]", self.layers_js)
 
     def test_layers_are_parsed_and_exported_client_side(self):
         self.assertIn("window.openSvgLayersPanel = openSvgLayersPanel", self.layers_js)

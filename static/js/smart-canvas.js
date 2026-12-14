@@ -13377,9 +13377,6 @@ function updateImageActionToolbar(){
             || (action === 'erase' && !canRemoveBackground)
             // 图层拆分节点只保留「图层拆分」入口，其余图片操作对它无意义。
             || (target && target.psdSource && action !== 'psd')
-            // SVG 图层入口只对 SVG 结果出现（普通 PNG 没有分组可切）。
-            // 脚本没加载或缓存了旧版时按「不可用」处理，不能让它把整条工具栏拖崩。
-            || (action === 'svg-layers' && (typeof isSvgMediaItem !== 'function' || !isSvgMediaItem(target?.item)))
         );
         button.disabled = !target || (action === 'upscale' && !upscaleModesAvailable());
     });
@@ -14381,11 +14378,6 @@ function runImageToolbarAction(action, mode){
     // 图层拆分：图片节点工具栏入口（smart-psd 节点上为重拆源图）。
     if(action === 'psd'){
         openPsdCreateDialog(node);
-        return;
-    }
-    // 分层 SVG 结果：画布内查看/显隐顶层分组并导出当前 SVG。
-    if(action === 'svg-layers'){
-        if(typeof openSvgLayersPanel === 'function') openSvgLayersPanel(node.id, index);
         return;
     }
     // 「更多」按钮：点击（触屏兜底）直接弹出「更多」下拉，菜单项再走本分发。
@@ -16598,6 +16590,12 @@ function render(){
         const isGroup = false;
         const isPending = ((node.pending || isSubmitting || isQueued || isJimengPending) && imgs.length === 0);
         const body = nodeBodyHtml(node, layout);
+        // 分层 SVG 的图层入口放在节点自己的标题栏（图片上方），与图层拆分输出节点一致；
+        // 只有当前显示的结果是 SVG 时才出现。
+        const layerSourceItem = (isSmartGenerationNode(node) || isSmartUploadNode(node)) && imgs.length
+            ? imgs[Math.max(0, Math.min(imgs.length - 1, Number(node.activeImageIndex) || 0))]
+            : null;
+        const hasSvgLayers = Boolean(layerSourceItem?.url && typeof isSvgMediaItem === 'function' && isSvgMediaItem(layerSourceItem));
         const uploadResourceHeader = uploadResourceHeaderHtml(node);
         // The resource selector is an external accessory. Keep the node's
         // geometry equal to its main card so resize handles and ports stay
@@ -16606,7 +16604,7 @@ function render(){
         const deleteBtn = isGroup ? '' : `<button class="mini-x node-delete" type="button" title="${escapeHtml(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button>`;
         const hint = isSmartGroup ? '旧分组' : isPending ? escapeHtml(tr('smart.hintPending')) : isTranslucentMatting ? escapeHtml(tr('smart.translucentProductNodeHint')) : isBackgroundRemoval ? escapeHtml(tr('smart.backgroundRemovalHint')) : isErase ? escapeHtml(tr(isSmartRemoveRedrawNode(node) ? 'smart.removeRedrawHintNode' : 'smart.eraseHintNode')) : isSmartComfyUpscaleNode(node) ? escapeHtml(tr('smart.upscaleHintNode')) : isSmartPsdNode(node) ? escapeHtml(tr('smart.psd.nodeHint')) : isSmartGenerationNode(node) ? (imgs.length ? '选择结果后可继续处理或连接下游生成' : (isSmartVideoGenerationNode(node) ? '连接素材与提示词后生成视频' : '连接图片与提示词后生成')) : (imgs.length ? escapeHtml(tr('smart.hintSingle')) : escapeHtml(tr('smart.hintEmpty')));
         const html = `<div class="image-node ${isSmart3dDirectorNode(node) ? 'director3d-node' : ''} ${(isSmartGenerationNode(node) || isPrompt) ? 'generation-card-node' : ''} ${isSmartGenerationNode(node) ? 'media-generation-card-node' : ''} ${isPrompt ? 'text-generation-card-node' : ''} ${isEmpty ? 'empty-node' : ''} ${isHistory ? 'history-group-node' : ''} ${isPrompt ? 'prompt-smart-node' : ''} ${isLoop ? 'loop-smart-node' : ''} ${isSmartGroup ? 'smart-group-node' : ''} ${isSmartUploadNode(node) ? 'media-upload-node' : ''} ${isSmartImageUploadNode(node) ? 'image-upload-node' : ''} ${isSmartVideoUploadNode(node) ? 'video-upload-node' : ''} ${isSmartAudioUploadNode(node) ? 'audio-upload-node' : ''} ${uploadResourceHeader ? 'has-upload-resource-header' : ''} ${isSmartVideoGenerationNode(node) ? 'video-generation-node' : ''} ${isSmartPsdNode(node) ? 'smart-psd-node' : ''} ${isCompactMember ? 'smart-group-member-node' : ''} ${isNodeSelected(node.id) ? 'selected' : ''} ${(dragState?.groupIds?.includes(node.id) || dragState?.id === node.id) ? 'dragging' : ''} ${node.running ? 'node-running' : ''} ${isPending ? 'node-pending' : ''}" data-id="${escapeHtml(node.id)}" tabindex="${isPrompt ? '0' : '-1'}" style="left:${node.x || 0}px;top:${node.y || 0}px;width:${layout.width}px;--node-port-y:${Number(layout.portY || layout.height / 2)}px;height:${renderedNodeHeight}px">
-            <div class="node-role-label"><i data-lucide="${roleIcon}"></i><span>${escapeHtml(roleTitle)}</span></div>
+            <div class="node-role-label${hasSvgLayers ? ' has-svg-layers' : ''}"><i data-lucide="${roleIcon}"></i><span>${escapeHtml(roleTitle)}</span>${hasSvgLayers ? `<button type="button" class="node-role-layers" data-svg-layers-entry="${escapeHtml(node.id)}" title="${escapeAttr(tr('smart.svgLayers.action'))}" aria-label="${escapeAttr(tr('smart.svgLayers.action'))}"><i data-lucide="layers"></i></button>` : ''}</div>
             <div class="node-head">${uploadResourceHeader || `<div class="node-title">${title}</div><div class="node-actions">${deleteBtn}</div>`}</div>
             ${!isEmpty && !isGroup && !isSmartPsdNode(node) && !(isSmartGenerationNode(node) && imgs.length) && !(isSmartUploadNode(node) && imgs.length) ? `<div class="floating-node-actions"><button class="mini-x node-delete" type="button" title="${escapeHtml(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button></div>` : ''}
             ${smartNodeToolbarHtml(node)}${smartGroupToolbarHtml(node)}
@@ -17965,6 +17963,7 @@ function selectGenerationResult(nodeId, requestedIndex){
         });
     });
     bindSmartPreviewImageFallbacks(main);
+    if(typeof syncSvgLayersEntry === 'function') syncSvgLayersEntry(nodeEl, node);
     refreshIcons();
     syncSelectionUi();
     renderMinimap();

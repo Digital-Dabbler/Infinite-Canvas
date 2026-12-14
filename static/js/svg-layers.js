@@ -380,6 +380,48 @@
         if(window.lucide) window.lucide.createIcons();
     }
 
+    // 切换结果时节点只原地换图，不会整节点重渲染：标题栏的图层入口要跟着当前结果同步。
+    function syncEntry(nodeEl, node){
+        if(!nodeEl || !node) return;
+        const label = nodeEl.querySelector('.node-role-label');
+        if(!label) return;
+        const images = Array.isArray(node.images) ? node.images : [];
+        const index = Math.max(0, Math.min(images.length - 1, Number(node.activeImageIndex) || 0));
+        const has = images.length > 0 && isSvgMediaItem(images[index]);
+        label.classList.toggle('has-svg-layers', has);
+        const existing = label.querySelector('[data-svg-layers-entry]');
+        if(has && !existing){
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'node-role-layers';
+            button.dataset.svgLayersEntry = String(node.id || '');
+            button.title = t('smart.svgLayers.action');
+            button.setAttribute('aria-label', t('smart.svgLayers.action'));
+            button.innerHTML = '<i data-lucide="layers"></i>';
+            label.appendChild(button);
+            if(window.lucide) window.lucide.createIcons();
+        } else if(!has && existing){
+            existing.remove();
+        }
+    }
+
+    // 入口由节点标题栏动态生成，不再逐节点绑定事件：点击委托 + 捕获阶段挡掉节点拖动。
+    document.addEventListener('mousedown', event => {
+        if(event.target?.closest?.('[data-svg-layers-entry]')) event.stopPropagation();
+    }, true);
+    document.addEventListener('click', event => {
+        const entry = event.target?.closest?.('[data-svg-layers-entry]');
+        if(!entry) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const nodeId = String(entry.dataset.svgLayersEntry || '');
+        const list = typeof nodes !== 'undefined' ? nodes : [];
+        const node = list.find(item => item.id === nodeId);
+        const index = Math.max(0, Math.min((node?.images || []).length - 1, Number(node?.activeImageIndex) || 0));
+        openSvgLayersPanel(nodeId, index);
+    }, true);
+
     window.isSvgMediaItem = isSvgMediaItem;
     window.openSvgLayersPanel = openSvgLayersPanel;
+    window.syncSvgLayersEntry = syncEntry;
 })();
