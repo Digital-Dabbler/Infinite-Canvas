@@ -2165,9 +2165,11 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
 .composer-tool-btn:hover,.composer-tool-btn:focus-visible { background:var(--card); color:var(--text); border-color:var(--line); }
 .composer-tool-btn i,.composer-tool-btn svg { width:16px !important; height:16px !important; stroke-width:2; }
 .composer-tool-btn:disabled { opacity:.5; cursor:default; }
-/* 提示词优化进行中：图标旋转，避免用户以为没响应 */
-.composer-tool-btn.is-busy i,.composer-tool-btn.is-busy svg { animation:composer-tool-spin .9s linear infinite; }
-@keyframes composer-tool-spin { to { transform:rotate(360deg); } }
+/* 提示词优化进行中：图标一闪一闪呼吸（用户要求由旋转改呼吸），避免用户以为没响应 */
+.composer-tool-btn.is-busy i,.composer-tool-btn.is-busy svg { animation:composer-tool-breathe 1.2s ease-in-out infinite; }
+.composer-tool-btn.is-busy:disabled { opacity:1; }
+@keyframes composer-tool-breathe { 0%,100% { opacity:1; } 50% { opacity:.25; } }
+@media (prefers-reduced-motion:reduce){ .composer-tool-btn.is-busy i,.composer-tool-btn.is-busy svg { animation:none; opacity:.55; } }
 .composer-count-control .smart-pill { height:32px; gap:6px; border-color:var(--line); background:var(--card); }
 .composer-count-control .smart-pill span { font-variant-numeric:tabular-nums; font-weight:650; }
 /* 提示词字数：纯提示不是按钮，挂在提示词框左下角的小字，不挤占运行排；
