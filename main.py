@@ -7415,6 +7415,32 @@ def validate_canvas_node_record(node):
         validate_canvas_node_fields(node, {"directorThumb": node["directorThumb"]})
     return node
 
+CANVAS_GENERATION_SETTINGS_MEMORY_VERSION = 1
+
+def normalize_canvas_generation_settings_memory(value):
+    """洗白画布级的「最近一次生成参数」记忆，只保留本版本需要的键。
+
+    旧版本把整份 runSettings 存进每个上下文（含历史类型、临时字段），改名后
+    新键再也读不到那些旧条目，白白占空间；这里只留当前生成面板会写入的键。
+    数据缺失或类型不对时返回空结构，绝不因为记忆异常让整个操作失败。
+    """
+    if not isinstance(value, dict):
+        return {"version": CANVAS_GENERATION_SETTINGS_MEMORY_VERSION, "contexts": {}}
+    keep = {
+        "engine", "apiKind", "provider_id", "model", "ratio", "resolution",
+        "imageCapabilitySize", "imageCapabilityWidth", "imageCapabilityHeight",
+        "quality", "count", "imageModelParams",
+        "msgenModel", "msResolution", "msRatio",
+    }
+    contexts = {}
+    for key, item in (value.get("contexts") or {}).items():
+        if not isinstance(item, dict):
+            continue
+        clean = {name: item[name] for name in keep if name in item}
+        if clean:
+            contexts[str(key)[:200]] = clean
+    return {"version": CANVAS_GENERATION_SETTINGS_MEMORY_VERSION, "contexts": contexts}
+
 def apply_canvas_node_operation(canvas, payload):
     """Apply one node-scoped operation while holding CANVAS_LOCK.
 
@@ -7473,8 +7499,12 @@ def apply_canvas_node_operation(canvas, payload):
         nodes[node_index] = updated
         canvas["nodes"] = nodes
     elif kind == "canvas_fields":
+        # generationSettingsMemory 是「新建节点复刻最后一次生成参数」所需的画布级记忆，
+        # 必须随画布落盘，否则刷新/重开画布后记忆丢失，新节点会退回默认模型。
         fields = {key: value for key, value in dict(payload.fields or {}).items()
-                  if key in {"title", "icon", "viewport"}}
+                  if key in {"title", "icon", "viewport", "generationSettingsMemory"}}
+        if "generationSettingsMemory" in fields:
+            fields["generationSettingsMemory"] = normalize_canvas_generation_settings_memory(fields["generationSettingsMemory"])
         if not fields:
             raise HTTPException(status_code=400, detail="没有可更新的画布字段")
         canvas.update(fields)
@@ -19276,8 +19306,13 @@ async def generate_runninghub_provider_image(
     body = {"prompt": prompt}
     skipped_default_keys = runninghub_apply_image_aspect(body, params, aspect_ratio, size)
     if runninghub_schema_field(params, "resolution") and not explicit_dimensions:
-        field = runninghub_schema_field(params, "resolution")
-        body["resolution"] = runninghub_schema_value(field, requested_resolution)
+        aspect_field = runninghub_schema_field(params, "aspectRatio") or runninghub_schema_field(params, "ratio")
+        # 上游没有比例字段时，说明书里的分辨率档描述的是「自己决定画幅」，与像素尺寸是两回事，
+        # 按像素反推一个档位发过去就是替上游做了主（例如 GPT Image 2.5 并没有自适应出图）。
+        # 这种情况只透传用户显式选择的分辨率，没选交给上游默认值。
+        if aspect_field or str(resolution or "").strip():
+            field = runninghub_schema_field(params, "resolution")
+            body["resolution"] = runninghub_schema_value(field, requested_resolution)
     size_field = runninghub_schema_field(params, "size")
     size_string_model = bool(
         size_field

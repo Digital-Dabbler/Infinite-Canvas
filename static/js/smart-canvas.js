@@ -838,6 +838,7 @@ function cloneSmartSettings(source=settings){
 function settingsForStorage(source=settings){
     const clean = cloneSmartSettings(source);
     clean.videoTempShLinks = (clean.videoTempShLinks || []).filter(item => item?.manual === true);
+    delete clean._fallbackConverged;
     return clean;
 }
 function normalizeSmartVideoModeSettings(target, preferMultimodal=false){
@@ -933,11 +934,11 @@ function switchRunningHubCapability(kind, options={}){
         if(apiKind === 'video'){
             settings.videoProvider = 'runninghub';
             const models = provider?.video_models || [];
-            if(!models.includes(settings.videoModel)) settings.videoModel = models[0] || '';
+            if(!models.includes(settings.videoModel)){ settings.videoModel = models[0] || ''; settings._fallbackConverged = true; }
         } else {
             settings.provider_id = 'runninghub';
             const models = provider?.image_models || [];
-            if(!models.includes(settings.model)) settings.model = models[0] || '';
+            if(!models.includes(settings.model)){ settings.model = models[0] || ''; settings._fallbackConverged = true; }
         }
     } else {
         settings.engine = 'runninghub';
@@ -1021,7 +1022,7 @@ function isGptImageAutoSizeModel(model){
         || compact.endsWith('gptimage2');
 }
 function defaultSmartApiResolution(model){
-    return isGptImageAutoSizeModel(model) ? '2k' : '1k';
+    return '1k';
 }
 function mediaItemForStorage(item){
     if(!item || typeof item !== 'object') return item;
@@ -1403,54 +1404,66 @@ function loadRecentSmartSettings(){
         recentSmartSettingsByMode = {};
     }
 }
+// 「最近一次生成参数」以真实生成日志为准：浏览器缓存里的记录曾被兜底收敛污染
+// （新建节点时模型留空→选列表第一个→写回记忆），打开画布时用最后一次成功生成校正。
+// 日志按新到旧排列，每种生成方式只取第一条，即真正最后一次生成。
+function seedRecentSettingsFromRunLogs(){
+    if(!canvas || !Array.isArray(canvas.logs)) return;
+    const seen = new Set();
+    for(const log of canvas.logs){
+        if(!log || log.status !== 'success' || !log.runSettings || typeof log.runSettings !== 'object') continue;
+        if(log.nodeType !== 'smart-image-generation' && log.nodeType !== 'smart-video-generation') continue;
+        const clean = settingsForStorage(log.runSettings);
+        sanitizeSmartApiSelection(clean);
+        delete clean._fallbackConverged;
+        const key = recentSmartSettingsModeKey(clean);
+        // 日志按新到旧排列：每种方式只认第一条（真正最后一次生成），覆盖缓存里可能被污染的记录。
+        if(seen.has(key)) continue;
+        seen.add(key);
+        recentSmartSettingsByMode[key] = clean;
+    }
+    saveRecentSmartSettings();
+}
 function saveRecentSmartSettings(){
     localStorage.setItem(RECENT_SMART_SETTINGS_KEY, JSON.stringify(recentSmartSettingsByMode));
 }
-// 分辨率默认值从 2k 改成 1k 之后，旧画布和浏览器缓存里躺着的「2k」其实是以前的默认值。
-// 每张画布只在第一次打开时降一次，并在 canvas.settings 里留标记；之后用户主动选 2k 不会被改回来。
-function migrateStoredImageResolutionDefault(){
-    try {
-        const stored = canvas && canvas.settings;
-        if(!stored || stored.resolutionDefaultMigrated === true) return false;
-        let changed = false;
-        const downgrade = target => {
-            if(target && typeof target === 'object' && String(target.resolution || '').toLowerCase() === '2k'){
-                target.resolution = '1k';
-                changed = true;
-            }
-        };
-        downgrade(stored);
-        downgrade(settings);
-        downgrade(canvasDefaultSmartSettings);
-        Object.keys(recentSmartSettingsByMode || {}).forEach(key => {
-            downgrade(recentSmartSettingsByMode[key]);
-        });
-        if(changed) saveRecentSmartSettings();
-        // 标记要写进会被保存的那份设置里，否则下次打开又会把用户主动选的 2k 降掉。
-        stored.resolutionDefaultMigrated = true;
-        if(canvasDefaultSmartSettings) canvasDefaultSmartSettings.resolutionDefaultMigrated = true;
-        return changed;
-    } catch(e) {
-        return false;
-    }
+// 「最近一次生成参数」按生成方式分开记：文生图只复刻文生图，图生图只复刻图生图。
+// 选中模型的任务类型以模型 ID 为准（RhModelNames.imageInputMode）；切模型时只取同类型的记录，
+// 取不到就不覆盖，交给模型官方默认值——这就是「换模型则重置回该模型默认值」。
+function smartImageInputMode(model=settings.model){
+    const info = rhModelDisplayInfo(model);
+    const mode = info ? window.RhModelNames?.imageInputMode?.(info) : '';
+    if(mode) return mode;
+    return imageModelUsesReferenceInput() ? 'reference' : 'text';
+}
+function recentSmartSettingsModeKey(source=settings){
+    const key = smartSettingsModeKey(source);
+    const imageTask = key === 'api:image' || key === 'volcengine:image' || key === 'runninghub';
+    return imageTask ? `${key}::${smartImageInputMode(source?.model)}` : key;
+}
+function rememberRecentSmartSettings(source=settings, node=null){
+    const clean = settingsForStorage(source);
+    sanitizeSmartApiSelection(clean);
+    const key = recentSmartSettingsModeKey(clean);
+    recentSmartSettingsByMode[key] = settingsForStorage(clean);
+    recentSmartSettingsByMode.__lastKey = key;
+    saveRecentSmartSettings();
 }
 function recentSmartSettingsForMode(modeKey=''){
     const key = modeKey || recentSmartSettingsByMode.__lastKey || smartSettingsModeKey(settings);
     const saved = recentSmartSettingsByMode[key];
     return saved && typeof saved === 'object' ? cloneSmartSettings(saved) : {};
 }
-function rememberRecentSmartSettings(source=settings, node=null){
-    const clean = settingsForStorage(source);
-    sanitizeSmartApiSelection(clean);
-    const key = smartSettingsModeKey(clean);
-    recentSmartSettingsByMode[key] = settingsForStorage(clean);
-    recentSmartSettingsByMode.__lastKey = key;
-    saveRecentSmartSettings();
-}
-function applyRecentSmartSettingsForCurrentMode(){
+function applyRecentSmartSettingsForCurrentMode(pending={}){
     const requestedEngine = ['api','volcengine','modelscope','comfy','runninghub'].includes(settings.engine) ? settings.engine : 'api';
     const requestedApiKind = settings.apiKind === 'video' ? 'video' : 'image';
-    const key = smartSettingsModeKey(settings);
+    // 复刻只换「参数」，不换平台和模型：它们已经是当前界面里的真实值，
+    // 再用记忆里的旧值回填会让界面和实际提交对不上（例如两侧模型显示不一致）。
+    const pendingImageTask = ['api','volcengine','runninghub'].includes(requestedEngine) && requestedApiKind === 'image'
+        && pending.model && pending.provider_id && pending.provider_id === settings.provider_id
+        ? smartImageInputMode(pending.model)
+        : null;
+    const key = pendingImageTask ? `${smartSettingsModeKey(settings)}::${pendingImageTask}` : smartSettingsModeKey(settings);
     const saved = recentSmartSettingsForMode(key);
     if(!Object.keys(saved).length){
         settings.engine = requestedEngine;
@@ -1459,7 +1472,12 @@ function applyRecentSmartSettingsForCurrentMode(){
         sanitizeSmartApiSelection(settings);
         return;
     }
-    settings = {...settings, ...saved, engine:requestedEngine};
+    const recalled = {...saved};
+    delete recalled.engine;
+    delete recalled.provider_id;
+    delete recalled.model;
+    delete recalled.apiKind;
+    settings = {...settings, ...recalled, engine:requestedEngine};
     if(isApiLikeEngine(requestedEngine)) settings.apiKind = requestedApiKind;
     clearVolcengineSelectionOutsideVolcengine(settings);
     sanitizeSmartApiSelection(settings);
@@ -1885,7 +1903,7 @@ function smartGenerationSettingsMemory(){
     }
     return canvas.generationSettingsMemory.contexts;
 }
-function smartGenerationSettingsContextKey(node, source=settings){
+function smartGenerationSettingsContextKey(node, source=settings, refsOverride=null){
     const isVideo = isSmartVideoGenerationNode(node) || source?.apiKind === 'video';
     const kind = isVideo ? 'video' : 'image';
     const engine = String(source?.engine || 'api');
@@ -1894,20 +1912,24 @@ function smartGenerationSettingsContextKey(node, source=settings){
         : (engine === 'runninghub'
             ? `runninghub:${String(source?.rhCapability || 'model')}`
             : String(isVideo ? source?.videoProvider : source?.provider_id || '__default__'));
-    const hasReference = imageRefsOnly(node ? visibleReferenceImagesFor(node) : []).length > 0;
+    // 新建节点时提示词框里还是上一个节点的内容，不能拿它算参考图；调用方可显式传入。
+    const hasReference = imageRefsOnly(refsOverride !== null ? refsOverride : (node ? visibleReferenceImagesFor(node) : [])).length > 0;
     return `${kind}::${engine}::${provider || '__default__'}::${hasReference ? 'reference' : 'text'}`;
 }
 function smartFreshImageResolution(source){
+    // 官方默认值优先：说明书里写了默认档就用它，没写才取第一个可选项。
+    // 不在这里按「1K 更便宜」之类的偏好硬选，否则每次换模型都会覆盖官方默认。
     const capability = imageModelCapabilityFor(source?.provider_id || '', source?.model || '');
     const field = videoCapabilityField(capability, 'resolution');
     const options = videoCapabilityOptions(field);
-    // 默认落在 1k：出图更快、成本更低，要高清再手动往上选。
-    const oneK = options.find(option => String(option.value || '').toLowerCase() === '1k');
-    if(oneK) return String(oneK.value);
-    const twoK = options.find(option => String(option.value || '').toLowerCase() === '2k');
-    if(twoK) return String(twoK.value);
-    if(capability?.discovered && field) return String(field.default ?? options[0]?.value ?? source?.resolution ?? '1k');
-    return isGptImageAutoSizeModel(source?.model) ? '2k' : '1k';
+    if(field && options.length){
+        const declared = String(field.default ?? '').trim();
+        return options.some(option => String(option.value ?? '') === declared)
+            ? declared
+            : String(options[0]?.value ?? '');
+    }
+    // 能力还没探测回来时先留 1K，探测结果一到 applyImageCapabilityDefaultsTo 会改成官方默认。
+    return '1k';
 }
 function smartSettingsMemorySeed(node, source=settings){
     const base = cloneSmartSettings(canvasDefaultSmartSettings || initialSmartSettings);
@@ -1916,8 +1938,10 @@ function smartSettingsMemorySeed(node, source=settings){
     if(!isVideo) base.resolution = smartFreshImageResolution(base);
     return base;
 }
-function restoreSmartGenerationSettingsMemory(node){
+function restoreSmartGenerationSettingsMemory(node, options={}){
     if(!node?.settingsMemoryManaged) return false;
+    // onlyWhenUnrestored：新建节点的参数是刚复刻好的，不能再被旧记忆覆盖。
+    if(options.onlyWhenUnrestored && node.settingsMemoryContextKey) return false;
     const current = cloneSmartSettings(settings);
     const key = smartGenerationSettingsContextKey(node, current);
     if(node.settingsMemoryContextKey === key) return false;
@@ -1930,13 +1954,27 @@ function restoreSmartGenerationSettingsMemory(node){
     settings = next;
     node.runSettings = settingsForStorage(next);
     node.settingsMemoryContextKey = key;
+    rememberCanvasSettingsAfterMemoryRestore();
     return true;
+}
+// 恢复记忆会改写当前节点参数，必须让画布快照跟上，否则下次保存会用旧快照覆盖记忆。
+function rememberCanvasSettingsAfterMemoryRestore(){
+    scheduleSave();
 }
 function rememberSmartGenerationSettingsMemory(node, source=settings){
     if(!node?.settingsMemoryManaged) return;
     const key = smartGenerationSettingsContextKey(node, source);
     smartGenerationSettingsMemory()[key] = settingsForStorage(source);
     node.settingsMemoryContextKey = key;
+}
+// 画布级的「最近一次生成参数」必须随画布落盘：只存在内存里的话，
+// 刷新或重开画布后记忆就没了，新建节点会退回默认模型和参数。
+// 保存时和其它画布字段一起按差异提交（见 saveCanvasOperations）。
+function emptyCanvasGenerationSettingsMemory(){
+    return {version:1, contexts:{}};
+}
+function canvasGenerationSettingsMemorySnapshot(){
+    return cloneSmartSettings((canvas && canvas.generationSettingsMemory) || emptyCanvasGenerationSettingsMemory());
 }
 function activeSettingsSubject(){
     return activeComposerNode();
@@ -1951,8 +1989,11 @@ function persistActiveSmartSettings(){
     const subject = activeComposerNode();
     if(!subject) return;
     subject.runSettings = settingsForStorage(settings);
-    rememberSmartGenerationSettingsMemory(subject, settings);
-    rememberRecentSmartSettings(settings, subject);
+    // 兜底收敛出来的模型不算「最近一次使用」，不写记忆，避免覆盖用户真正上次的选择。
+    if(!settings._fallbackConverged){
+        rememberSmartGenerationSettingsMemory(subject, settings);
+        rememberRecentSmartSettings(settings, subject);
+    }
 }
 function rememberCanvasListProject(projectId){
     const pid = projectId || 'default';
@@ -4582,35 +4623,42 @@ function applyImageCapabilityDefaultsTo(target, capability, key){
     const widthField = videoCapabilityField(capability, 'width');
     const heightField = videoCapabilityField(capability, 'height');
     const qualityField = videoCapabilityField(capability, 'quality');
-    const choose = (current, field, transform=value => value) => {
-        if(!field) return current;
+    // 走到这里就是「换了一个模型」：参数一律回到该模型的官方默认值。
+    // 复用上一次生成的参数由 applyRecentSmartSettingsForCurrentMode 在更早的时机完成，
+    // 两者的分工见 setDynamicSetting('model')。
+    const declared = (field, transform=value => value) => {
+        const options = videoCapabilityOptions(field);
+        // 注意三元与 ?? 的优先级：必须整体加括号，否则会被解析成 default ?? (...) 而永远取到 undefined。
+        const value = field.default ?? (field.required === true ? (options[0]?.value) : undefined);
+        return value === undefined || value === null ? undefined : transform(value);
+    };
+    // 尺寸档同样回到说明书默认值（说明书默认就是“auto/不指定”时提交时省略 size）。
+    const keepOrDeclared = (current, field, transform=value => value) => {
         const options = videoCapabilityOptions(field);
         const optionValues = options.map(option => transform(option.value));
         const transformedCurrent = transform(current);
-        if(optionValues.includes(transformedCurrent)) return transformedCurrent;
-        return transform(field.default ?? options[0]?.value ?? current);
+        if(transformedCurrent && optionValues.includes(transformedCurrent)) return transformedCurrent;
+        const value = declared(field, transform);
+        return value === undefined ? '' : value;
     };
     if(ratioField){
-        // 模型声明的默认值就是「自适应」（如跟随参考图）时，按模型默认走；
-        // 否则沿用用户当前比例（只要它在选项里）。
-        const transformedDefault = imageRatioSettingValue(ratioField.default);
-        const ratioValues = videoCapabilityOptions(ratioField).map(option => imageRatioSettingValue(option.value));
-        const adaptiveDefault = ratioField.default != null && String(ratioField.default).trim() !== '' && isAdaptiveImageAspectValue(ratioField.default);
-        target.ratio = adaptiveDefault && ratioValues.includes(transformedDefault)
-            ? transformedDefault
-            : choose(target.ratio, ratioField, imageRatioSettingValue);
+        // 换模型 = 回到该模型的官方默认比例；「沿用上一次」只由复用规则负责，不在这里兜底。
+        const fallbackRatio = declared(ratioField, imageRatioSettingValue);
+        target.ratio = fallbackRatio || 'square';
     }
     if(resolutionField){
-        const resolutionOptions = videoCapabilityOptions(resolutionField).map(option => option.value);
-        const currentResolution = String(target.resolution || '');
-        target.resolution = resolutionOptions.includes(currentResolution)
-            ? currentResolution
-            : String(resolutionField.default ?? (resolutionField.required ? (resolutionOptions[0] || '') : ''));
+        // 分辨率必选（上游不接受“不指定”），说明书没写默认值时取第一个可选项。
+        const value = declared(resolutionField) ?? videoCapabilityOptions(resolutionField)[0]?.value;
+        target.resolution = value === undefined || value === null ? '' : String(value);
     }
-    target.imageCapabilitySize = sizeField ? String(choose(target.imageCapabilitySize, sizeField, value => String(value || ''))) : '';
-    target.imageCapabilityWidth = widthField ? Number(widthField.default ?? widthField.min ?? (target.imageCapabilityWidth || 1024)) : '';
-    target.imageCapabilityHeight = heightField ? Number(heightField.default ?? heightField.min ?? (target.imageCapabilityHeight || 1024)) : '';
-    if(qualityField) target.quality = String(choose(target.quality, qualityField, value => String(value || '')));
+    target.imageCapabilitySize = sizeField ? String(keepOrDeclared(target.imageCapabilitySize, sizeField, value => String(value || '')) || '') : '';
+    // 宽高只跟随说明书的默认值；说明书没写就留空，提交时走模型的默认尺寸。
+    target.imageCapabilityWidth = widthField ? Number(widthField.default ?? widthField.min ?? 0) : '';
+    target.imageCapabilityHeight = heightField ? Number(heightField.default ?? heightField.min ?? 0) : '';
+    if(qualityField){
+        const value = declared(qualityField, v => String(v || ''));
+        target.quality = value === undefined ? '' : value;
+    }
     imageCapabilityExtraFields(capability).forEach(field => {
         const options = videoCapabilityOptions(field);
         let value = field.default;
@@ -5312,22 +5360,15 @@ function capabilitySummaryText(capability){
         const hit = list.find(option => String(option.value) === value);
         parts.push(String(hit?.label || hit?.value || value || ''));
     }
-    const synth = rh ? rh.ratioDisplay(capability, format) : { synthesized:false };
-    if(synth.synthesized){
-        // size 字符串模型：比例与「自适应」分辨率都是显示层，摘要照实呈现。
-        const ratioValue = String(settings.ratio || 'auto');
-        parts.push(isAdaptiveImageAspectValue(ratioValue) ? tr('smart.ratioAuto') : ratioValue);
-        parts.push(tr('smart.ratioAuto'));
-    } else {
-        const ratioField = field('aspectRatio', 'aspect_ratio', 'ratio');
-        if(ratioField){
-            const current = settings.ratio || imageRatioSettingValue(ratioField.default);
-            parts.push(labelOf(ratioField, current, imageRatioSettingValue));
-        }
-        const resolutionField = field('resolution');
-        if(resolutionField){
-            parts.push(labelOf(resolutionField, String(settings.resolution || resolutionField.default || '')));
-        }
+    // 比例与分辨率摘要都只按官方字段呈现；size 字符串模型没有这两项，摘要里不再合成。
+    const ratioField = field('aspectRatio', 'aspect_ratio', 'ratio');
+    if(ratioField){
+        const current = settings.ratio || imageRatioSettingValue(ratioField.default);
+        parts.push(labelOf(ratioField, current, imageRatioSettingValue));
+    }
+    const resolutionField = field('resolution');
+    if(resolutionField){
+        parts.push(labelOf(resolutionField, String(settings.resolution || resolutionField.default || '')));
     }
     const qualityField = field('quality');
     if(qualityField){
@@ -5445,14 +5486,8 @@ function renderFlatCapabilitySections(capability){
     const ratioField = field('aspectRatio', 'aspect_ratio', 'ratio');
     const synth = rh ? rh.ratioDisplay(capability, format) : { synthesized:false };
     if(synth.synthesized){
-        // size 字符串模型：比例网格是显示层合成，提交时服务端按约束换算 size。
-        const current = settings.ratio || 'auto';
-        const gridOptions = synth.ratios.map(raw => {
-            const mappedValue = imageRatioSettingValue(raw);
-            return { value: mappedValue, label: raw, icon: ratioIconClass(mappedValue), raw };
-        });
-        const ratioBody = `<div class="cap-ratio-layout"><button type="button" class="ratio-option cap-ratio-adaptive ${isAdaptiveImageAspectValue(current) ? 'active' : ''}" data-smart-param="ratio" data-smart-value="auto"><span class="ratio-icon r-source"></span><span>${escapeHtml(tr('smart.ratioAuto'))}</span></button><div class="ratio-grid cap-ratio-grid">${gridOptions.map(option => `<button type="button" class="ratio-option ${option.value === current ? 'active' : ''}" data-smart-param="ratio" data-smart-value="${escapeAttr(option.value)}"><span class="ratio-icon ${option.icon || 'r-generic'}" ${option.icon ? '' : `style="aspect-ratio:${option.raw.replace(':', '/')}"`}></span><span>${escapeHtml(option.label)}</span></button>`).join('')}</div></div>`;
-        addSection(tr('smart.ratio'), ratioBody);
+        // size 字符串模型（如 GPT Image 2.5）的说明书里没有比例字段，上游也不提供「自适应」。
+        // 比例网格和自适应主格是显示层合成出来的假参数，选了也不会按比例出图，因此不再渲染。
     } else if(ratioField && videoCapabilityOptions(ratioField).length){
         if(settings.ratio === 'source') applySourceRatioToSettings('');
         const mapped = videoCapabilityOptions(ratioField).map(option => {
@@ -5474,13 +5509,12 @@ function renderFlatCapabilitySections(capability){
     // 3) 分辨率
     const resolutionField = field('resolution');
     if(synth.synthesized){
-        const resolutionBody = capSeg([{ value:'', label:tr('smart.ratioAuto') }], String(settings.resolution || ''), (option, value) =>
-            `data-smart-param="resolution" data-smart-value="${escapeAttr(value)}"`);
         // GIF 的尺寸不能手选，由服务端按帧数换算；这里直接显示当前帧数对应的单帧上限。
+        // 静图不显示「分辨率」行：size 字符串模型没有官方分辨率档，合成一个「自适应」只会误导。
         const gifNote = String(format || '').toLowerCase() === 'gif'
             ? `<div class="cap-note"><div class="muted-note gif-cap-note">${escapeHtml(gifFrameBudgetNote(capability))}</div></div>`
             : '';
-        addSection(tr(synth.resolutionTitleKey), resolutionBody + gifNote);
+        if(gifNote) addSection(tr(synth.resolutionTitleKey), gifNote);
     } else if(resolutionField && videoCapabilityOptions(resolutionField).length){
         const options = videoCapabilityOptions(resolutionField);
         if(resolutionField.required !== true && !options.some(option => option.value === '')){
@@ -5563,7 +5597,11 @@ function renderApiParams(){
         : syncImageModelForCurrentInputs();
     const models = filterJimengImageModels(inputSelection.models);
     // 没有兼容模型时保留当前选择（菜单显示空状态），不把模型清空。
-    if(!settings.model || (!models.includes(settings.model) && models.length)) settings.model = models[0] || '';
+    if(!settings.model || (!models.includes(settings.model) && models.length)){
+        settings.model = models[0] || '';
+        // 兜底选第一个不是用户的选择：禁止把它写进「最近一次」记忆，否则会覆盖真正上次用的模型。
+        settings._fallbackConverged = true;
+    }
     const runningHub = isRunningHubVideoProvider(settings.provider_id);
     const capabilityKey = imageCapabilityCacheKey(settings.provider_id, settings.model);
     const capability = currentImageModelCapability();
@@ -5588,7 +5626,7 @@ function renderApiVideoParams(){
     if(!settings.videoProvider || !providers.some(p => p.id === settings.videoProvider)) settings.videoProvider = providers[0]?.id || '';
     const inputSelection = syncVideoModelForCurrentInputs();
     const models = filterJimengVideoModels(inputSelection.models);
-    if(!settings.videoModel || !models.includes(settings.videoModel)) settings.videoModel = models[0] || '';
+    if(!settings.videoModel || !models.includes(settings.videoModel)){ settings.videoModel = models[0] || ''; settings._fallbackConverged = true; }
     const runningHub = isRunningHubVideoProvider(settings.videoProvider);
     const capabilityKey = videoCapabilityCacheKey(settings.videoProvider, settings.videoModel);
     const capability = currentVideoModelCapability();
@@ -5625,7 +5663,7 @@ function renderVolcengineParams(){
     settings.provider_id = 'volcengine';
     const inputSelection = syncImageModelForCurrentInputs();
     const models = inputSelection.models;
-    if(!settings.model || !models.includes(settings.model)) settings.model = models[0] || '';
+    if(!settings.model || !models.includes(settings.model)){ settings.model = models[0] || ''; settings._fallbackConverged = true; }
     const capabilityKey = imageCapabilityCacheKey(settings.provider_id, settings.model);
     const capability = currentImageModelCapability();
     if(capability?.discovered) applyImageCapabilityDefaults(capability, capabilityKey);
@@ -5647,7 +5685,7 @@ function renderVolcengineVideoParams(){
     settings.videoProvider = 'volcengine';
     const inputSelection = syncVideoModelForCurrentInputs();
     const models = inputSelection.models;
-    if(!settings.videoModel || !models.includes(settings.videoModel)) settings.videoModel = models[0] || '';
+    if(!settings.videoModel || !models.includes(settings.videoModel)){ settings.videoModel = models[0] || ''; settings._fallbackConverged = true; }
     const capabilityKey = videoCapabilityCacheKey(settings.videoProvider, settings.videoModel);
     const capability = currentVideoModelCapability();
     if(capability?.discovered) applyVideoCapabilityDefaults(capability, capabilityKey);
@@ -7083,6 +7121,8 @@ function smartComfyRandomValue(field){
     return Math.floor(value);
 }
 function setDynamicSetting(key, value){
+    // 用户主动改任何参数都视为真实选择，解除兜底标记。
+    delete settings._fallbackConverged;
     const numericKeys = new Set(['count','width','height','imageCapabilityWidth','imageCapabilityHeight','videoDuration','enhanceStrength','enhanceUpscaleRes','editUpscaleRes','customRatioWidth','customRatioHeight','customWidth','customHeight','msCustomRatioWidth','msCustomRatioHeight','msCustomWidth','msCustomHeight']);
     const layoutKeys = new Set(['provider_id','model','resolution','ratio','imageCapabilitySize','msgenModel','msCustomModel','msResolution','msRatio','videoProvider','videoModel','videoAspect','videoResolution','comfyMode','comfyWorkflow','quality','count','enhanceUpscaleRes','editUpscaleRes','rhCapability','rhConfigKey','rhPayment','rhInstanceType']);
     if(key === 'rhCapability'){
@@ -7094,21 +7134,24 @@ function setDynamicSetting(key, value){
         return;
     }
     settings[key] = numericKeys.has(key) && value !== '' ? Number(value) : value;
-    if(key === 'provider_id'){
-        settings.model = '';
+    // 换模型：先按新模型是文生图还是图生图，取该模型同类的「最近一次生成参数」复用，
+    // 取不到就保持模型官方默认值（applyImageCapabilityDefaultsTo 重置）；同时清掉旧模型的尺寸/参数缓存。
+    // 参数值已经写进 settings，所以只有真的换了模型才重置；点选同一行时跳过，
+    // 否则复用步骤会把刚点选的值又覆盖回旧模型，看起来就是「点了没反应」。
+    const imageModelKey = key === 'provider_id' || key === 'model';
+    const modelChanged = key === 'provider_id' || String(value || '') !== String(settings.model || '');
+    if(imageModelKey && modelChanged){
+        const pending = key === 'provider_id' ? { model:'', provider_id:'' } : { model:settings.model, provider_id:settings.provider_id };
         settings.imageCapabilityKey = '';
         settings.imageCapabilitySize = '';
         settings.imageCapabilityWidth = '';
         settings.imageCapabilityHeight = '';
+        settings.ratio = '';
+        settings.resolution = '';
+        settings.quality = '';
         settings.imageModelParams = {};
-    }
-    if(key === 'model'){
-        settings.imageCapabilityKey = '';
-        settings.imageCapabilitySize = '';
-        settings.imageCapabilityWidth = '';
-        settings.imageCapabilityHeight = '';
-        settings.imageModelParams = {};
-        rememberImageModelForMode(settings.provider_id, imageModelUsesReferenceInput(), settings.model);
+        applyRecentSmartSettingsForCurrentMode(pending);
+        if(key === 'model') rememberImageModelForMode(settings.provider_id, imageModelUsesReferenceInput(), settings.model);
     }
     if(key === 'msgenModel' || key === 'msCustomModel'){
         settings.msCapabilityKey = '';
@@ -7129,6 +7172,7 @@ function setDynamicSetting(key, value){
         if(settings.resolution === 'custom') settings.ratio = '';
         else if(!settings.ratio) settings.ratio = 'square';
     }
+
     if(key === 'ratio') applySourceRatioToSettings('');
     if(key === 'msResolution'){
         if(settings.msResolution === 'custom') settings.msRatio = '';
@@ -9747,13 +9791,18 @@ async function loadCanvas(options={}){
         viewport = {...viewport, ...(canvas.viewport || {})};
         viewport.scale = safeScale(viewport.scale);
         if(canvas.settings) settings = {...settings, ...canvas.settings};
+        // 画布级的「最近一次生成参数」随画布落盘，重开画布后新建节点仍能复刻。
+        // 形状不对就重建空结构，不能让异常数据挡住整张画布的加载。
+        if(!canvas.generationSettingsMemory || typeof canvas.generationSettingsMemory !== 'object'){
+            canvas.generationSettingsMemory = emptyCanvasGenerationSettingsMemory();
+        }
         normalizeSmartVideoModeSettings(settings, true);
         nodes.forEach(node => {
             if(node.runSettings) normalizeSmartVideoModeSettings(node.runSettings, true);
         });
         canvasDefaultSmartSettings = cloneSmartSettings(settings);
         loadRecentSmartSettings();
-        if(migrateStoredImageResolutionDefault()) scheduleSave();
+        seedRecentSettingsFromRunLogs();
         if(settings.comfy_workflow && !settings.comfyWorkflow) settings.comfyWorkflow = settings.comfy_workflow;
         if(settings.comfy_params && !settings.comfyParams) settings.comfyParams = settings.comfy_params;
         updateProviderModels();
@@ -10064,6 +10113,10 @@ async function saveCanvasOperations(storageCanvas, revAtStart){
     oldCatalog.forEach((item, url) => { if(url && !newCatalog.has(url)) operations.push({kind:'media_catalog_remove', fields:{item}}); });
     const canvasFields = {};
     ['title','icon','viewport'].forEach(key => { if(operationValueChanged(storageCanvas[key], base[key])) canvasFields[key] = storageCanvas[key]; });
+    // 生成参数记忆：新建节点复刻「最后一次生成」全靠这份画布级记录，必须随画布落盘。
+    if(operationValueChanged(storageCanvas.generationSettingsMemory, base.generationSettingsMemory)){
+        canvasFields.generationSettingsMemory = storageCanvas.generationSettingsMemory;
+    }
     if(Object.keys(canvasFields).length) operations.push({kind:'canvas_fields', fields:canvasFields});
     if(!operations.length){ if(canvasEditRev === revAtStart) canvasDirty = false; return; }
     const results = await Promise.all(operations.map(operation => fetch(`/api/canvases/${encodeURIComponent(canvasId)}/operations`, {
@@ -10090,6 +10143,7 @@ async function saveCanvas(){
     canvas.nodes = nodes;
     canvas.settings = settingsForStorage(canvasDefaultSmartSettings || initialSmartSettings);
     canvas.viewport = {...viewport};
+    canvas.generationSettingsMemory = canvasGenerationSettingsMemorySnapshot();
     const storageCanvas = canvasForStorage();
     // Node-operation sync only.  Never fall back to a whole-canvas overwrite:
     // if the operation base is still missing (e.g. a canvas mid-initialisation),
@@ -10165,6 +10219,16 @@ function createMediaGenerationNode(kind='image', point=viewportCenter(), options
         created_at:Date.now()
     };
     node.scale = MEDIA_NODE_DEFAULT_SCALE;
+    // 新建节点在创建这一刻就带上「最近一次同类生成的参数」：文生图复刻文生图、视频复刻视频。
+    // 不能留给后面的复刻步骤——节点自带 {apiKind} 会被误判成「已有自己的设置」而跳过复刻，
+    // 模型留空后渲染兜底选列表第一个，还会把兜底结果写回记忆，覆盖真正上次用的模型。
+    if(options.settingsMemory !== false){
+        const recallKey = smartSettingsModeKey({...settings, apiKind:isVideo ? 'video' : 'image'}) + (isVideo ? '' : '::text');
+        node.runSettings = {...recentSmartSettingsForMode(recallKey), apiKind:isVideo ? 'video' : 'image'};
+        // 标记为「已恢复」，避免 Composer 打开时再用旧记忆覆盖刚复刻好的参数；
+        // 之后加参考图 / 换平台使上下文变化时，仍会正常走记忆恢复。
+        node.settingsMemoryContextKey = smartGenerationSettingsContextKey(node, node.runSettings, []);
+    }
     nodes.push(node);
     if(options.select !== false) selectedId = node.id;
     // 复合创建流程（如扩图）需要先写完提示词、参考图和运行参数，
@@ -24412,6 +24476,7 @@ function scheduleComposerUpdate(delay=120){
         updateComposer();
     }, Math.max(0, Number(delay) || 0));
 }
+
 function updateComposer(){
     if(composerUpdateTimer){
         clearTimeout(composerUpdateTimer);
@@ -24460,7 +24525,10 @@ function updateComposer(){
         if(isSmartVideoGenerationNode(subject)) settings.apiKind = 'video';
         loadPromptDraft(subject);
     }
-    restoreSmartGenerationSettingsMemory(subject);
+    // 刚建好的节点带着新建时复刻好的参数，必须原样保留：
+    // 这里若再去"恢复记忆"，画布里更早的旧记录会把复刻结果覆盖，
+    // 表现就是新建节点永远停在某个旧模型上。只有打开已有节点才恢复它自己的记忆。
+    restoreSmartGenerationSettingsMemory(subject, {onlyWhenUnrestored:true});
     if(promptInput){
         promptInput.dataset.placeholder = isSmartVideoGenerationNode(subject) ? '描述你想生成的视频...' : '描述你想生成或编辑的图片...';
     }
@@ -27271,6 +27339,7 @@ async function runCascadeStepIntoNode(sourceNode, targetNode, inputRefs, ctx=sma
     delete outputNode.runFinishedAt;
     delete outputNode.runElapsedMs;
     outputNode.runTimerHidden = false;
+    delete runSettings._fallbackConverged;
     rememberRecentSmartSettings(runSettings, requestNode);
     render();
     settings = previousSettings;
@@ -27765,6 +27834,7 @@ async function runGeneration(targetNode=null){
     });
     const logKind = isApiLikeEngine(runSettings.engine) && runSettings.apiKind === 'video' ? 'video' : 'image';
     const runLog = smartRunSnapshot(node, prompt, refs, logKind, runSettings);
+    delete runSettings._fallbackConverged;
     rememberRecentSmartSettings(runSettings, node);
     const runLogStart = nowMs();
     const expectedCount = runSettings.engine === 'runninghub'
@@ -28108,9 +28178,10 @@ async function runApiGeneration(prompt, refs, runSettings=settings, canvasBindin
     const dimensionSize = hasDimensions && !runSettings.resolution && runSettings.imageCapabilityWidth && runSettings.imageCapabilityHeight
         ? `${Math.round(Number(runSettings.imageCapabilityWidth))}x${Math.round(Number(runSettings.imageCapabilityHeight))}`
         : '';
-    const requestSize = runSettings.imageCapabilitySize
-        || dimensionSize
-        || sizeForRun(runSettings);
+    // 尺寸档为空（无尺寸字段，或字段默认值就是 auto）时交给服务端按模型官方默认值处理。
+    const requestSize = dimensionSize
+        || runSettings.imageCapabilitySize
+        || (videoCapabilityField(capability, 'size') ? '' : sizeForRun(runSettings));
     const referenceImages = imageRefsOnly(refs).slice(0, SMART_REFERENCE_IMAGE_MAX).map(ref => ({...ref, mask_url:ref.mask?.url || ''}));
     const payload = {
         prompt,
@@ -28123,7 +28194,8 @@ async function runApiGeneration(prompt, refs, runSettings=settings, canvasBindin
         resolution:hasDimensions && !runSettings.resolution && !imageCapabilityHasPixelConstraint(capability)
             ? '__custom_dimensions__'
             : (runSettings.resolution || ''),
-        quality:runSettings.quality || 'auto',
+        // 面板显示「自动」时按官方默认处理：不要用 'auto' 覆盖模型仍可接受的 high/medium 档。
+        quality:runSettings.quality || '',
         n:1,
         reference_images:referenceImages,
         model_params:runningHub && runSettings.imageModelParams && typeof runSettings.imageModelParams === 'object' ? runSettings.imageModelParams : {}

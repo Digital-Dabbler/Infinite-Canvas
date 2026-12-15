@@ -298,5 +298,16 @@
             .map(entry => ({ ...entry, items: entry.items.filter(info => menuEligible(info, hasReferenceInput)) }))
             .filter(entry => entry.items.length);
     }
-    return { FAMILY_LABELS, VARIANT_LABELS, CHANNEL_LABELS, TASK_LABELS, FAMILY_ORDER, GROUP_ORDER, SERIES_RANK, display, group, parse, inferTask, taskAllowed, menuEligible, compatibleGroups, isRawConfiguredName, isToolModel, stripDeprecatedText };
+    // 生成方式只认模型 ID 的真实输入：文生图不吃参考图，图生图/编辑要用参考图。
+    // 这里刻意不看显示名——配置组里的名字可能被人手写成另一种任务，以 ID 为准。
+    const HAS_IMAGE_INPUT_RE = /(?:image|img)[-_\s]*to[-_\s]*(?:image|img)|\/(?:edit|inpaint|outpaint)(?:[-_/]|$)|(?:^|[-_/])edit(?:[-_/]|$)|controlnet|\/图生图|\/图片编辑|\/图像编辑|\/image edit|\/image editor/i;
+    function imageInputMode(info){
+        if(!info || info.tool) return '';
+        if(info.task === 'image-to-image' || info.task === 'image-edit' || info.task === 'edit') return 'reference';
+        // image edit：上游写法带空格（nano banana 3/image edit/…），也按图生图算。
+        if(HAS_IMAGE_INPUT_RE.test(String(info.id || ''))) return 'reference';
+        if(info.task === 'text-to-image') return 'text';
+        return '';
+    }
+    return { FAMILY_LABELS, VARIANT_LABELS, CHANNEL_LABELS, TASK_LABELS, FAMILY_ORDER, GROUP_ORDER, SERIES_RANK, display, group, parse, inferTask, taskAllowed, menuEligible, compatibleGroups, imageInputMode, isRawConfiguredName, isToolModel, stripDeprecatedText };
 });

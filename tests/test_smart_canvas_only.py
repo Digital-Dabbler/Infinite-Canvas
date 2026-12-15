@@ -79,7 +79,10 @@ class SmartCanvasOnlyTests(unittest.TestCase):
         self.assertIn("canvas.generationSettingsMemory = {version:SMART_GENERATION_SETTINGS_MEMORY_VERSION, contexts:{}};", source)
         self.assertIn("`${kind}::${engine}::${provider || '__default__'}::${hasReference ? 'reference' : 'text'}`", source)
         self.assertIn("settingsMemoryManaged:options.settingsMemory !== false", source)
-        self.assertIn("restoreSmartGenerationSettingsMemory(subject);", source)
+        # 新建节点的参数是刚复刻好的，不能再调用无参的恢复去覆盖它；
+        # 只有打开已有节点（renderInputThumbsRow）才恢复该节点自己的记忆。
+        self.assertIn("restoreSmartGenerationSettingsMemory(subject, {onlyWhenUnrestored:true});", source)
+        self.assertIn("restoreSmartGenerationSettingsMemory(node)", source)
         self.assertIn("rememberSmartGenerationSettingsMemory(subject, settings);", source)
         self.assertIn("if(!isVideo) base.resolution = smartFreshImageResolution(base);", source)
 
