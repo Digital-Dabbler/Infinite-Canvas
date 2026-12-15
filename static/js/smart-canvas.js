@@ -30821,7 +30821,7 @@ composer.addEventListener('click', event => {
     if(!event.target.closest('.smart-control') && !event.target.closest('#runBtn') && !event.target.closest('#cascadeRunBtn')) closeAllSmartPopovers();
     event.stopPropagation();
 });
-// 底栏图标工具条：提示词库 / 提示词优化（占位）/ 生成数量。
+// 底栏图标工具条：提示词库 / 提示词优化（带/不带参考图双分支）/ 生成数量。
 function renderComposerToolbar(){
     const countValue = document.getElementById('composerCountValue');
     if(countValue) countValue.textContent = String(Number(settings.count || 1));
@@ -30833,6 +30833,17 @@ function renderComposerToolbar(){
 const PROMPT_OPTIMIZE_SYSTEM_PROMPT = [
     '你是图像生成提示词的改写器。',
     '把用户给出的提示词改写为更适合图像/视频生成模型的高质量版本：保留原意、主体、风格和语言，不得新增与原文冲突的元素；补足构图、光影、材质、镜头与色彩等画面细节；删去口语化和赘余表达。',
+    '只输出改写后的提示词正文：不要解释、不要标题、不要引号、不要 Markdown 标记，不要输出“优化后：”之类的引导语。',
+    '长度控制在原文的 1.2 到 2 倍之间。'
+].join('\n');
+// 固定优化模型（用户 2026-12-16 拍板）：以后调整只改这两个常量。
+const PROMPT_OPTIMIZE_PROVIDER_ID = 'runninghub';
+const PROMPT_OPTIMIZE_MODEL = 'deepseek/deepseek-v4.1-flash';
+const PROMPT_OPTIMIZE_WITH_REFS_SYSTEM_PROMPT = [
+    '你是图像生成提示词的改写器。用户消息里附带参考图和一段原始提示词。',
+    '先读参考图：主体长相、服装、材质、风格与构图以画面内容为准锁定，改写后的提示词必须与参考图对得上。',
+    '保留原文明确写出的改动意图、主体与语言；文字与图冲突时保留文字明确表达的意图；不得编造与图冲突的细节。',
+    '补足光影、镜头、色彩等画面细节；删去口语化和赘余表达。',
     '只输出改写后的提示词正文：不要解释、不要标题、不要引号、不要 Markdown 标记，不要输出“优化后：”之类的引导语。',
     '长度控制在原文的 1.2 到 2 倍之间。'
 ].join('\n');
@@ -30858,15 +30869,24 @@ async function optimizeComposerPrompt(){
         toast('请先输入提示词');
         return;
     }
-    const provider = resolveChatProviderId('');
-    const model = resolveChatModel('', provider);
-    if(!provider || !model){
-        toast(tr('smart.promptLlmNoneHint'));
+    // 固定模型：不在当前配置组清单里就明确报错，不偷偷换模型。
+    const provider = PROMPT_OPTIMIZE_PROVIDER_ID;
+    const chatModels = providerChatModels(provider);
+    if(!chatModels.length){
+        toast(tr('smart.promptOptimizeNoChat'));
         return;
     }
+    if(!chatModels.includes(PROMPT_OPTIMIZE_MODEL)){
+        toast(trf('smart.promptOptimizeModelMissing', {model:PROMPT_OPTIMIZE_MODEL}));
+        return;
+    }
+    const model = PROMPT_OPTIMIZE_MODEL;
+    // 与生成同一份参考图清单：有图全送（画布连接上限 20 张），不做人为截断。
+    const refUrls = imageRefsOnly(defaultReferenceImagesFor(node)).map(ref => String(ref?.url || '')).filter(Boolean);
+    const withRefs = refUrls.length > 0;
     const btn = document.getElementById('composerPromptOptimizeBtn');
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 60000);
+    const timer = setTimeout(() => controller.abort(), withRefs ? 120000 : 60000);
     promptOptimizeRunning = true;
     btn?.classList.add('is-busy');
     if(btn) btn.disabled = true;
@@ -30877,12 +30897,12 @@ async function optimizeComposerPrompt(){
             body:JSON.stringify({
                 message:source,
                 messages:[],
-                images:[],
+                images:refUrls,
                 videos:[],
                 model,
                 provider,
-                ms_model: provider === 'modelscope' ? model : '',
-                system_prompt:PROMPT_OPTIMIZE_SYSTEM_PROMPT
+                ms_model:'',
+                system_prompt:withRefs ? PROMPT_OPTIMIZE_WITH_REFS_SYSTEM_PROMPT : PROMPT_OPTIMIZE_SYSTEM_PROMPT
             }),
             signal:controller.signal
         });
@@ -30893,14 +30913,14 @@ async function optimizeComposerPrompt(){
             const detail = typeof data?.detail === 'string' ? data.detail
                 : typeof data?.message === 'string' ? data.message
                 : (body || `HTTP ${response.status}`);
-            throw new Error(detail);
+            throw new Error(withRefs ? `${detail} ${tr('smart.promptOptimizeWithRefsFailHint')}` : detail);
         }
         const optimized = String(data?.text || '').trim();
         if(!optimized) throw new Error('模型没有返回内容');
         setPromptText(optimized);
         // 触发 input 监听链：草稿保存、缩略图、字数提示、自动保存
         promptInput.dispatchEvent(new Event('input', { bubbles:true }));
-        toast('提示词已优化');
+        toast(withRefs ? trf('smart.promptOptimizedWithRefs', {count:refUrls.length}) : tr('smart.promptOptimized'));
     } catch(error) {
         const message = (error?.name === 'AbortError') ? '提示词优化超时，请稍后重试' : (error?.message || '提示词优化失败');
         toast(String(message).slice(0, 180));

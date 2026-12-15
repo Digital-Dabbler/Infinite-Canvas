@@ -881,6 +881,9 @@ SYSTEM_PROMPT = os.getenv("SYSTEM_PROMPT", "You are a helpful assistant.")
 MAX_HISTORY_MESSAGES = int(os.getenv("MAX_HISTORY_MESSAGES", "30"))
 AI_REQUEST_TIMEOUT = float(os.getenv("REQUEST_TIMEOUT", "1800"))
 LLM_REQUEST_TIMEOUT = float(os.getenv("LLM_REQUEST_TIMEOUT", str(min(AI_REQUEST_TIMEOUT, 300))))
+# 看图上限与画布参考图上限同数（前端 SMART_REFERENCE_IMAGE_MAX / 后端 ONLINE_IMAGE_REFERENCE_MAX 均为 20），
+# 覆盖 14 张参考图这类多参考模型；不做人为截断丢图。
+CANVAS_LLM_MAX_IMAGES = 20
 IMAGE_POLL_INTERVAL = float(os.getenv("IMAGE_POLL_INTERVAL", "2"))
 IMAGE_TASK_TIMEOUT = float(os.getenv("IMAGE_TASK_TIMEOUT", str(AI_REQUEST_TIMEOUT)))
 COMFYUI_HISTORY_TIMEOUT = int(float(os.getenv("COMFYUI_HISTORY_TIMEOUT", "1800")))
@@ -26140,7 +26143,7 @@ async def canvas_llm(payload: CanvasLLMRequest, request: Request):
     if image_inputs or video_inputs:
         content_parts = [{"type": "text", "text": payload.message}]
         ok_imgs = 0
-        for img in image_inputs[:8]:
+        for img in image_inputs[:CANVAS_LLM_MAX_IMAGES]:
             if not img or not isinstance(img, str):
                 continue
             ref_url = media_reference_to_url(img, max_image_size=1024)
