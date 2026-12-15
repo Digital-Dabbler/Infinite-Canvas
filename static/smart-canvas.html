@@ -39,9 +39,13 @@
                 <div class="composer-card">
                     <div class="composer-head">
                         <div class="composer-head-left">
-                            <select id="engineSelect" class="engine-select">
-                                <option value="" data-i18n="smart.platformLoading">正在读取平台…</option>
-                            </select>
+                            <div class="smart-control platform-control" id="platformControl">
+                                <button id="engineSelect" class="engine-select platform-picker-btn" type="button" aria-haspopup="true" aria-expanded="false" disabled>
+                                    <span class="platform-picker-label" data-i18n="smart.platformLoading">正在读取平台…</span>
+                                    <i data-lucide="chevron-down" class="pill-caret"></i>
+                                </button>
+                                <div id="engineSelectMenu" class="smart-popover compact-popover platform-popover"></div>
+                            </div>
                             <div id="apiKindToggle" class="kind-toggle" style="display:none">
                                 <button type="button" data-kind="image" class="active"><i data-lucide="image"></i><span data-i18n="smart.kindImage">图片</span></button>
                                 <button type="button" data-kind="video"><i data-lucide="film"></i><span data-i18n="smart.kindVideo">视频</span></button>

@@ -1209,6 +1209,38 @@ body.smart-canvas-interacting .smart-node-floating-menu { box-shadow:0 6px 16px 
 .engine-select option { color:var(--text); font-weight:600; }
 .engine-select:hover { border-color:var(--text); }
 .engine-select:focus { border-color:var(--strong); }
+.platform-picker-btn { display:flex; align-items:center; gap:5px; }
+.platform-picker-btn .platform-picker-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.platform-picker-btn .pill-caret { width:10px !important; height:10px !important; flex:0 0 auto; opacity:.5; transition:transform .14s ease, opacity .14s ease; }
+.platform-control.pinned .pill-caret { transform:rotate(180deg); opacity:1; }
+.platform-control.pinned .engine-select { border-color:var(--strong); }
+.platform-control .smart-popover { left:0; bottom:auto; top:calc(100% + 8px); min-width:216px; transform:translate(0, -4px); }
+.platform-control::before { bottom:auto; top:100%; }
+.platform-control .smart-popover::after { top:auto; bottom:100%; }
+.composer .platform-control.pinned .smart-popover,
+.composer .platform-control.interacting .smart-popover,
+.composer .platform-control:focus-within .smart-popover { transform:translate(0, 0); }
+.platform-control.popover-up .smart-popover { top:auto; bottom:calc(100% + 8px); transform:translate(0, 4px); }
+.platform-control.popover-up::before { top:auto; bottom:100%; }
+.platform-control.popover-up .smart-popover::after { bottom:auto; top:100%; }
+.composer .platform-control.popover-up.pinned .smart-popover,
+.composer .platform-control.popover-up.interacting .smart-popover,
+.composer .platform-control.popover-up:focus-within .smart-popover { transform:translate(0, 0); }
+.platform-group-label { margin:6px 2px 4px; color:var(--faint); font-size:calc(9.5px * var(--canvas-font-scale, 1)); line-height:1.2; font-weight:850; letter-spacing:.06em; }
+.platform-group-label:first-child { margin-top:2px; }
+.platform-item { position:relative; display:flex; align-items:stretch; gap:2px; }
+.platform-item > .direct-option { flex:1 1 auto; min-width:0; }
+.platform-submenu-toggle { flex:0 0 auto; width:24px; display:flex; align-items:center; justify-content:center; border-radius:8px; border:1px solid transparent; background:transparent; color:var(--muted); cursor:pointer; transition:background .14s ease, color .14s ease; }
+.platform-submenu-toggle:hover { background:var(--soft); border-color:var(--line); color:var(--text); }
+.platform-submenu-toggle i, .platform-submenu-toggle svg { width:12px !important; height:12px !important; }
+.platform-submenu { position:absolute; left:calc(100% + 6px); top:-8px; z-index:60; min-width:176px; padding:8px; border-radius:13px; background:var(--panel); border:1px solid var(--line); color:var(--text); box-shadow:0 14px 40px var(--shadow); backdrop-filter:blur(20px); opacity:0; visibility:hidden; pointer-events:none; transition:opacity .14s ease, visibility .14s ease; }
+.platform-submenu::before { content:""; position:absolute; right:100%; top:0; bottom:0; width:8px; }
+.platform-item:hover .platform-submenu,
+.platform-item.submenu-open .platform-submenu { opacity:1; visibility:visible; pointer-events:auto; }
+.platform-item.submenu-closed .platform-submenu { opacity:0; visibility:hidden; pointer-events:none; }
+.platform-item.submenu-left .platform-submenu { left:auto; right:calc(100% + 6px); }
+.platform-item.submenu-left .platform-submenu::before { right:auto; left:100%; }
+.platform-item.submenu-up .platform-submenu { top:auto; bottom:-8px; }
 .composer-head-hint { margin-left:auto; color:var(--muted); font-size:calc(10px * var(--canvas-font-scale, 1)); font-weight:650; letter-spacing:.02em; padding:3px 10px; border-radius:999px; border:1px dashed var(--line-strong); background:var(--soft); white-space:nowrap; max-width:240px; overflow:hidden; text-overflow:ellipsis; }
 .kind-toggle { display:inline-flex; align-items:center; gap:2px; padding:2px; border-radius:999px; border:1px solid var(--line); background:var(--card); }
 .kind-toggle button { height:20px; padding:0 8px; border-radius:999px; border:0; background:transparent; color:var(--muted); font-size:calc(10.5px * var(--canvas-font-scale, 1)); font-weight:500; display:inline-flex; align-items:center; gap:4px; cursor:pointer; transition:background .14s ease, color .14s ease; }

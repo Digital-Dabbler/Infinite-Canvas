@@ -11,6 +11,8 @@ const promptInput = document.getElementById('promptInput');
 const mentionPicker = document.getElementById('mentionPicker');
 const mentionPreview = document.getElementById('mentionPreview');
 const engineSelect = document.getElementById('engineSelect');
+const engineSelectMenu = document.getElementById('engineSelectMenu');
+const platformControl = document.getElementById('platformControl');
 const dynamicParams = document.getElementById('dynamicParams');
 const runBtn = document.getElementById('runBtn');
 const cascadeRunBtn = document.getElementById('cascadeRunBtn');
@@ -880,28 +882,187 @@ function composerPlatformGroups(){
     ].filter(group => group.items.length);
 }
 function syncComposerEngineSelect(){
-    if(!engineSelect) return;
+    if(!engineSelect || !engineSelectMenu) return;
+    const label = engineSelect.querySelector('.platform-picker-label');
     if(!(apiProviders || []).length){
-        engineSelect.innerHTML = `<option value="">${escapeHtml(tr('smart.platformLoading'))}</option>`;
+        if(label) label.textContent = tr('smart.platformLoading');
         engineSelect.disabled = true;
+        engineSelect.setAttribute('aria-expanded', 'false');
+        engineSelectMenu.innerHTML = '';
+        platformControl?.classList.remove('pinned', 'interacting', 'popover-up');
         return;
     }
     engineSelect.disabled = false;
     const current = composerEngineSelectValue(settings);
-    engineSelect.innerHTML = '';
-    composerPlatformGroups().forEach(group => {
-        const optgroup = document.createElement('optgroup');
-        optgroup.label = group.label;
-        group.items.forEach(item => {
-            const option = document.createElement('option');
-            option.value = item.local ? `local:${item.id}` : `provider:${item.id}`;
-            option.textContent = item.name || item.id;
-            optgroup.appendChild(option);
-        });
-        engineSelect.appendChild(optgroup);
+    const groups = composerPlatformGroups();
+    const currentItem = groups.flatMap(group => group.items).find(item => (item.local ? `local:${item.id}` : `provider:${item.id}`) === current);
+    let text = currentItem ? (currentItem.name || currentItem.id) : tr('smart.platformLoading');
+    if(current === 'provider:runninghub') text += ` · ${runningHubCapabilityLabel(currentRunningHubCapability(settings))}`;
+    if(label) label.textContent = text;
+    engineSelect.title = text;
+    // 重渲染不能把开着的菜单收掉：先记展开态，换完内容再恢复。
+    const wasPinned = platformControl?.classList.contains('pinned');
+    const wasInteracting = platformControl?.classList.contains('interacting');
+    const openSubmenu = engineSelectMenu.querySelector('.platform-item.submenu-open')?.dataset.platformItem || '';
+    engineSelectMenu.innerHTML = composerPlatformMenuHtml(groups, current);
+    if(wasPinned) platformControl.classList.add('pinned');
+    if(wasInteracting) platformControl.classList.add('interacting');
+    if(openSubmenu) engineSelectMenu.querySelector(`.platform-item[data-platform-item="${openSubmenu}"]`)?.classList.add('submenu-open');
+    engineSelect.setAttribute('aria-expanded', wasPinned || wasInteracting ? 'true' : 'false');
+    bindPlatformPicker();
+    placePlatformPopovers();
+    refreshIcons();
+}
+function runningHubCapabilityLabel(kind){
+    const labels = {
+        model:tr('smart.rhCapabilityModel'),
+        app:tr('smart.rhCapabilityApp'),
+        workflow:tr('smart.rhCapabilityWorkflow')
+    };
+    return labels[kind] || labels.model;
+}
+function composerPlatformMenuHtml(groups=composerPlatformGroups(), current=composerEngineSelectValue(settings)){
+    const rhCapability = currentRunningHubCapability(settings);
+    return groups.map(group => `
+        <div class="platform-group-label">${escapeHtml(group.label)}</div>
+        ${group.items.map(item => {
+            const value = item.local ? `local:${item.id}` : `provider:${item.id}`;
+            const active = value === current;
+            if(!item.local && item.id === 'runninghub'){
+                const submenu = ['model','app','workflow'].map(kind => {
+                    const configured = runningHubCapabilityAvailable(kind, settings.apiKind);
+                    const label = runningHubCapabilityLabel(kind);
+                    return `<button type="button" class="direct-option ${active && kind === rhCapability ? 'active' : ''} ${configured ? '' : 'is-unavailable'}" data-platform-capability="${kind}" title="${escapeAttr(configured ? label : tr('smart.rhCapabilityNotConfigured'))}"><span>${escapeHtml(label)}</span>${configured ? '' : `<small>${escapeHtml(tr('smart.notConfigured'))}</small>`}</button>`;
+                }).join('');
+                return `<div class="platform-item has-submenu" data-platform-item="runninghub">
+                    <button type="button" class="direct-option ${active ? 'active' : ''}" data-platform-value="${escapeAttr(value)}"><span>${escapeHtml(item.name || item.id)}</span></button>
+                    <button type="button" class="platform-submenu-toggle" title="${escapeAttr(tr('smart.rhCapability'))}" aria-label="${escapeAttr(tr('smart.rhCapability'))}"><i data-lucide="chevron-right"></i></button>
+                    <div class="platform-submenu">
+                        <div class="smart-popover-title">${escapeHtml(tr('smart.rhCapability'))}</div>
+                        <div class="model-list">${submenu}</div>
+                    </div>
+                </div>`;
+            }
+            return `<div class="platform-item"><button type="button" class="direct-option ${active ? 'active' : ''}" data-platform-value="${escapeAttr(value)}"><span>${escapeHtml(item.name || item.id)}</span></button></div>`;
+        }).join('')}
+    `).join('');
+}
+function bindPlatformPicker(){
+    if(!engineSelect || !engineSelectMenu || !platformControl) return;
+    engineSelect.onclick = event => {
+        event.preventDefault();
+        event.stopPropagation();
+        const wasPinned = platformControl.classList.contains('pinned');
+        closeAllSmartPopovers();
+        if(!wasPinned) platformControl.classList.add('pinned');
+        engineSelect.setAttribute('aria-expanded', String(!wasPinned));
+        placePlatformPopovers();
+    };
+    engineSelect.onkeydown = event => {
+        if(event.key !== 'ArrowDown') return;
+        event.preventDefault();
+        event.stopPropagation();
+        if(!platformControl.classList.contains('pinned')){
+            closeAllSmartPopovers();
+            platformControl.classList.add('pinned');
+            engineSelect.setAttribute('aria-expanded', 'true');
+            placePlatformPopovers();
+        }
+        engineSelectMenu.querySelector('.direct-option')?.focus();
+    };
+    platformControl.onmouseleave = () => platformControl.classList.remove('interacting');
+    platformControl.onfocusin = () => placePlatformPopovers();
+    engineSelectMenu.querySelectorAll('.platform-item.has-submenu').forEach(item => {
+        item.onmouseleave = () => item.classList.remove('submenu-closed');
     });
-    const options = [...engineSelect.options];
-    engineSelect.value = options.some(option => option.value === current) ? current : (options[0]?.value || '');
+    engineSelectMenu.querySelectorAll('[data-platform-value]').forEach(btn => {
+        btn.onclick = event => {
+            event.preventDefault();
+            event.stopPropagation();
+            if(!applyComposerEngineSelection(btn.dataset.platformValue)) return;
+            platformControl.classList.remove('pinned', 'interacting');
+            engineSelect.setAttribute('aria-expanded', 'false');
+            renderDynamicParams({force:true});
+            persistActiveSmartSettings();
+            scheduleSave();
+        };
+    });
+    engineSelectMenu.querySelectorAll('.platform-submenu-toggle').forEach(btn => {
+        btn.onclick = event => {
+            event.preventDefault();
+            event.stopPropagation();
+            const item = btn.closest('.platform-item');
+            const wasOpen = item.classList.contains('submenu-open');
+            engineSelectMenu.querySelectorAll('.platform-item.submenu-open').forEach(el => el.classList.remove('submenu-open'));
+            if(!wasOpen){
+                item.classList.add('submenu-open');
+                item.classList.remove('submenu-closed');
+            }else{
+                // 悬停也会展开二级；鼠标还停在行上时点箭头要能真正收起，用抑制态压住 hover。
+                item.classList.add('submenu-closed');
+            }
+            placePlatformPopovers();
+        };
+    });
+    engineSelectMenu.querySelectorAll('[data-platform-capability]').forEach(btn => {
+        btn.onclick = event => {
+            event.preventDefault();
+            event.stopPropagation();
+            // 与旧底部「标准模型/应用/工作流」开关同入口：switchRunningHubCapability 连带平台与参数一起切。
+            setDynamicSetting('rhCapability', btn.dataset.platformCapability);
+            platformControl.classList.remove('pinned', 'interacting');
+            engineSelect.setAttribute('aria-expanded', 'false');
+        };
+    });
+    engineSelectMenu.onkeydown = event => {
+        const keys = ['ArrowDown','ArrowUp','ArrowRight','ArrowLeft','Home','End'];
+        if(!keys.includes(event.key)) return;
+        const item = event.target.closest('.platform-item');
+        const inSubmenu = Boolean(event.target.closest('.platform-submenu'));
+        if(event.key === 'ArrowRight' && !inSubmenu && item?.classList.contains('has-submenu')){
+            event.preventDefault();
+            item.classList.add('submenu-open');
+            item.classList.remove('submenu-closed');
+            placePlatformPopovers();
+            item.querySelector('.platform-submenu .direct-option')?.focus();
+            return;
+        }
+        if(event.key === 'ArrowLeft' && inSubmenu){
+            event.preventDefault();
+            item.classList.remove('submenu-open');
+            item.querySelector(':scope > .direct-option')?.focus();
+            return;
+        }
+        const options = [...engineSelectMenu.querySelectorAll('.direct-option')].filter(btn => {
+            const sub = btn.closest('.platform-submenu');
+            if(!sub) return true;
+            const owner = sub.closest('.platform-item');
+            return owner.classList.contains('submenu-open') || owner.matches(':hover');
+        });
+        if(!options.length) return;
+        event.preventDefault();
+        const index = options.indexOf(event.target);
+        const next = event.key === 'Home' ? 0
+            : event.key === 'End' ? options.length - 1
+            : event.key === 'ArrowUp' ? (index <= 0 ? options.length - 1 : index - 1)
+            : (index + 1) % options.length;
+        options[next]?.focus();
+    };
+}
+function placePlatformPopovers(){
+    if(!platformControl || !engineSelectMenu) return;
+    const margin = 8;
+    const menuRect = engineSelectMenu.getBoundingClientRect();
+    const flipUp = menuRect.bottom > window.innerHeight - margin && menuRect.top > menuRect.height + margin;
+    platformControl.classList.toggle('popover-up', flipUp);
+    engineSelectMenu.querySelectorAll('.platform-item.has-submenu').forEach(item => {
+        const sub = item.querySelector('.platform-submenu');
+        if(!sub) return;
+        item.classList.remove('submenu-left', 'submenu-up');
+        const rect = sub.getBoundingClientRect();
+        if(rect.right > window.innerWidth - margin) item.classList.add('submenu-left');
+        if(rect.bottom > window.innerHeight - margin) item.classList.add('submenu-up');
+    });
 }
 function runningHubCapabilityAvailable(kind, apiKind=settings.apiKind){
     if(kind === 'model'){
@@ -973,7 +1134,9 @@ function applyComposerEngineSelection(value){
     }
     if(providerId === 'runninghub'){
         const wasRunningHub = composerEngineSelectValue(settings) === 'provider:runninghub';
-        const capability = wasRunningHub ? currentRunningHubCapability(settings) : 'model';
+        // 主行按上次用的能力进入；该能力已没配置时回退标准模型，避免落在空菜单上。
+        let capability = currentRunningHubCapability(settings);
+        if(!wasRunningHub && !runningHubCapabilityAvailable(capability, requestedApiKind)) capability = 'model';
         settings.engine = capability === 'model' ? 'api' : 'runninghub';
         applyRecentSmartSettingsForCurrentMode();
         settings.apiKind = requestedApiKind;
@@ -5602,7 +5765,6 @@ function renderApiParams(){
         // 兜底选第一个不是用户的选择：禁止把它写进「最近一次」记忆，否则会覆盖真正上次用的模型。
         settings._fallbackConverged = true;
     }
-    const runningHub = isRunningHubVideoProvider(settings.provider_id);
     const capabilityKey = imageCapabilityCacheKey(settings.provider_id, settings.model);
     const capability = currentImageModelCapability();
     if(capability?.discovered) applyImageCapabilityDefaults(capability, capabilityKey);
@@ -5616,7 +5778,6 @@ function renderApiParams(){
         ? `<div class="muted-note">${escapeHtml(tr('smart.imageCapabilityUnavailable'))}</div>`
         : foldCapabilityParams(renderFlatCapabilitySections(capability), capability);
     dynamicParams.innerHTML = `
-        ${runningHub ? renderRhCapabilityControl('model') : ''}
         ${renderModelControl(models)}
         ${capabilityParams}
     `;
@@ -5627,7 +5788,6 @@ function renderApiVideoParams(){
     const inputSelection = syncVideoModelForCurrentInputs();
     const models = filterJimengVideoModels(inputSelection.models);
     if(!settings.videoModel || !models.includes(settings.videoModel)){ settings.videoModel = models[0] || ''; settings._fallbackConverged = true; }
-    const runningHub = isRunningHubVideoProvider(settings.videoProvider);
     const capabilityKey = videoCapabilityCacheKey(settings.videoProvider, settings.videoModel);
     const capability = currentVideoModelCapability();
     if(capability?.discovered) applyVideoCapabilityDefaults(capability, capabilityKey);
@@ -5653,7 +5813,6 @@ function renderApiVideoParams(){
             ${capabilityField('lastFrameUrl', 'last_frame_url', 'lastFrameImage', 'last_frame_image') ? renderVideoToggleControl('videoUseFrameRoles', tr('smart.videoUseFrameRoles')) : ''}
         `;
     dynamicParams.innerHTML = `
-        ${runningHub ? renderRhCapabilityControl('model') : ''}
         ${renderVideoModelControl(models)}
         ${capabilityParams}
         ${isJimengProviderId(settings.videoProvider) ? '' : renderVideoTrustedAssetControl()}
@@ -5724,7 +5883,7 @@ function renderRunningHubParams(){
     settings.rhParams = settings.rhParams || {};
     settings.rhRandomActive = settings.rhRandomActive || {};
     if(!ref){
-        dynamicParams.innerHTML = `${renderRhCapabilityControl(capability)}<div class="muted-note">${escapeHtml(tr('smart.rhNeedConfig'))}</div>`;
+        dynamicParams.innerHTML = `<div class="muted-note">${escapeHtml(tr('smart.rhNeedConfig'))}</div>`;
         return;
     }
     if(ref.kind === 'model'){
@@ -5746,34 +5905,12 @@ function renderRunningHubParams(){
         </div>`
         : '';
     dynamicParams.innerHTML = `
-        ${renderRhCapabilityControl(capability)}
         ${renderRhConfigControl(ref, capability)}
         ${renderRhPaymentControl()}
         ${renderRhMachineControl()}
         ${fieldsPanel}
         <div class="rh-mini-summary">${escapeHtml(mediaFields)} 素材 · ${escapeHtml(promptFields)} 提示词</div>
     `;
-}
-function renderRhCapabilityControl(current=currentRunningHubCapability()){
-    const labels = {
-        model:tr('smart.rhCapabilityModel'),
-        app:tr('smart.rhCapabilityApp'),
-        workflow:tr('smart.rhCapabilityWorkflow')
-    };
-    const capabilities = ['model','app','workflow'];
-    const value = capabilities.includes(current) ? current : 'model';
-    return `<div class="smart-control rh-capability-control">
-        <button class="smart-pill" type="button"><i data-lucide="layers-3"></i><span>${escapeHtml(labels[value])}</span><i data-lucide="chevron-down" class="pill-caret"></i></button>
-        <div class="smart-popover compact-popover rh-picker-popover">
-            <div class="smart-popover-title">${escapeHtml(tr('smart.rhCapability'))}</div>
-            <div class="model-list">
-                ${capabilities.map(kind => {
-                    const configured = runningHubCapabilityAvailable(kind, settings.apiKind);
-                    return `<button type="button" class="direct-option ${kind === value ? 'active' : ''} ${configured ? '' : 'is-unavailable'}" data-smart-param="rhCapability" data-smart-value="${escapeHtml(kind)}" title="${escapeAttr(configured ? labels[kind] : tr('smart.rhCapabilityNotConfigured'))}"><span>${escapeHtml(labels[kind])}</span>${configured ? '' : `<small>${escapeHtml(tr('smart.notConfigured'))}</small>`}</button>`;
-                }).join('')}
-            </div>
-        </div>
-    </div>`;
 }
 function renderRhConfigControl(ref, kind=currentRunningHubCapability()){
     const entries = runningHubEntries(kind);
@@ -30261,13 +30398,6 @@ window.addEventListener('keyup', e => {
 window.addEventListener('blur', () => {
     isRKeyDown = false;
 });
-engineSelect.onchange = () => {
-    if(!applyComposerEngineSelection(engineSelect.value)) return;
-    syncApiKindToggleVisibility();
-    renderDynamicParams();
-    persistActiveSmartSettings();
-    scheduleSave();
-};
 function syncApiKindToggleVisibility(){
     if(!apiKindToggle) return;
     // 图片、视频节点各自固定一种输出类型，不再在同一个节点里切换。
