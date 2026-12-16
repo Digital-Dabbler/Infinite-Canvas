@@ -2113,11 +2113,16 @@ function restoreSmartGenerationSettingsMemory(node, options={}){
         ? {...smartSettingsMemorySeed(node, current), ...cloneSmartSettings(stored)}
         : smartSettingsMemorySeed(node, current);
     next.apiKind = isSmartVideoGenerationNode(node) ? 'video' : 'image';
+    // 生成数量是用户这次操作的显式意图，不能因为「有无参考图」的上下文切换被记忆偷偷改掉：
+    // 否则新建节点连上上游图片后，底栏还显示 1，实际却按记忆里的 2 计费并提交两张。
+    next.count = Math.max(1, Math.min(8, Number(current.count) || 1));
     normalizeSmartVideoModeSettings(next, true);
     settings = next;
     node.runSettings = settingsForStorage(next);
     node.settingsMemoryContextKey = key;
     rememberCanvasSettingsAfterMemoryRestore();
+    // 记忆恢复改写了 settings，显示控件必须同步，避免「所见非所得」。
+    renderComposerToolbar();
     return true;
 }
 // 恢复记忆会改写当前节点参数，必须让画布快照跟上，否则下次保存会用旧快照覆盖记忆。
