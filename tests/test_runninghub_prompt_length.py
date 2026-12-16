@@ -193,15 +193,41 @@ class RunningHubSnapshotWiringTests(unittest.TestCase):
 
     MODEL = "seedream-v5-pro/text-to-image"
 
-    def test_model_list_comes_from_snapshot_without_network(self):
+    def test_model_list_comes_from_snapshot_plus_live_chat_models(self):
         import asyncio
-        items, meta = asyncio.run(main.fetch_runninghub_model_registry(include_meta=True))
+        from unittest.mock import patch
+
+        class FakeResponse:
+            status_code = 200
+            text = '{"data": [{"id": "openai/gpt-6.1-sol"}]}'
+
+            def json(self):
+                return {"data": [{"id": "openai/gpt-6.1-sol"}]}
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, traceback):
+                return False
+
+            async def get(self, url, **kwargs):
+                return FakeResponse()
+
+        main.RUNNINGHUB_MODEL_REGISTRY_CACHE.clear()
+        with patch.object(main.httpx, "AsyncClient", return_value=FakeClient()):
+            items, meta = asyncio.run(main.fetch_runninghub_model_registry(include_meta=True))
+        main.RUNNINGHUB_MODEL_REGISTRY_CACHE.clear()
 
         snapshot = main.load_runninghub_registry_snapshot()
         self.assertTrue(items)
-        self.assertEqual(len(items), len(snapshot))
+        self.assertGreater(len(items), len(snapshot))
         self.assertEqual(meta.get("source"), "local")
         self.assertTrue(meta.get("snapshot_mtime"))
+        self.assertIn(
+            "openai/gpt-6.1-sol",
+            [main.runninghub_model_id(item) for item in items],
+        )
 
     def test_large_pixel_models_get_legal_dimensions_for_every_ratio(self):
         item = next(

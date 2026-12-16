@@ -17130,23 +17130,52 @@ def runninghub_registry_model_from_id(model_id, output_type=""):
     return {"name_en": model_id, "endpoint": model_id, "output_type": output_type}
 
 async def fetch_runninghub_llm_models(provider=None):
-    """对话模型也走本地快照，不再在请求链路里探测上游模型接口。
+    """对话模型从 RunningHub 的 OpenAI 兼容网关实时拉取。
 
-    保留函数名与返回结构：调用方拿到的一直是 (items, meta)，只是来源从
-    「上游实时列表」变成「随包快照」。要更新时由管理员显式刷新快照。
+    图像/视频模型走随包快照保持稳定；对话模型单独走 llm.runninghub.ai/.cn，
+    按配置组 Base URL 自动选区域。该接口无需鉴权，但带上当前配置组的 Key，
+    以便网关将来收紧鉴权时仍可用。失败时返回空列表 + errors，由调用方
+    回退到内置兜底模型，不让面板变红。
     """
-    items = [
-        runninghub_registry_model_from_id(runninghub_model_id(item), "chat")
-        for item in runninghub_registry_snapshot_items()
-        if str(item.get("output_type") or "").strip().lower() == "chat" and runninghub_model_id(item)
-    ]
-    return items, {"source": "local", "count": len(items)}
+    provider = provider if isinstance(provider, dict) else {}
+    try:
+        url = runninghub_llm_models_url(provider)
+    except Exception as exc:
+        return [], {"source": "", "count": 0, "errors": [f"llm gateway: {str(exc)[:180]}"]}
+    headers = {"Accept": "application/json"}
+    api_key = str(provider.get("api_key") or "").strip()
+    if api_key:
+        headers["Authorization"] = bearer_auth_value(api_key)
+    try:
+        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+            resp = await client.get(url, headers=headers)
+        if resp.status_code >= 400 or looks_like_html_response(resp.text):
+            return [], {"source": "", "count": 0, "errors": [f"{url}: HTTP {resp.status_code} {resp.text[:180]}"]}
+        raw = resp.json() if resp.text else {}
+        rows = raw.get("data") if isinstance(raw, dict) else raw if isinstance(raw, list) else []
+        ids = [
+            mid for mid in (
+                str((row or {}).get("id") or "").strip()
+                for row in rows if isinstance(row, dict)
+            ) if mid
+        ]
+        if not ids:
+            return [], {"source": "", "count": 0, "errors": [f"{url}: empty"]}
+        items = [runninghub_registry_model_from_id(mid, "chat") for mid in ids]
+        return items, {"source": url, "count": len(items)}
+    except Exception as exc:
+        return [], {"source": "", "count": 0, "errors": [f"{url}: {str(exc)[:180]}"]}
 
 async def fetch_runninghub_model_registry(provider=None, include_fallback=True, include_meta=False):
     provider = provider if isinstance(provider, dict) else {}
-    # 快照随包分发、与配置组无关：缓存键只取快照 mtime，配置组之间不再各存一份。
+    # 快照随包分发、与配置组无关；但对话模型按配置组网关实时拉取，.ai/.cn
+    # 数量不同，缓存键必须带上网关地址，避免两个区域互相串用对方模型清单。
     snapshot_meta = runninghub_registry_snapshot_meta()
-    cache_key = f"local:{snapshot_meta.get('mtime') or 0}"
+    try:
+        llm_gateway = runninghub_llm_base_url(provider)
+    except Exception:
+        llm_gateway = ""
+    cache_key = f"local:{snapshot_meta.get('mtime') or 0}|llm:{llm_gateway}"
     cached = RUNNINGHUB_MODEL_REGISTRY_CACHE.get(cache_key)
     now = time.monotonic()
     if cached and now - float(cached.get("at") or 0) < RUNNINGHUB_MODEL_REGISTRY_CACHE_TTL:
