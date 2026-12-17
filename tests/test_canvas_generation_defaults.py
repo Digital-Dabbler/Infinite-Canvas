@@ -192,12 +192,14 @@ class CustomPixelSizeTests(unittest.TestCase):
             body,
             "分辨率不能再塞一个不对应 size 的假「自定义尺寸」档位",
         )
-        self.assertIn('data-param="customSize"', body, "自由 size 字段要有独立的像素输入行")
+        self.assertIn('data-param="customPixelWidth"', body, "自由 size 字段要有独立的宽高输入框")
+        self.assertIn('data-param="customPixelHeight"', body, "自由 size 字段要有独立的宽高输入框")
+        self.assertIn('<span class="inline-divider">x</span>', body, "宽高之间用乘号相连")
 
     def test_set_dynamic_setting_marks_explicit_pixels_and_clears_on_preset(self):
         start = SMART_SOURCE.index("function setDynamicSetting")
         body = SMART_SOURCE[start:SMART_SOURCE.index("\nfunction ", start + 10)]
-        self.assertIn("if(key === 'customSize'){", body)
+        self.assertIn("if(key === 'customSize' || key === 'customPixelWidth' || key === 'customPixelHeight'){", body)
         self.assertIn("'__custom_dimensions__'", body)
         self.assertIn(
             "if(key === 'resolution' && String(value || '') !== '__custom_dimensions__') restoreCustomPixelContext();",
@@ -223,6 +225,8 @@ class CustomPixelSizeTests(unittest.TestCase):
         self.assertIn("settings.customSizeBefore", body)
         self.assertIn("settings.resolutionBeforeCustom", body)
         self.assertIn("if(key === 'imageCapabilitySize') restoreCustomPixelContext()", body)
+        self.assertIn("if(key === 'customPixelWidth' || key === 'customPixelHeight')", body)
+        self.assertIn("settings.customSize = w && h ? `${w}x${h}` : ''", body)
 
 
 class AdaptiveRatioTests(unittest.TestCase):

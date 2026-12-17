@@ -4822,6 +4822,8 @@ function applyImageCapabilityDefaultsTo(target, capability, key){
     target.imageCapabilitySize = sizeField ? String(keepOrDeclared(target.imageCapabilitySize, sizeField, value => String(value || '')) || '') : '';
     // 自定义像素不是任何模型的官方默认值，换模型一律清空，避免跨模型串用。
     target.customSize = '';
+    target.customPixelWidth = '';
+    target.customPixelHeight = '';
     // 宽高只跟随说明书的默认值；说明书没写就留空，提交时走模型的默认尺寸。
     target.imageCapabilityWidth = widthField ? Number(widthField.default ?? widthField.min ?? 0) : '';
     target.imageCapabilityHeight = heightField ? Number(heightField.default ?? heightField.min ?? 0) : '';
@@ -5717,10 +5719,13 @@ function renderFlatCapabilitySections(capability){
     // 留空（自适应）时按上游默认；填了则按上游契约优先于比例与分辨率。
     if(freeSizeString){
         const hint = String(freeSizeField.description || '').trim();
-        addSection(tr('smart.customPixelSize'), `<div class="cap-fields">
-            <label class="cap-field" title="${escapeAttr(hint || tr('smart.customPixelSizeHint'))}">
-                <input type="text" maxlength="32" data-param="customSize" value="${escapeAttr(String(settings.customSize || '').trim())}" placeholder="${escapeAttr(tr('smart.customPixelSizePlaceholder'))}">
-            </label>
+        const match = String(settings.customSize || '').trim().match(/^(\d+)\s*[x×]\s*(\d+)$/i);
+        const pixelWidth = String(settings.customPixelWidth ?? (match ? match[1] : ''));
+        const pixelHeight = String(settings.customPixelHeight ?? (match ? match[2] : ''));
+        addSection(tr('smart.customPixelSize'), `<div class="cap-fields cap-pixel-row" title="${escapeAttr(hint || tr('smart.customPixelSizeHint'))}">
+            <input type="number" min="1" step="1" data-param="customPixelWidth" value="${escapeAttr(pixelWidth)}" placeholder="${escapeAttr(tr('smart.widthFull'))}">
+            <span class="inline-divider">x</span>
+            <input type="number" min="1" step="1" data-param="customPixelHeight" value="${escapeAttr(pixelHeight)}" placeholder="${escapeAttr(tr('smart.heightFull'))}">
         </div><div class="muted-note">${escapeHtml(tr('smart.customPixelSizeHint'))}</div>`);
     }
 
@@ -7334,6 +7339,8 @@ function setDynamicSetting(key, value){
     const restoreCustomPixelContext = () => {
         if(!settings.customSize) return;
         settings.customSize = '';
+        settings.customPixelWidth = '';
+        settings.customPixelHeight = '';
         settings.imageCapabilitySize = settings.customSizeBefore || '';
         settings.resolution = settings.resolutionBeforeCustom || '';
         settings.customSizeBefore = '';
@@ -7365,7 +7372,12 @@ function setDynamicSetting(key, value){
         settings.customSize = settings.customWidth && settings.customHeight ? `${settings.customWidth}x${settings.customHeight}` : '';
         settings.resolution = 'custom';
     }
-    if(key === 'customSize'){
+    if(key === 'customPixelWidth' || key === 'customPixelHeight'){
+        const w = String(settings.customPixelWidth || '').trim();
+        const h = String(settings.customPixelHeight || '').trim();
+        settings.customSize = w && h ? `${w}x${h}` : '';
+    }
+    if(key === 'customSize' || key === 'customPixelWidth' || key === 'customPixelHeight'){
         const custom = String(settings.customSize || '').trim();
         if(/^\d+\s*[x×]\s*\d+$/i.test(custom)){
             if(!settings.customSizeBefore){

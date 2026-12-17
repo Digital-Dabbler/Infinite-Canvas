@@ -1732,6 +1732,10 @@ body.smart-canvas-interacting .smart-node-floating-menu { box-shadow:0 6px 16px 
 /* 选中态用中性底 + 加深描边，与参考图一致；不再整块荧光绿填充 */
 .cap-option.active { background:var(--soft-2); border-color:var(--line-strong); color:var(--text); font-weight:650; }
 .cap-fields { display:flex; gap:6px; }
+/* 自定义像素：宽 / x / 高 三等分，两个输入框同宽，中间乘号只作分隔 */
+.cap-pixel-row { align-items:center; }
+.cap-pixel-row input { flex:1; min-width:0; height:30px; padding:0 8px; border-radius:8px; border:1px solid var(--line); background:var(--soft); color:var(--text); font-size:calc(11px * var(--canvas-font-scale, 1)); }
+.cap-pixel-row .inline-divider { color:var(--muted); font-size:calc(11px * var(--canvas-font-scale, 1)); }
 .cap-field { display:flex; flex:1; min-width:0; flex-direction:column; gap:5px; color:var(--muted); font-size:calc(10px * var(--canvas-font-scale, 1)); font-weight:600; }
 .cap-field input { width:100%; height:30px; padding:0 8px; border-radius:8px; border:1px solid var(--line); background:var(--soft); color:var(--text); font-size:calc(11px * var(--canvas-font-scale, 1)); }
 /* 单个数值/文本参数不再拉满整行，避免右侧大片空白 */
