@@ -212,6 +212,23 @@ class CustomPixelSizeTests(unittest.TestCase):
         self.assertIn("resolution:(hasCustomPixels", body)
 
 
+class AdaptiveRatioTests(unittest.TestCase):
+    def test_adaptive_ratio_becomes_empty_request_value(self):
+        # 面板里的「自适应」必须真的让请求不发送 aspectRatio，而不是只改显示。
+        body = _extract(SMART_SOURCE, "imageAspectValueForRun")
+        harness = (
+            "function isAdaptiveImageAspectValue(value){"
+            " return ['', 'empty', 'auto', 'adaptive', 'source', 'keep_ratio'].includes(String(value || '').trim().toLowerCase()); }\n"
+            + body + "\n"
+            "console.log(JSON.stringify([\n"
+            "  imageAspectValueForRun({ratio:'auto'}),\n"
+            "  imageAspectValueForRun({ratio:'wide'}),\n"
+            "  imageAspectValueForRun({ratio:'custom', customRatio:'4:3'}),\n"
+            "]));\n"
+        )
+        self.assertEqual(["", "16:9", "4:3"], _run_js(harness))
+
+
 class ReuseRuleTests(unittest.TestCase):
     """保留的设定：复刻最近一次生成参数，文生图/图生图分开，换模型回归官方默认。"""
 

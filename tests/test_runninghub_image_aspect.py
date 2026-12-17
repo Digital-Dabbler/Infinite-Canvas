@@ -111,11 +111,13 @@ class RunningHubImageAspectTests(unittest.TestCase):
         self.assertEqual(field["default"], "16:9")
 
     def test_text_to_image_capability_keeps_declared_ratios(self):
-        # 文生图没有输入图可沿用，省略 aspectRatio 只会落回上游默认档，
-        # 不能补出名不副实的 Auto。
+        # 文生图也要有可用的「自适应」：选中后请求侧不发送 aspectRatio，
+        # 由模型按提示词决定画幅，与 RunningHub 官方面板一致。
         capability = main.public_runninghub_model_capabilities(self._gpt_image_25_model(image_input=False))
+        field = self._ratio_field(capability)
 
-        self.assertEqual(len(self._ratio_field(capability)["options"]), 15)
+        self.assertEqual(len(field["options"]), 16)
+        self.assertEqual(field["options"][0], {"value": "auto", "label": "自适应"})
 
     def test_declared_adaptive_ratio_is_not_duplicated(self):
         for declared in ("empty", "auto", "adaptive"):

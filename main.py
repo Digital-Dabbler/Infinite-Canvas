@@ -17426,21 +17426,17 @@ def runninghub_size_pair_for_ratio(constraints, ratio, size_field=None, model=""
     return (int(width), int(height))
 
 def runninghub_adaptive_ratio_fields(fields):
-    """给“未声明自适应取值”的图生图能力补一个 Auto 比例选项。
+    """给“未声明自适应取值”的图片能力补一个 Auto 比例选项。
 
     上游注册表里 gpt-image-2.5 这类新模型只声明具体比例（如 15 个档位、
     defaultValue 16:9），没有 gpt-image-2.0 的 empty 或 nano-banana 的 auto，
-    面板因此无法表达“不指定比例”。而省略 aspectRatio 时上游会沿用输入图比例，
-    这正是图生图用户要的行为，所以在能力层补一个 Auto 取值。
-
-    只在图生图/编辑能力（存在 IMAGE 输入字段）上补：文生图没有输入图可沿用，
-    省略该字段只会落回上游默认档，补出来的 Auto 名不副实。上游一旦自己声明
-    empty/auto/adaptive，本补丁自动失效，统一捕捉路径接管。
+    面板因此无法表达“不指定比例”。图生图省略该字段时上游沿用输入图比例，
+    文生图则由模型按提示词自行决定画幅（与 RunningHub 官方面板的「自适应」
+    一致），所以两类能力都补。选中 Auto 时请求侧不发送 aspectRatio，
+    这个选项是真实生效的，不是只改显示的假档位。
+    上游一旦自己声明 empty/auto/adaptive，本补丁自动失效，统一捕捉路径接管。
     """
     items = [field for field in fields or [] if isinstance(field, dict)]
-    has_image_input = any(str(field.get("type") or "").strip().upper() == "IMAGE" for field in items)
-    if not has_image_input:
-        return list(fields or [])
     result = []
     for field in fields or []:
         if not isinstance(field, dict):

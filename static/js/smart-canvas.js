@@ -6149,6 +6149,7 @@ function resolutionLabel(prefix=''){
     const sizeKey = prefix ? `${prefix}CustomSize` : 'customSize';
     const value = settings[resKey] || ((!prefix && settings.engine === 'api') ? defaultSmartApiResolution(settings.model) : '1k');
     if(value === 'auto') return '自动';
+    if(value === '__custom_dimensions__') return settings[sizeKey] || tr('smart.custom');
     return value === 'custom' ? (settings[sizeKey] || tr('smart.custom')) : value.toUpperCase();
 }
 function ratioIconClass(value){
