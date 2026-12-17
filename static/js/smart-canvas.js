@@ -4820,6 +4820,8 @@ function applyImageCapabilityDefaultsTo(target, capability, key){
         target.resolution = value === undefined || value === null ? '' : String(value);
     }
     target.imageCapabilitySize = sizeField ? String(keepOrDeclared(target.imageCapabilitySize, sizeField, value => String(value || '')) || '') : '';
+    // 自定义像素不是任何模型的官方默认值，换模型一律清空，避免跨模型串用。
+    target.customSize = '';
     // 宽高只跟随说明书的默认值；说明书没写就留空，提交时走模型的默认尺寸。
     target.imageCapabilityWidth = widthField ? Number(widthField.default ?? widthField.min ?? 0) : '';
     target.imageCapabilityHeight = heightField ? Number(heightField.default ?? heightField.min ?? 0) : '';
@@ -5685,9 +5687,6 @@ function renderFlatCapabilitySections(capability){
         if(gifNote) addSection(tr(synth.resolutionTitleKey), gifNote);
     } else if(resolutionField && videoCapabilityOptions(resolutionField).length){
         const options = videoCapabilityOptions(resolutionField);
-        if(resolutionField.required !== true && !options.some(option => option.value === '')){
-            options.unshift({value:'', label:tr('smart.customSize')});
-        }
         const current = String(settings.resolution || resolutionField.default || options[0]?.value || '');
         addSection(tr('smart.resolution'), capSeg(options, current, (option, value) =>
             `data-smart-param="resolution" data-smart-value="${escapeAttr(value)}"`));
@@ -5703,6 +5702,18 @@ function renderFlatCapabilitySections(capability){
         const current = String(settings.imageCapabilitySize || sizeField.default || options[0]?.value || '');
         addSection(tr('smart.size'), capSeg(options, current, (option, value) =>
             `data-smart-param="imageCapabilitySize" data-smart-value="${escapeAttr(value)}"`));
+    }
+
+    // 4.5) size 自由字符串字段：官方面板不暴露，这里单独一行开放精确像素输入。
+    // 留空时让 aspectRatio + resolution 生效；填了则按上游契约优先于两者。
+    const freeSizeField = field('size');
+    if(freeSizeField && String(freeSizeField.type || '').toUpperCase() === 'STRING' && !videoCapabilityOptions(freeSizeField).length){
+        const hint = String(freeSizeField.description || '').trim();
+        addSection(tr('smart.customPixelSize'), `<div class="cap-fields">
+            <label class="cap-field" title="${escapeAttr(hint || tr('smart.customPixelSizeHint'))}">
+                <input type="text" maxlength="32" data-param="customSize" value="${escapeAttr(String(settings.customSize || '').trim())}" placeholder="${escapeAttr(tr('smart.customPixelSizePlaceholder'))}">
+            </label>
+        </div><div class="muted-note">${escapeHtml(tr('smart.customPixelSizeHint'))}</div>`);
     }
 
     // 5) 自定义宽高
@@ -7310,6 +7321,14 @@ function setDynamicSetting(key, value){
     if(key === 'videoMultimodal' && settings.videoMultimodal) settings.videoUseFrameRoles = false;
     normalizeSmartVideoModeSettings(settings, key === 'videoUseFrameRoles');
     if(key === 'comfyMode') applyRecentSmartSettingsForCurrentMode();
+    // 自定义像素会覆盖比例与分辨率；用户改回任一档位时清掉它，避免提交结果与面板显示不符。
+    if(key === 'resolution' && String(value || '') !== '__custom_dimensions__'){
+        settings.customSize = '';
+    }
+    if(key === 'ratio' && settings.customSize){
+        settings.customSize = '';
+        if(settings.resolution === '__custom_dimensions__') settings.resolution = '';
+    }
     if(key === 'resolution'){
         if(settings.resolution === 'custom') settings.ratio = '';
         else if(!settings.ratio) settings.ratio = 'square';
@@ -7332,6 +7351,10 @@ function setDynamicSetting(key, value){
     if(key === 'customWidth' || key === 'customHeight'){
         settings.customSize = settings.customWidth && settings.customHeight ? `${settings.customWidth}x${settings.customHeight}` : '';
         settings.resolution = 'custom';
+    }
+    if(key === 'customSize'){
+        const value = String(settings.customSize || '').trim();
+        settings.resolution = /^\d+\s*[x×]\s*\d+$/i.test(value) ? '__custom_dimensions__' : '';
     }
     if(key === 'msCustomWidth' || key === 'msCustomHeight'){
         settings.msCustomSize = settings.msCustomWidth && settings.msCustomHeight ? `${settings.msCustomWidth}x${settings.msCustomHeight}` : '';
@@ -28320,8 +28343,11 @@ async function runApiGeneration(prompt, refs, runSettings=settings, canvasBindin
     const dimensionSize = hasDimensions && !runSettings.resolution && runSettings.imageCapabilityWidth && runSettings.imageCapabilityHeight
         ? `${Math.round(Number(runSettings.imageCapabilityWidth))}x${Math.round(Number(runSettings.imageCapabilityHeight))}`
         : '';
+    const customPixels = String(runSettings.customSize || '').trim();
+    const hasCustomPixels = /^\d+\s*[x×]\s*\d+$/i.test(customPixels) && !dimensionSize;
     // 尺寸档为空（无尺寸字段，或字段默认值就是 auto）时交给服务端按模型官方默认值处理。
     const requestSize = dimensionSize
+        || (hasCustomPixels ? customPixels : '')
         || runSettings.imageCapabilitySize
         || (videoCapabilityField(capability, 'size') ? '' : sizeForRun(runSettings));
     const referenceImages = imageRefsOnly(refs).slice(0, SMART_REFERENCE_IMAGE_MAX).map(ref => ({...ref, mask_url:ref.mask?.url || ''}));
@@ -28333,7 +28359,7 @@ async function runApiGeneration(prompt, refs, runSettings=settings, canvasBindin
         aspect_ratio:aspectRatio,
         // 像素总量/比例约束的模型（如 Seedream 的 width/height）由服务端按比例换算合法像素对，
         // 这里沿用默认分辨率档，不把自定义宽高伪装成 __custom_dimensions__ 而漏掉换算。
-        resolution:hasDimensions && !runSettings.resolution && !imageCapabilityHasPixelConstraint(capability)
+        resolution:(hasCustomPixels || (hasDimensions && !runSettings.resolution && !imageCapabilityHasPixelConstraint(capability)))
             ? '__custom_dimensions__'
             : (runSettings.resolution || ''),
         // 面板显示「自动」时按官方默认处理：不要用 'auto' 覆盖模型仍可接受的 high/medium 档。

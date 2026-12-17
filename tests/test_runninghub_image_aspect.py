@@ -182,6 +182,56 @@ class RunningHubImageAspectTests(unittest.TestCase):
 
         self.assertNotIn("aspectRatio", body)
 
+    def _gpt_image_25_size_field(self):
+        return {
+            "fieldKey": "size",
+            "type": "STRING",
+            "required": False,
+            "description": "直接指定输出宽高，格式为宽x高。填写后优先于宽高比和分辨率；留空则仍按 aspectRatio 与 resolution 生成。",
+            "maxLength": 32,
+        }
+
+    def test_explicit_pixel_size_requires_custom_marker(self):
+        self.assertEqual(main.runninghub_explicit_pixel_size("1024x1536", "2k"), "")
+        self.assertEqual(main.runninghub_explicit_pixel_size("not-a-size", "__custom_dimensions__"), "")
+        self.assertEqual(main.runninghub_explicit_pixel_size("1024×1536", "__custom_dimensions__"), "1024×1536")
+
+    def test_ratio_model_omits_size_unless_pixels_are_typed(self):
+        size_field = self._gpt_image_25_size_field()
+        aspect_field = {"fieldKey": "aspectRatio", "type": "LIST", "options": [{"value": "16:9"}]}
+
+        # 选了具体比例或自适应，size 都必须留空，否则上游按 size 优先吞掉比例。
+        self.assertEqual(
+            main.runninghub_request_size_value(size_field, aspect_field, "16:9", "2k", ""),
+            (False, ""),
+        )
+        self.assertEqual(
+            main.runninghub_request_size_value(size_field, aspect_field, "", "2k", "1280x720"),
+            (False, ""),
+        )
+        # 只有显式填写 WxH 才透传。
+        self.assertEqual(
+            main.runninghub_request_size_value(
+                size_field, aspect_field, "16:9", "__custom_dimensions__", "1024x1536"
+            ),
+            (True, "1024x1536"),
+        )
+
+    def test_pure_size_model_still_converts_ratio(self):
+        # 没有 aspectRatio 的模型（如 gpt-image-2.6）仍走说明书约束换算，不受影响。
+        size_field = {
+            "fieldKey": "size",
+            "type": "STRING",
+            "defaultValue": "auto",
+            "description": (
+                "输出尺寸。使用 auto，或 1024x1024。自定义尺寸格式为宽x高，宽和高都是 16 的倍数，"
+                "单边不超过 3840，总像素在 655360 到 8294400 之间。"
+            ),
+        }
+        write_size, value = main.runninghub_request_size_value(size_field, None, "16:9", "2k", "")
+        self.assertTrue(write_size)
+        self.assertRegex(value, r"^\d+x\d+$")
+
 
 if __name__ == "__main__":
     unittest.main()

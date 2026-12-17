@@ -17760,6 +17760,37 @@ def runninghub_size_string_for_request(field, ratio, resolution="", fallback="")
     separator = constraints.get("separator") or "x"
     return f"{width}{separator}{height}"
 
+def runninghub_explicit_pixel_size(size, resolution=""):
+    """用户显式填写的 WxH 像素尺寸；未配合自定义尺寸标记时返回空串。
+
+    前端把自定义宽高写进 size，并用 __custom_dimensions__ 标记本次不是档位提交。
+    只有这条路径才把 size 原样透传，避免把比例档位反推出来的 WxH 当成用户指定尺寸。
+    """
+    if str(resolution or "").strip() != "__custom_dimensions__":
+        return ""
+    value = str(size or "").strip()
+    return value if re.fullmatch(r"\d+\s*[x×]\s*\d+", value, re.I) else ""
+
+def runninghub_request_size_value(field, aspect_field, aspect_ratio, resolution, size):
+    """返回 (是否写入 size 字段, 写入值)。
+
+    有 aspectRatio 且用户没手填像素时返回 (False, "")：该模型的 size 是可选覆盖项，
+    留空才能用比例和分辨率决定画幅。纯 size 模型仍按说明书约束换算。
+    """
+    explicit = runninghub_explicit_pixel_size(size, resolution)
+    size_string_model = bool(
+        field
+        and str(field.get("type") or "").strip().upper() == "STRING"
+        and not runninghub_schema_options(field)
+    )
+    if size_string_model and aspect_field and not explicit:
+        return False, ""
+    if explicit:
+        return True, explicit
+    if size_string_model:
+        return True, runninghub_size_string_for_request(field, aspect_ratio, resolution, size)
+    return True, size
+
 # GPT Image 2.6 的 GIF 规则（官方 API 文档）：size 是「单帧尺寸」，所有帧共用
 # 8,294,400 像素预算；官方只给出方形单帧上限（2–9 帧 960、10/11/12 896/864/816、
 # 13–16 帧 720），并明确 1024x1024 这类静图预设不能用于 GIF。实测 3:2 的
@@ -19337,8 +19368,8 @@ async def generate_runninghub_provider_image(
     requested_resolution = "" if explicit_dimensions else (str(resolution or "").strip() or runninghub_resolution_from_size(size, "2k"))
     body = {"prompt": prompt}
     skipped_default_keys = runninghub_apply_image_aspect(body, params, aspect_ratio, size)
+    aspect_field = runninghub_schema_field(params, "aspectRatio") or runninghub_schema_field(params, "ratio")
     if runninghub_schema_field(params, "resolution") and not explicit_dimensions:
-        aspect_field = runninghub_schema_field(params, "aspectRatio") or runninghub_schema_field(params, "ratio")
         # 上游没有比例字段时，说明书里的分辨率档描述的是「自己决定画幅」，与像素尺寸是两回事，
         # 按像素反推一个档位发过去就是替上游做了主（例如 GPT Image 2.5 并没有自适应出图）。
         # 这种情况只透传用户显式选择的分辨率，没选交给上游默认值。
@@ -19351,13 +19382,14 @@ async def generate_runninghub_provider_image(
         and str(size_field.get("type") or "").strip().upper() == "STRING"
         and not runninghub_schema_options(size_field)
     )
-    if size_field:
-        size_value = size
-        if size_string_model:
-            # size 字符串模型（如 gpt-image-2.6 / krea-v3）：面板的比例网格是显示层，
-            # 提交前按说明书约束换算成上游认可的 size 字符串。
-            size_value = runninghub_size_string_for_request(size_field, aspect_ratio, resolution, size)
+    # 同时声明 aspectRatio 的模型，size 是「直接指定宽高」的可选覆盖项：留空才轮到
+    # aspectRatio + resolution 生效。旧逻辑算不出像素时塞 "auto"，上游按 size 优先
+    # 吞掉比例（gpt-image-2.5 选 16:9 仍出竖版），因此这里只在用户明确填了 WxH 时发送。
+    write_size, size_value = runninghub_request_size_value(size_field, aspect_field, aspect_ratio, resolution, size)
+    if size_field and write_size:
         body["size"] = runninghub_schema_value(size_field, size_value)
+    if size_field and not write_size:
+        skipped_default_keys = set(skipped_default_keys) | {"size"}
     width, height = parse_size_pair(size)
     if width and height and not explicit_dimensions:
         # 上游用像素总量/比例约束代替 width/height 的可选值时，按请求比例换算出该模型一定接受的像素对。

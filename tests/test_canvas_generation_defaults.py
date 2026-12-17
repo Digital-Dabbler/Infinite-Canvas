@@ -184,6 +184,34 @@ class RemovedOverridesTests(unittest.TestCase):
         self.assertNotIn("data-smart-param=\"resolution\"", body[synth:synth + 400])
 
 
+class CustomPixelSizeTests(unittest.TestCase):
+    def test_flat_panel_has_no_fake_resolution_option_and_exposes_size_input(self):
+        body = _extract(SMART_SOURCE, "renderFlatCapabilitySections")
+        self.assertNotIn(
+            "options.unshift({value:'', label:tr('smart.customSize')})",
+            body,
+            "分辨率不能再塞一个不对应 size 的假「自定义尺寸」档位",
+        )
+        self.assertIn('data-param="customSize"', body, "自由 size 字段要有独立的像素输入行")
+
+    def test_set_dynamic_setting_marks_explicit_pixels_and_clears_on_preset(self):
+        start = SMART_SOURCE.index("function setDynamicSetting")
+        body = SMART_SOURCE[start:SMART_SOURCE.index("\nfunction ", start + 10)]
+        self.assertIn("if(key === 'customSize'){", body)
+        self.assertIn("'__custom_dimensions__'", body)
+        self.assertIn(
+            "if(key === 'resolution' && String(value || '') !== '__custom_dimensions__'){",
+            body,
+            "改回分辨率档位时必须清掉自定义像素",
+        )
+
+    def test_run_api_generation_submits_typed_pixels(self):
+        start = SMART_SOURCE.index("async function runApiGeneration")
+        body = SMART_SOURCE[start:SMART_SOURCE.index("\nasync function ", start + 10)]
+        self.assertIn("hasCustomPixels ? customPixels : ''", body)
+        self.assertIn("resolution:(hasCustomPixels", body)
+
+
 class ReuseRuleTests(unittest.TestCase):
     """保留的设定：复刻最近一次生成参数，文生图/图生图分开，换模型回归官方默认。"""
 
