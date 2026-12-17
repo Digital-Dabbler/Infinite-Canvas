@@ -631,7 +631,7 @@
         "smart.height": { zh: "高", en: "H" },
         "smart.customSize": { zh: "自定义尺寸", en: "Custom size" },
         "smart.customPixelSize": { zh: "自定义像素", en: "Custom pixels" },
-        "smart.customPixelSizeHint": { zh: "两栏都填才生效，填写后优先于上方的比例、分辨率或自适应档；留空则按上方档位生成。只填上游支持的尺寸，否则可能被拒绝。", en: "Both fields are required. When filled, this overrides the ratio, resolution or adaptive tier above; leave empty to use that tier. Use only sizes accepted by the upstream model." },
+        "smart.customPixelSizeHint": { zh: "留空按上方档位，填写后优先生效。", en: "Leave empty for the tier above; when filled it takes priority." },
         "smart.sizeAdaptive": { zh: "自适应", en: "Auto" },
         "smart.widthFull": { zh: "宽度", en: "Width" },
         "smart.heightFull": { zh: "高度", en: "Height" },
