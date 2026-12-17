@@ -633,6 +633,7 @@
         "smart.customPixelSize": { zh: "自定义像素", en: "Custom pixels" },
         "smart.customPixelSizePlaceholder": { zh: "宽x高，如 1024x1536", en: "WxH, e.g. 1024x1536" },
         "smart.customPixelSizeHint": { zh: "填写后优先于比例与分辨率；留空则按上方比例与分辨率生成。只填上游支持的尺寸，否则可能被拒绝。", en: "Overrides ratio and resolution when filled; leave empty to use the ratio and resolution above. Use only sizes accepted by the upstream model." },
+        "smart.sizeAdaptive": { zh: "自适应", en: "Auto" },
         "smart.widthFull": { zh: "宽度", en: "Width" },
         "smart.heightFull": { zh: "高度", en: "Height" },
         "smart.ratioW": { zh: "比例宽", en: "W ratio" },

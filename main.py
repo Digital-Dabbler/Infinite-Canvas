@@ -17784,6 +17784,12 @@ def runninghub_request_size_value(field, aspect_field, aspect_ratio, resolution,
     if explicit:
         return True, explicit
     if size_string_model:
+        literal = str(size or "").strip()
+        if literal.lower() in RUNNINGHUB_ADAPTIVE_RATIO_VALUES:
+            # 纯 size 模型声明 auto/留空时上游直接按 auto 处理。不能再拿面板里
+            # 隐藏的比例档反推像素（gpt-image-2.6 曾被算成 1520x1520，
+            # 与官方面板的「分辨率：自适应」不符）。
+            return True, literal or "auto"
         return True, runninghub_size_string_for_request(field, aspect_ratio, resolution, size)
     return True, size
 

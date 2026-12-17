@@ -230,9 +230,26 @@ class RunningHubImageAspectTests(unittest.TestCase):
                 "单边不超过 3840，总像素在 655360 到 8294400 之间。"
             ),
         }
-        write_size, value = main.runninghub_request_size_value(size_field, None, "16:9", "2k", "")
+        # 传具体尺寸时才按说明书约束换算；留空表示上游 auto。
+        write_size, value = main.runninghub_request_size_value(size_field, None, "16:9", "2k", "1024x1024")
         self.assertTrue(write_size)
         self.assertRegex(value, r"^\d+x\d+$")
+
+    def test_adaptive_size_is_not_derived_from_hidden_ratio(self):
+        # 官方注册表里 2.6 的 size 默认是 auto；面板隐藏的比例档不能把它反推成固定像素。
+        size_field = {
+            "fieldKey": "size",
+            "type": "STRING",
+            "defaultValue": "auto",
+            "description": (
+                "输出尺寸。使用 auto，或 1024x1024。自定义尺寸格式为宽x高，宽和高都是 16 的倍数，"
+                "单边不超过 3840，总像素在 655360 到 8294400 之间。"
+            ),
+        }
+        self.assertEqual(
+            main.runninghub_request_size_value(size_field, None, "1:1", "", "auto"),
+            (True, "auto"),
+        )
 
 
 if __name__ == "__main__":

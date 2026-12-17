@@ -200,7 +200,7 @@ class CustomPixelSizeTests(unittest.TestCase):
         self.assertIn("if(key === 'customSize'){", body)
         self.assertIn("'__custom_dimensions__'", body)
         self.assertIn(
-            "if(key === 'resolution' && String(value || '') !== '__custom_dimensions__'){",
+            "if(key === 'resolution' && String(value || '') !== '__custom_dimensions__') restoreCustomPixelContext();",
             body,
             "改回分辨率档位时必须清掉自定义像素",
         )
@@ -210,6 +210,19 @@ class CustomPixelSizeTests(unittest.TestCase):
         body = SMART_SOURCE[start:SMART_SOURCE.index("\nasync function ", start + 10)]
         self.assertIn("hasCustomPixels ? customPixels : ''", body)
         self.assertIn("resolution:(hasCustomPixels", body)
+
+    def test_size_string_models_render_adaptive_resolution(self):
+        # RunningHub 官方注册表：2.6 的 size 默认 auto，官方画布显示为「分辨率：自适应」。
+        body = _extract(SMART_SOURCE, "renderFlatCapabilitySections")
+        self.assertIn("tr('smart.sizeAdaptive')", body)
+        self.assertIn("data-smart-param=\"imageCapabilitySize\" data-smart-value=", body)
+
+    def test_clearing_custom_size_restores_previous_tiers(self):
+        start = SMART_SOURCE.index("function setDynamicSetting")
+        body = SMART_SOURCE[start:SMART_SOURCE.index("\nfunction ", start + 10)]
+        self.assertIn("settings.customSizeBefore", body)
+        self.assertIn("settings.resolutionBeforeCustom", body)
+        self.assertIn("if(key === 'imageCapabilitySize') restoreCustomPixelContext()", body)
 
 
 class AdaptiveRatioTests(unittest.TestCase):

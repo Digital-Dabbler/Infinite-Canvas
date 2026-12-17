@@ -5704,10 +5704,18 @@ function renderFlatCapabilitySections(capability){
             `data-smart-param="imageCapabilitySize" data-smart-value="${escapeAttr(value)}"`));
     }
 
-    // 4.5) size 自由字符串字段：官方面板不暴露，这里单独一行开放精确像素输入。
-    // 留空时让 aspectRatio + resolution 生效；填了则按上游契约优先于两者。
     const freeSizeField = field('size');
-    if(freeSizeField && String(freeSizeField.type || '').toUpperCase() === 'STRING' && !videoCapabilityOptions(freeSizeField).length){
+    const freeSizeString = freeSizeField && String(freeSizeField.type || '').toUpperCase() === 'STRING' && !videoCapabilityOptions(freeSizeField).length;
+    // 4.3) 官方画布把 size=auto 显示为「分辨率：自适应」；这里给纯 size 模型补上同一档位。
+    if(freeSizeString && ['auto','adaptive','empty'].includes(String(freeSizeField.default ?? '').trim().toLowerCase())){
+        const current = String(settings.imageCapabilitySize || freeSizeField.default || 'auto');
+        addSection(tr('smart.resolution'), capSeg([{value:'auto', label:tr('smart.sizeAdaptive')}], current, (option, value) =>
+            `data-smart-param="imageCapabilitySize" data-smart-value="${escapeAttr(value)}"`));
+    }
+
+    // 4.5) size 自由字符串字段：官方面板不暴露具体像素，这里单独一行开放精确像素输入。
+    // 留空（自适应）时按上游默认；填了则按上游契约优先于比例与分辨率。
+    if(freeSizeString){
         const hint = String(freeSizeField.description || '').trim();
         addSection(tr('smart.customPixelSize'), `<div class="cap-fields">
             <label class="cap-field" title="${escapeAttr(hint || tr('smart.customPixelSizeHint'))}">
@@ -7322,14 +7330,18 @@ function setDynamicSetting(key, value){
     if(key === 'videoMultimodal' && settings.videoMultimodal) settings.videoUseFrameRoles = false;
     normalizeSmartVideoModeSettings(settings, key === 'videoUseFrameRoles');
     if(key === 'comfyMode') applyRecentSmartSettingsForCurrentMode();
-    // 自定义像素会覆盖比例与分辨率；用户改回任一档位时清掉它，避免提交结果与面板显示不符。
-    if(key === 'resolution' && String(value || '') !== '__custom_dimensions__'){
+    // 自定义像素会覆盖比例/分辨率/尺寸档；改回任一档位时清掉它并恢复之前选过的档。
+    const restoreCustomPixelContext = () => {
+        if(!settings.customSize) return;
         settings.customSize = '';
-    }
-    if(key === 'ratio' && settings.customSize){
-        settings.customSize = '';
-        if(settings.resolution === '__custom_dimensions__') settings.resolution = '';
-    }
+        settings.imageCapabilitySize = settings.customSizeBefore || '';
+        settings.resolution = settings.resolutionBeforeCustom || '';
+        settings.customSizeBefore = '';
+        settings.resolutionBeforeCustom = '';
+    };
+    if(key === 'resolution' && String(value || '') !== '__custom_dimensions__') restoreCustomPixelContext();
+    if(key === 'ratio' && settings.customSize) restoreCustomPixelContext();
+    if(key === 'imageCapabilitySize') restoreCustomPixelContext();
     if(key === 'resolution'){
         if(settings.resolution === 'custom') settings.ratio = '';
         else if(!settings.ratio) settings.ratio = 'square';
@@ -7354,8 +7366,20 @@ function setDynamicSetting(key, value){
         settings.resolution = 'custom';
     }
     if(key === 'customSize'){
-        const value = String(settings.customSize || '').trim();
-        settings.resolution = /^\d+\s*[x×]\s*\d+$/i.test(value) ? '__custom_dimensions__' : '';
+        const custom = String(settings.customSize || '').trim();
+        if(/^\d+\s*[x×]\s*\d+$/i.test(custom)){
+            if(!settings.customSizeBefore){
+                settings.customSizeBefore = String(settings.imageCapabilitySize || '');
+                settings.resolutionBeforeCustom = String(settings.resolution || '');
+            }
+            settings.imageCapabilitySize = '';
+            settings.resolution = '__custom_dimensions__';
+        } else {
+            settings.imageCapabilitySize = settings.customSizeBefore || '';
+            settings.resolution = settings.resolutionBeforeCustom || '';
+            settings.customSizeBefore = '';
+            settings.resolutionBeforeCustom = '';
+        }
     }
     if(key === 'msCustomWidth' || key === 'msCustomHeight'){
         settings.msCustomSize = settings.msCustomWidth && settings.msCustomHeight ? `${settings.msCustomWidth}x${settings.msCustomHeight}` : '';
