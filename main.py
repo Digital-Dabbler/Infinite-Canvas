@@ -24001,6 +24001,8 @@ async def run_canvas_psd_task(task_id: str, payload: CanvasPsdRequest, event=Non
 async def create_canvas_psd_task(payload: CanvasPsdRequest, request: Request):
     # 参数问题必须在建账与建立任务之前拒绝（同 canvas-image-tasks 的收口约定）。
     canvas_binding = require_canvas_task_editor(payload, request)
+    if not canvas_binding:
+        raise HTTPException(status_code=400, detail="缺少画布或节点绑定。")
     source_url = str(payload.source_url or "").strip()
     if not source_url:
         raise HTTPException(status_code=400, detail="缺少要拆分的源图。")
@@ -24012,6 +24014,18 @@ async def create_canvas_psd_task(payload: CanvasPsdRequest, request: Request):
     max_images = int(payload.max_images or 0)
     if not (psd_layers.LAYER_MIN_MAX_IMAGES <= max_images <= psd_layers.LAYER_MAX_MAX_IMAGES):
         raise HTTPException(status_code=400, detail=f"图层数上限只能是 {psd_layers.LAYER_MIN_MAX_IMAGES}-{psd_layers.LAYER_MAX_MAX_IMAGES} 之间的整数。")
+    # 目标节点必须在建账、登记任务和启动后台生成之前存在。绑定失败时仍启动上游会
+    # 产生无法回写到画布的付费任务，因此这里提前做一次明确拒绝。
+    try:
+        target_canvas = load_canvas(str(canvas_binding.get("canvas_id") or ""))
+    except HTTPException:
+        raise
+    target_node_id = str(canvas_binding.get("node_id") or "")
+    if not target_node_id or not any(
+        str((node or {}).get("id") or "") == target_node_id
+        for node in (target_canvas.get("nodes") or []) if isinstance(node, dict)
+    ):
+        raise HTTPException(status_code=409, detail="目标节点尚未保存，请稍后重试。")
     event = begin_usage_event(
         request,
         "image",
@@ -24046,6 +24060,13 @@ async def create_canvas_psd_task(payload: CanvasPsdRequest, request: Request):
     })
     task = canvas_task_get(task_id)
     canvas = register_bound_canvas_task(task, payload.log_run, payload.log_started_at)
+    if canvas is None:
+        # 预检之后目标仍可能被并发删除或未保存。此时绝不能启动上游任务；
+        # 已建立的本地任务与用量事件按失败收口，避免无人认领的扣费作业。
+        detail = "目标节点尚未保存，请稍后重试。"
+        canvas_task_update(task_id, {"status": "failed", "error": detail})
+        finish_usage_event(event, "failed", detail)
+        raise HTTPException(status_code=409, detail=detail)
     remember_upstream_task_scope(
         request,
         task_id,

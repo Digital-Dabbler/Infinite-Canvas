@@ -10334,7 +10334,7 @@ async function saveCanvasOperations(storageCanvas, revAtStart){
     }
 }
 async function saveCanvas(){
-    if(!canvasId || !canvas) return;
+    if(!canvasId || !canvas) return false;
     const revAtStart = canvasEditRev;
     savePromptDraftForCurrent();
     nodes.forEach(node => {
@@ -10360,16 +10360,18 @@ async function saveCanvas(){
                 canvasDirty = true;
                 clearTimeout(saveTimer);
                 saveTimer = setTimeout(saveCanvas, 800);
-                return;
+                return false;
             }
             canvasOperationBase = baseline;
             syncTombstonesFromServer(baseline);
         }
         await saveCanvasOperations(storageCanvas, revAtStart);
+        return true;
     } catch(e) {
         canvasDirty = true;
         clearTimeout(saveTimer);
         saveTimer = setTimeout(saveCanvas, 800);
+        return false;
     } finally {
         canvasSyncInFlight = false;
     }
@@ -14917,10 +14919,46 @@ psdCreateStage?.addEventListener('dblclick', event => {
     psdPreviewFit();
 });
 psdCreateStage?.addEventListener('auxclick', event => { if(event.button === 1) event.preventDefault(); });
+function mergePsdPendingTask(pendingTasks, task){
+    const list = Array.isArray(pendingTasks)
+        ? pendingTasks.filter(item => item && typeof item === 'object' && item.taskId)
+        : [];
+    const taskId = String(task?.taskId || '');
+    if(!taskId) return list;
+    const normalized = {...task, taskId};
+    const index = list.findIndex(item => String(item.taskId) === taskId);
+    if(index >= 0){
+        list[index] = {...list[index], ...normalized};
+        return list;
+    }
+    list.push(normalized);
+    return list;
+}
+function psdCanCommitCanvasTask(info){
+    const role = String(info?.role || '');
+    const sourceId = String(info?.sourceId || '');
+    const targetId = String(info?.targetId || '');
+    const confirmed = Array.isArray(info?.confirmedTargetIds)
+        ? info.confirmedTargetIds.map(id => String(id || ''))
+        : [];
+    return Boolean(
+        info?.canvasId && info.submissionCanvasId && info.canvasId === info.submissionCanvasId
+        && info.canvas && info.canvas === info.submissionCanvas
+        && sourceId && sourceId === String(info.currentSourceId || '')
+        && info.sourceUrl && info.sourceUrl === info.currentSourceUrl
+        && targetId && confirmed.includes(targetId)
+        && ['editor', 'owner'].includes(role)
+    );
+}
 async function submitPsdDecompose(){
     const source = nodes.find(node => node.id === psdCreateSourceNodeId);
     const sourceInfo = source ? psdSourceInfo(source) : null;
     if(!source || !sourceInfo?.url){ toast(tr('smart.psd.needSource')); closePsdCreateModal(); return; }
+    const submissionCanvasId = canvasId;
+    const submissionCanvas = canvas;
+    const submissionRole = String(canvasSharing?.role || '');
+    const submissionSourceId = source.id;
+    const submissionSourceUrl = sourceInfo.url;
     const prompt = String(psdCreatePromptInput?.value || '').trim().slice(0, 2000);
     const resolution = ['auto', '1k', '1.5k', '2k'].includes(psdCreateResolutionSelect?.value) ? psdCreateResolutionSelect.value : 'auto';
     closePsdCreateModal();
@@ -14935,18 +14973,33 @@ async function submitPsdDecompose(){
         // 重拆源图（smart-psd 自身）不画 psd→psd 连线；图片源按既有方式连入。
         if(!isSmartPsdNode(source)) connectInputNode(source.id, created.id);
     }
+    const reusedExisting = Boolean(reuseNode);
+    const originalPendingTasks = smartPendingTasks(created).map(task => ({...task}));
     created.runStartedAt = nowMs();
     created.running = true;
-    created.pending = 1;
+    created.pending = originalPendingTasks.length + 1;
     delete created.lastRunError;
     render();
     scheduleSave();
+    let submittedTaskId = '';
     try {
-        // 节点必须先经窄操作落库，服务端才能把拆分任务绑定到这个节点（对齐绑定任务的既有顺序约束）。
-        await saveCanvas();
+        // 节点必须先经窄操作落库，服务端才能把拆分任务绑定到这个节点。
+        // saveCanvas 在内部失败时会安排重试并正常返回，所以必须读取显式确认结果。
+        const saved = await saveCanvas();
+        if(!saved) throw new Error(tr('smart.psd.saveFailed'));
+        const currentSource = nodes.find(node => node.id === submissionSourceId);
+        const currentSourceInfo = currentSource ? psdSourceInfo(currentSource) : null;
+        const confirmedTargetIds = (canvasOperationBase?.nodes || [])
+            .map(node => String(node?.id || ''));
+        if(!psdCanCommitCanvasTask({
+            canvasId, submissionCanvasId, canvas, submissionCanvas,
+            sourceId: submissionSourceId, currentSourceId: currentSource?.id || '',
+            sourceUrl: submissionSourceUrl, currentSourceUrl: currentSourceInfo?.url || '',
+            targetId: created.id, confirmedTargetIds, role: submissionRole,
+        })) throw new Error(tr('smart.psd.submitStateChanged'));
         // 对齐后端 CanvasPsdRequest 契约：batch 字段与服务端登记 pendingTasks/生成日志所需元数据。
         const payload = {
-            canvas_id:canvasId,
+            canvas_id:submissionCanvasId,
             node_id:created.id,
             batch_id:uid('batch'),
             batch_index:0,
@@ -14961,23 +15014,39 @@ async function submitPsdDecompose(){
             return r.json();
         });
         if(!task?.ok || !task.task_id) throw new Error(task?.error || tr('smart.psd.submitFailed'));
+        submittedTaskId = task.task_id;
+        // 后端已经受理但未绑定时仍可能产生费用，不能再伪装成可轮询的成功任务。
+        if(task.canvas_bound !== true) throw new Error(tr('smart.psd.bindFailed'));
         const live = liveSmartNode(created) || created;
-        // pendingTasks 由服务端 register_bound_canvas_task 管理；前端记录 serverManaged，
-        // 刷新后 resumeSmartPendingNode 会按该标记跳过重提交（任务终态由服务端广播收敛）。
-        live.pendingTasks = [{taskId:task.task_id, kind:'psd', model:'seedream-v5.5-layer-decomposition', serverManaged:true}];
+        live.pendingTasks = mergePsdPendingTask(smartPendingTasks(live), {
+            taskId:task.task_id, kind:'psd', model:'seedream-v5.5-layer-decomposition', serverManaged:true,
+        });
+        live.pending = smartPendingTasks(live).length;
         live.running = false;
         render();
         scheduleSave();
         startPsdTaskPoll(live.id, task.task_id);
     } catch(e) {
-        toast((e?.message || tr('smart.psd.submitFailed')).slice(0, 180));
+        const message = e?.message || tr('smart.psd.submitFailed');
+        toast(message.slice(0, 180));
         const live = liveSmartNode(created) || created;
         live.running = false;
-        live.pending = 0;
-        delete live.pendingTasks;
-        if(!live.psd && !(live.images || []).length){
-            nodes = nodes.filter(node => node.id !== live.id);
-            if(canvas) canvas.connections = (canvas.connections || []).filter(conn => conn.from !== live.id && conn.to !== live.id);
+        if(submittedTaskId){
+            // 任务可能已在上游启动；保留可追踪标识，不删除占位，也不重复提交。
+            live.lastRunError = message;
+            live.pendingTasks = mergePsdPendingTask(smartPendingTasks(live), {
+                taskId:submittedTaskId, kind:'psd', model:'seedream-v5.5-layer-decomposition',
+                serverManaged:false, bindFailed:true,
+            });
+            live.pending = smartPendingTasks(live).length;
+        } else {
+            if(originalPendingTasks.length) live.pendingTasks = originalPendingTasks.map(task => ({...task}));
+            else delete live.pendingTasks;
+            live.pending = originalPendingTasks.length;
+            if(!reusedExisting && !live.psd && !(live.images || []).length){
+                nodes = nodes.filter(node => node.id !== live.id);
+                if(canvas) canvas.connections = (canvas.connections || []).filter(conn => conn.from !== live.id && conn.to !== live.id);
+            }
         }
         render();
         scheduleSave();

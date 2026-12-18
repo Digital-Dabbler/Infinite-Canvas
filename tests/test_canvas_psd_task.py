@@ -416,6 +416,48 @@ class RoutesTest(CanvasPsdTaskBase):
                 await main.create_canvas_psd_task(self.psd_payload(source_url="  "), fake_request())
             begin.assert_not_called()
 
+    async def test_post_rejects_missing_binding_before_usage_event(self):
+        with patch.object(main, "require_canvas_task_editor", Mock(return_value={})), \
+             patch.object(main, "begin_usage_event") as begin:
+            with self.assertRaises(main.HTTPException) as ctx:
+                await main.create_canvas_psd_task(self.psd_payload(), fake_request())
+            self.assertEqual(ctx.exception.status_code, 400)
+            begin.assert_not_called()
+
+    async def test_post_rejects_missing_target_node_before_usage_event(self):
+        binding = {"canvas_id": "c-psd", "node_id": "missing", "batch_id": "batch-1"}
+        with patch.object(main, "require_canvas_task_editor", Mock(return_value=binding)), \
+             patch.object(main, "load_canvas", Mock(return_value={"nodes": []})), \
+             patch.object(main, "begin_usage_event") as begin, \
+             patch.object(main, "run_canvas_psd_task", AsyncMock()) as runner:
+            with self.assertRaises(main.HTTPException) as ctx:
+                await main.create_canvas_psd_task(self.psd_payload(), fake_request())
+            self.assertEqual(ctx.exception.status_code, 409)
+            begin.assert_not_called()
+            runner.assert_not_awaited()
+
+    async def test_post_rejects_failed_binding_before_runner(self):
+        canvas_id, node_id = "c-psd", "psd_1"
+        self.make_canvas(canvas_id, {"id": node_id, "type": "smart-psd"})
+        event = {"id": "ev-9", "user_id": "u1", "api_profile_id": "legacy-shared"}
+        runner = AsyncMock()
+        finish = Mock()
+        remember = Mock()
+        with patch.object(main, "require_canvas_task_editor", Mock(return_value={"canvas_id": canvas_id, "node_id": node_id, "batch_id": "batch-1"})), \
+             patch.object(main, "begin_usage_event", Mock(return_value=event)), \
+             patch.object(main, "upstream_context_for_profile_id", Mock(return_value=CTX)), \
+             patch.object(main, "register_bound_canvas_task", Mock(return_value=None)), \
+             patch.object(main, "finish_usage_event", finish), \
+             patch.object(main, "remember_upstream_task_scope", remember), \
+             patch.object(main, "run_canvas_psd_task", runner):
+            with self.assertRaises(main.HTTPException) as ctx:
+                await main.create_canvas_psd_task(self.psd_payload(), fake_request())
+            self.assertEqual(ctx.exception.status_code, 409)
+            runner.assert_not_awaited()
+            remember.assert_not_called()
+            finish.assert_called_once()
+            self.assertEqual(finish.call_args.args[1], "failed")
+
     async def test_post_creates_task_and_runner(self):
         canvas_id, node_id = "c-psd", "psd_1"
         node = {"id": node_id, "type": "smart-psd", "images": [], "pendingTasks": [], "pending": 0}

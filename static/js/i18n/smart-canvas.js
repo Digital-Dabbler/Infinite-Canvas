@@ -951,6 +951,9 @@
         ,"smart.psd.edit": { zh: "编辑图层", en: "Edit Layers" }
         ,"smart.psd.needSource": { zh: "请先选择一张可用的图片", en: "Select a usable image first" }
         ,"smart.psd.submitFailed": { zh: "图层拆分任务提交失败", en: "Failed to submit layer split task" }
+        ,"smart.psd.saveFailed": { zh: "画布保存失败，请稍后重试；本次未提交拆分任务", en: "Canvas save failed. Please retry; no split task was submitted" }
+        ,"smart.psd.submitStateChanged": { zh: "画布或来源图片已变化，本次拆分已取消", en: "The canvas or source image changed; this split was cancelled" }
+        ,"smart.psd.bindFailed": { zh: "任务已创建但未绑定到节点，请勿重复提交", en: "The task was created but could not be bound to the node. Do not submit again" }
         ,"smart.psd.failed": { zh: "图层拆分失败", en: "Layer split failed" }
         ,"smart.psd.noLayers": { zh: "该节点还没有图层拆分结果", en: "This node has no layer results yet" }
         ,"smart.psd.hide": { zh: "隐藏图层", en: "Hide layer" }
