@@ -6,6 +6,13 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 const SOURCE = fs.readFileSync('static/js/smart-canvas.js', 'utf8');
+const HTML_SOURCE = fs.readFileSync('static/smart-canvas.html', 'utf8');
+const CSS_SOURCE = fs.readFileSync('static/css/smart-canvas.css', 'utf8');
+const SUBMIT_FUNCTIONS = [
+  'saveCanvas', 'submitPsdDecompose', 'psdCreateNormalizeMode',
+  'psdCreatePromptForMode', 'psdCreateValidatePrompt',
+  'psdCanCommitCanvasTask', 'mergePsdPendingTask',
+];
 
 function extractFunction(name) {
   const marker = `function ${name}(`;
@@ -52,6 +59,7 @@ function submitContext() {
     saveTimer: null, initialSmartSettings: {}, canvasDefaultSmartSettings: null,
     viewport: { x: 0, y: 0, zoom: 1 }, canvasGenerationSettingsMemorySnapshot: () => ({}),
     canvasSharing: { role: 'editor' },
+    psdCreateMode: 'smart',
     psdCreateSourceNodeId: 'src', psdCreatePromptInput: { value: '' }, psdCreateResolutionSelect: { value: 'auto' },
     psdSourceInfo: () => ({ url: '/assets/source.png' }),
     toast: message => state.toasts.push(message), tr: key => key, closePsdCreateModal: () => {}, pushUndo: () => {},
@@ -81,12 +89,63 @@ function submitContext() {
 
 test('saveCanvas 内部失败后 submitPsdDecompose 不发起生成 POST', async () => {
   const { state, context } = submitContext();
-  const fns = loadFunctions(['saveCanvas', 'submitPsdDecompose'], context);
+  const fns = loadFunctions(SUBMIT_FUNCTIONS, context);
   context.saveCanvas = fns.saveCanvas;
   await fns.submitPsdDecompose();
   const generation = state.calls.filter(call => call.url === '/api/canvas-psd-tasks');
   assert.equal(generation.length, 0);
   assert.equal(state.polls.length, 0);
+});
+
+test('psdCreate 纯函数正确规范模式、隔离草稿并校验描述', () => {
+  const fns = loadFunctions(
+    ['psdCreateNormalizeMode', 'psdCreatePromptForMode', 'psdCreateValidatePrompt'],
+    { console, JSON, Date, Math, Promise, Error, String, Number, Object, Array },
+  );
+  assert.equal(fns.psdCreateNormalizeMode('describe'), 'describe');
+  assert.equal(fns.psdCreateNormalizeMode('unknown'), 'smart');
+  assert.equal(fns.psdCreatePromptForMode('smart', '  草稿  '), '');
+  assert.equal(fns.psdCreatePromptForMode('describe', '  鲤鱼，K  '), '鲤鱼，K');
+  assert.equal(fns.psdCreatePromptForMode('describe', 'x'.repeat(2001)).length, 2000);
+  assert.equal(fns.psdCreateValidatePrompt('smart', '').ok, true);
+  assert.equal(fns.psdCreateValidatePrompt('describe', '   ').key, 'smart.psd.describeRequired');
+  assert.equal(fns.psdCreateValidatePrompt('describe', 'x'.repeat(2001)).key, 'smart.psd.promptTooLong');
+  assert.equal(fns.psdCreateValidatePrompt('describe', '鲤鱼').ok, true);
+});
+
+test('智能模式提交不带草稿，描述模式提交原文', async () => {
+  for (const sample of [
+    { mode: 'smart', draft: '鲤鱼，K，仙鹤，福娃', expected: '' },
+    { mode: 'describe', draft: '鲤鱼，K，仙鹤，福娃', expected: '鲤鱼，K，仙鹤，福娃' },
+  ]) {
+    const { state, context } = submitContext();
+    context.psdCreateMode = sample.mode;
+    context.psdCreatePromptInput = { value: sample.draft };
+    context.saveCanvasOperations = async () => {
+      context.canvasOperationBase = { nodes: state.canvas.nodes.map(node => ({ id: node.id })) };
+    };
+    const fns = loadFunctions(SUBMIT_FUNCTIONS, context);
+    context.saveCanvas = fns.saveCanvas;
+    await fns.submitPsdDecompose();
+    const generation = state.calls.find(call => call.url === '/api/canvas-psd-tasks');
+    assert.ok(generation, `${sample.mode} should submit; toasts=${JSON.stringify(state.toasts)}`);
+    assert.equal(generation.body.prompt, sample.expected);
+    assert.equal(generation.body.log_run.prompt, sample.expected);
+  }
+});
+
+test('创建弹窗包含双模式按钮与可选描述区', () => {
+  for (const id of ['psdCreateModeSmart', 'psdCreateModeDescribe', 'psdCreatePromptField']) {
+    assert.match(HTML_SOURCE, new RegExp(`id="${id}"`));
+  }
+  assert.match(HTML_SOURCE, /id="psdCreateModeSmart"[^>]*aria-pressed="true"/);
+  assert.match(HTML_SOURCE, /id="psdCreateModeDescribe"[^>]*aria-pressed="false"/);
+});
+
+test('创建弹窗把模式与操作按钮组织为图下紧凑工具栏', () => {
+  assert.match(HTML_SOURCE, /id="psdCreateStage"[\s\S]*id="psdCreateModeBar"[\s\S]*id="psdCreateRun"/);
+  assert.match(CSS_SOURCE, /\.psd-create-toolbar\s*\{/);
+  assert.match(CSS_SOURCE, /\.psd-create-toolbar[\s\S]*min\(550px/);
 });
 
 test('psdCanCommitCanvasTask 只接受未变化的画布、来源、角色和已确认目标', () => {

@@ -2600,6 +2600,20 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
 .psd-create-image{position:absolute;left:0;top:0;max-width:none;transform-origin:0 0;pointer-events:none;-webkit-user-drag:none;user-select:none}
 .psd-create-stage-hint{position:absolute;right:10px;bottom:8px;padding:3px 8px;border-radius:7px;background:rgba(15,23,42,.55);color:#e2e8f0;font-size:calc(10.5px * var(--canvas-font-scale,1));pointer-events:none}
 .psd-create-form{display:flex;flex-direction:column;gap:12px;flex:0 0 auto}
+.psd-create-toolbar{width:min(550px,100%);align-self:center;display:flex;flex-direction:column;gap:10px;padding:10px 12px;border:1px solid var(--line,#cbd5e1);border-radius:14px;background:var(--panel,#111827);box-shadow:0 14px 34px rgba(15,23,42,.18)}
+.psd-toolbar-main{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.psd-toolbar-main .psd-field{flex-direction:row;align-items:center;gap:6px;white-space:nowrap}
+.psd-toolbar-main .psd-field select{min-height:32px;padding:4px 8px}
+.psd-toolbar-actions{margin-left:auto;display:flex;align-items:center;gap:8px}
+.psd-create-toolbar .rh-price-badge{white-space:nowrap}
+.psd-create-toolbar .psd-field textarea{min-height:64px;resize:vertical}
+@media(max-width:640px){.psd-create-toolbar{width:100%;padding:10px}.psd-toolbar-actions{margin-left:0;width:100%;justify-content:flex-end}.psd-mode-bar{width:100%}.psd-mode-btn{flex:1 1 auto}}
+.psd-mode-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.psd-mode-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;padding:6px 12px;border:1px solid var(--line,#cbd5e1);border-radius:9px;background:var(--soft,#f8fafc);color:var(--text,#172033);font:inherit;cursor:pointer}
+.psd-mode-btn i{width:14px;height:14px}
+.psd-mode-btn.active{border-color:var(--strong,#315f9d);background:var(--strong,#315f9d);color:#fff}
+.psd-mode-btn:hover:not(.active){border-color:var(--strong,#315f9d)}
+.psd-mode-btn:focus-visible{outline:2px solid var(--rh-brand,#315f9d);outline-offset:2px}
 .psd-field{display:flex;flex-direction:column;gap:6px;font-size:calc(12px * var(--canvas-font-scale,1));color:var(--text,#172033)}.psd-field textarea{width:100%;box-sizing:border-box;border:1px solid var(--line,#cbd5e1);border-radius:9px;padding:8px 10px;background:var(--soft,#f8fafc);color:var(--text,#172033);font:inherit;resize:vertical;min-height:64px}.psd-field select{border:1px solid var(--line,#cbd5e1);border-radius:9px;padding:7px 9px;background:var(--soft,#f8fafc);color:var(--text,#172033);font:inherit}.psd-field textarea:focus,.psd-field select:focus{outline:none;border-color:var(--strong,#315f9d)}
 .psd-actions{display:flex;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--line,#cbd5e1)}
 .psd-edit-body{display:flex;gap:12px;padding:14px 16px;flex:1;min-height:0}

@@ -51,11 +51,15 @@ const mattingPromptInput = document.getElementById('mattingPromptInput');
 const mattingPromptRun = document.getElementById('mattingPromptRun');
 // 图层拆分（smart-psd）弹窗元素引用。
 const psdCreateModal = document.getElementById('psdCreateModal');
+const psdCreateModeSmartButton = document.getElementById('psdCreateModeSmart');
+const psdCreateModeDescribeButton = document.getElementById('psdCreateModeDescribe');
+const psdCreatePromptField = document.getElementById('psdCreatePromptField');
 const psdCreatePromptInput = document.getElementById('psdCreatePrompt');
 const psdCreateResolutionSelect = document.getElementById('psdCreateResolution');
 const psdCreateRunButton = document.getElementById('psdCreateRun');
 const psdCreateCloseButton = document.getElementById('psdCreateClose');
 const psdCreateStage = document.getElementById('psdCreateStage');
+let psdCreateMode = 'smart';
 const psdEditModal = document.getElementById('psdEditModal');
 const psdEditCloseButton = document.getElementById('psdEditClose');
 const psdLayerListEl = document.getElementById('psdLayerList');
@@ -14805,23 +14809,51 @@ function createSmartPsdNodeAt(point, options={}){
     if(!options.deferSave) scheduleSave();
     return node;
 }
+function psdCreateNormalizeMode(mode){
+    return mode === 'describe' ? 'describe' : 'smart';
+}
+function psdCreatePromptForMode(mode, draft){
+    return psdCreateNormalizeMode(mode) === 'describe' ? String(draft || '').trim().slice(0, 2000) : '';
+}
+function psdCreateValidatePrompt(mode, prompt){
+    if(psdCreateNormalizeMode(mode) !== 'describe') return {ok:true};
+    const value = String(prompt || '').trim();
+    if(!value) return {ok:false, key:'smart.psd.describeRequired'};
+    if(value.length > 2000) return {ok:false, key:'smart.psd.promptTooLong'};
+    return {ok:true};
+}
+function setPsdCreateMode(mode, focus = true){
+    psdCreateMode = psdCreateNormalizeMode(mode);
+    const describe = psdCreateMode === 'describe';
+    psdCreateModeSmartButton?.classList.toggle('active', !describe);
+    psdCreateModeDescribeButton?.classList.toggle('active', describe);
+    psdCreateModeSmartButton?.setAttribute('aria-pressed', describe ? 'false' : 'true');
+    psdCreateModeDescribeButton?.setAttribute('aria-pressed', describe ? 'true' : 'false');
+    if(psdCreatePromptField) psdCreatePromptField.hidden = !describe;
+    if(psdCreatePromptInput) psdCreatePromptInput.disabled = !describe;
+    if(!focus) return;
+    if(describe) psdCreatePromptInput?.focus?.();
+    else psdCreateModeSmartButton?.focus?.();
+}
 function openPsdCreateDialog(sourceNode){
     const source = liveSmartNode(sourceNode) || sourceNode;
     if(!source || !psdSourceInfo(source)){ toast(tr('smart.psd.needSource')); return; }
     psdCreateSourceNodeId = source.id;
     if(psdCreatePromptInput) psdCreatePromptInput.value = '';
     if(psdCreateResolutionSelect) psdCreateResolutionSelect.value = 'auto';
+    setPsdCreateMode('smart', false);
     psdCreateModal?.classList.add('open');
     psdCreateModal?.setAttribute('aria-hidden', 'false');
     // 弹窗可见后才能量到预览区尺寸，reset 必须在 open 之后。
     psdPreviewReset(source);
     refreshIcons();
-    psdCreatePromptInput?.focus?.();
+    psdCreateModeSmartButton?.focus?.();
 }
 function closePsdCreateModal(){
     psdCreateModal?.classList.remove('open');
     psdCreateModal?.setAttribute('aria-hidden', 'true');
     psdCreateSourceNodeId = '';
+    setPsdCreateMode('smart', false);
     psdPreviewState.pan = null;
     psdPreviewState.image?.removeEventListener?.('load', psdPreviewFit);
 }
@@ -14959,7 +14991,14 @@ async function submitPsdDecompose(){
     const submissionRole = String(canvasSharing?.role || '');
     const submissionSourceId = source.id;
     const submissionSourceUrl = sourceInfo.url;
-    const prompt = String(psdCreatePromptInput?.value || '').trim().slice(0, 2000);
+    const mode = psdCreateNormalizeMode(psdCreateMode);
+    const prompt = psdCreatePromptForMode(mode, psdCreatePromptInput?.value || '');
+    const validation = psdCreateValidatePrompt(mode, prompt);
+    if(!validation.ok){
+        toast(tr(validation.key));
+        setPsdCreateMode('describe');
+        return;
+    }
     const resolution = ['auto', '1k', '1.5k', '2k'].includes(psdCreateResolutionSelect?.value) ? psdCreateResolutionSelect.value : 'auto';
     closePsdCreateModal();
     pushUndo();
@@ -15253,6 +15292,8 @@ async function exportPsdFromEditor(){
     }
 }
 psdCreateCloseButton?.addEventListener('click', closePsdCreateModal);
+psdCreateModeSmartButton?.addEventListener('click', () => setPsdCreateMode('smart'));
+psdCreateModeDescribeButton?.addEventListener('click', () => setPsdCreateMode('describe'));
 psdCreateRunButton?.addEventListener('click', () => { submitPsdDecompose(); });
 // 图层拆分固定走 RunningHub 的 seedream-v5.5/layer-decomposition 端点，估价身份恒定。
 if(psdCreateRunButton) window.RHPriceBadge?.attach(psdCreateRunButton, () => ({kind:'model', id:'seedream-v5.5/layer-decomposition', quantity:'', multiplier:1}));

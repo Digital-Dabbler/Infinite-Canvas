@@ -965,6 +965,11 @@
         ,"smart.psd.exportFailed": { zh: "PSD 导出失败", en: "PSD export failed" }
         ,"smart.psd.createTitle": { zh: "图层拆分", en: "Layer Split" }
         ,"smart.psd.createSub": { zh: "对当前图片进行 AI 分层，结果在节点内直接预览", en: "AI-decompose this image into layers, previewed right on the node" }
+        ,"smart.psd.modeGroup": { zh: "拆分模式", en: "Split mode" }
+        ,"smart.psd.modeSmart": { zh: "智能拆分", en: "Smart Split" }
+        ,"smart.psd.modeDescribe": { zh: "按描述拆分", en: "Split by Description" }
+        ,"smart.psd.describeRequired": { zh: "请填写拆分说明，或切换到智能拆分", en: "Enter split instructions or switch to Smart Split" }
+        ,"smart.psd.promptTooLong": { zh: "拆分说明最多 2000 字", en: "Split instructions are limited to 2000 characters" }
         ,"smart.psd.promptLabel": { zh: "拆分说明（可选）", en: "Split instructions (optional)" }
         ,"smart.psd.promptPlaceholder": { zh: "例如：把人物、背景、标题文字拆成独立图层", en: "e.g. split subject, background and title text into separate layers" }
         ,"smart.psd.resolutionLabel": { zh: "输出分辨率", en: "Output resolution" }
