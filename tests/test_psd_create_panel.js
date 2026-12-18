@@ -145,12 +145,17 @@ test('创建弹窗包含双模式按钮与可选描述区', () => {
 test('创建弹窗把模式与操作按钮组织为图下紧凑工具栏', () => {
   assert.match(HTML_SOURCE, /id="psdCreateStage"[\s\S]*id="psdCreateModeBar"[\s\S]*id="psdCreateRun"/);
   assert.match(CSS_SOURCE, /\.psd-create-toolbar\s*\{/);
-  assert.match(CSS_SOURCE, /\.psd-create-toolbar[\s\S]*min\(550px/);
 });
 
 test('创建弹窗允许 hidden 属性生效且不保留重复取消按钮', () => {
   assert.match(CSS_SOURCE, /\.psd-create-toolbar\s+\[hidden\]\s*\{[^}]*display:\s*none/);
   assert.doesNotMatch(HTML_SOURCE, /id="psdCreateCancel"/);
+});
+
+test('桌面端工具栏保持单行布局', () => {
+  assert.match(CSS_SOURCE, /\.psd-create-toolbar\s*\{[^}]*min\(7\d\dpx/);
+  assert.match(CSS_SOURCE, /\.psd-toolbar-row\s*\{[^}]*flex-wrap:\s*nowrap/);
+  assert.match(CSS_SOURCE, /\.psd-toolbar-right\s*\{[^}]*flex-wrap:\s*nowrap/);
 });
 
 test('psdCanCommitCanvasTask 只接受未变化的画布、来源、角色和已确认目标', () => {
