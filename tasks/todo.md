@@ -78,3 +78,9 @@ HEAD `1bc1e08`；功能提交 `cc23609`，缓存戳噪声修正 `1bc1e08`；`sta
 面板测试 7/7、`test_canvas_psd_task.py` 25/25、`test_psd_*.py` 24/24、i18n 1676 keys、JS 语法及 `git diff --check` 通过。
 未联网、未启动服务、未登录、未付费；浏览器不可用，不能声称视觉已验收。
 下一卡 P2-03；仅在用户确认检查点 A 后开始。
+
+**UI 整理 · 2026-12-19**：根据用户反馈修复智能模式描述框仍显示的问题并重排工具栏，功能逻辑未改。
+HEAD `533b967`；用户原有缓存戳差异继续保留在工作区。
+改 `static/smart-canvas.html`、`static/css/smart-canvas.css`、`tests/test_psd_create_panel.js`；新增隐藏样式测试和取消入口测试。
+智能模式为紧凑单行，描述模式展开第二行；模式按钮改为深灰高亮，绿色只保留给确认按钮；去掉重复取消按钮。
+面板测试 8/8、i18n 1676 keys、JS 语法与 `git diff --check` 通过；真实浏览器视觉仍待用户刷新确认。
