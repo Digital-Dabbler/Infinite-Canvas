@@ -148,6 +148,11 @@ test('创建弹窗把模式与操作按钮组织为图下紧凑工具栏', () =>
   assert.match(CSS_SOURCE, /\.psd-create-toolbar[\s\S]*min\(550px/);
 });
 
+test('创建弹窗允许 hidden 属性生效且不保留重复取消按钮', () => {
+  assert.match(CSS_SOURCE, /\.psd-create-toolbar\s+\[hidden\]\s*\{[^}]*display:\s*none/);
+  assert.doesNotMatch(HTML_SOURCE, /id="psdCreateCancel"/);
+});
+
 test('psdCanCommitCanvasTask 只接受未变化的画布、来源、角色和已确认目标', () => {
   const context = { console, JSON, Date, Math, Promise, Error, String, Number, Object, Array };
   const { psdCanCommitCanvasTask } = loadFunctions(['psdCanCommitCanvasTask'], context);
