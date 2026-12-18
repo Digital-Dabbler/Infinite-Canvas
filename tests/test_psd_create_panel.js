@@ -11,6 +11,7 @@ const CSS_SOURCE = fs.readFileSync('static/css/smart-canvas.css', 'utf8');
 const SUBMIT_FUNCTIONS = [
   'saveCanvas', 'submitPsdDecompose', 'psdCreateNormalizeMode',
   'psdCreatePromptForMode', 'psdCreateValidatePrompt',
+  'psdCreateNormalizeResolution', 'psdCreateMaxImages', 'psdCreateValidateMaxImages',
   'psdCanCommitCanvasTask', 'mergePsdPendingTask',
 ];
 
@@ -46,10 +47,16 @@ function loadFunctions(names, context) {
   return names.reduce((acc, n) => { acc[n] = context[n]; return acc; }, {});
 }
 
-function submitContext() {
+function submitContext(options = {}) {
   const state = { calls: [], timers: [], toasts: [], nodes: [], connections: [], polls: [] };
   const source = { id: 'src', images: [{ url: '/assets/source.png' }] };
   state.nodes.push(source);
+  if (options.reuse) {
+    state.nodes[0] = {
+      id: 'psd-existing', type: 'smart-psd', psd: null, images: [],
+      pendingTasks: [{ taskId: 'old', kind: 'psd', serverManaged: true }], pending: 1,
+    };
+  }
   state.canvas = { nodes: state.nodes, connections: state.connections, settings: {} };
   const context = {
     console, JSON, Date, Math, Promise, Error, String, Number, Object, Array, encodeURIComponent,
@@ -60,7 +67,12 @@ function submitContext() {
     viewport: { x: 0, y: 0, zoom: 1 }, canvasGenerationSettingsMemorySnapshot: () => ({}),
     canvasSharing: { role: 'editor' },
     psdCreateMode: 'smart',
-    psdCreateSourceNodeId: 'src', psdCreatePromptInput: { value: '' }, psdCreateResolutionSelect: { value: 'auto' },
+    psdCreateSourceNodeId: options.reuse ? 'psd-existing' : 'src',
+    psdCreatePromptInput: { value: '' },
+    psdCreateResolutionSelect: { value: options.resolution || 'auto' },
+    psdCreateMaxImagesMode: options.maxImagesMode || 'default',
+    psdCreateMaxImagesInput: { value: options.maxImagesValue || '' },
+    setPsdCreateSettingsOpen: () => {},
     psdSourceInfo: () => ({ url: '/assets/source.png' }),
     toast: message => state.toasts.push(message), tr: key => key, closePsdCreateModal: () => {}, pushUndo: () => {},
     isSmartPsdNode: node => node.type === 'smart-psd', nodeRect: () => ({ x: 0, y: 0, width: 100, height: 100 }),
@@ -74,11 +86,19 @@ function submitContext() {
     settingsForStorage: x => x, mergeCanvasMediaCatalog: () => {},
     canvasForStorage: () => ({ nodes: state.nodes, connections: state.connections, settings: {}, viewport: {} }),
     loadCanvasOperationBaseline: async () => ({ nodes: [] }),
-    saveCanvasOperations: async () => { throw new Error('internal operation save failed'); },
+    saveCanvasOperations: async () => {
+      if (options.saveFail) throw new Error('internal operation save failed');
+      context.canvasOperationBase = { nodes: state.canvas.nodes.map(node => ({ id: node.id })) };
+      if (options.canvasSwitch) context.canvasId = 'canvas-B';
+      if (options.sourceRemoved) {
+        state.nodes = state.nodes.filter(node => node.id !== 'src');
+        context.nodes = state.nodes;
+      }
+    },
     uid: prefix => `${prefix}-1`, render: () => {}, scheduleSave: () => {},
-    fetch: async (url, options) => {
-      state.calls.push({ url, body: options?.body ? JSON.parse(options.body) : null });
-      return { ok: true, json: async () => ({ ok: true, task_id: 'task-1', canvas_bound: true }) };
+    fetch: async (url, fetchOptions) => {
+      state.calls.push({ url, body: fetchOptions?.body ? JSON.parse(fetchOptions.body) : null });
+      return { ok: true, json: async () => ({ ok: true, task_id: 'task-1', canvas_bound: options.bound !== false }) };
     },
     liveSmartNode: node => state.nodes.find(item => item.id === node.id) || node,
     startPsdTaskPoll: (nodeId, taskId) => state.polls.push({ nodeId, taskId }),
@@ -88,7 +108,7 @@ function submitContext() {
 }
 
 test('saveCanvas 内部失败后 submitPsdDecompose 不发起生成 POST', async () => {
-  const { state, context } = submitContext();
+  const { state, context } = submitContext({ saveFail: true });
   const fns = loadFunctions(SUBMIT_FUNCTIONS, context);
   context.saveCanvas = fns.saveCanvas;
   await fns.submitPsdDecompose();
@@ -118,12 +138,9 @@ test('智能模式提交不带草稿，描述模式提交原文', async () => {
     { mode: 'smart', draft: '鲤鱼，K，仙鹤，福娃', expected: '' },
     { mode: 'describe', draft: '鲤鱼，K，仙鹤，福娃', expected: '鲤鱼，K，仙鹤，福娃' },
   ]) {
-    const { state, context } = submitContext();
+    const { state, context } = submitContext({ saveFail: false });
     context.psdCreateMode = sample.mode;
     context.psdCreatePromptInput = { value: sample.draft };
-    context.saveCanvasOperations = async () => {
-      context.canvasOperationBase = { nodes: state.canvas.nodes.map(node => ({ id: node.id })) };
-    };
     const fns = loadFunctions(SUBMIT_FUNCTIONS, context);
     context.saveCanvas = fns.saveCanvas;
     await fns.submitPsdDecompose();
@@ -132,6 +149,85 @@ test('智能模式提交不带草稿，描述模式提交原文', async () => {
     assert.equal(generation.body.prompt, sample.expected);
     assert.equal(generation.body.log_run.prompt, sample.expected);
   }
+});
+
+test('分辨率与最大张数参数严格校验', () => {
+  const fns = loadFunctions(
+    ['psdCreateNormalizeResolution', 'psdCreateMaxImages', 'psdCreateValidateMaxImages'],
+    { console, JSON, Date, Math, Promise, Error, String, Number, Object, Array },
+  );
+  assert.equal(fns.psdCreateNormalizeResolution('1.5k'), '1.5k');
+  assert.equal(fns.psdCreateNormalizeResolution('3k'), 'auto');
+  assert.equal(fns.psdCreateMaxImages('default', '5'), undefined);
+  assert.equal(fns.psdCreateMaxImages('custom', '5'), 5);
+  assert.equal(fns.psdCreateMaxImages('custom', '2'), 2);
+  assert.equal(fns.psdCreateMaxImages('custom', '100'), 100);
+  for (const value of ['', '1', '101', '2.5', '2e1', 'abc', '-1']) {
+    assert.equal(fns.psdCreateMaxImages('custom', value), null, value);
+    assert.equal(fns.psdCreateValidateMaxImages('custom', value).ok, false, value);
+  }
+  assert.equal(fns.psdCreateValidateMaxImages('default', '').ok, true);
+});
+
+test('默认请求省略 max_images，自定义 5 写成 JSON 数字，非法值阻止提交', async () => {
+  for (const sample of [
+    { options: { saveFail: false }, expected: undefined },
+    { options: { saveFail: false, maxImagesMode: 'custom', maxImagesValue: '5' }, expected: 5 },
+    { options: { saveFail: false, maxImagesMode: 'custom', maxImagesValue: '2e1' }, expected: 'blocked' },
+  ]) {
+    const { state, context } = submitContext(sample.options);
+    const fns = loadFunctions(SUBMIT_FUNCTIONS, context);
+    context.saveCanvas = fns.saveCanvas;
+    await fns.submitPsdDecompose();
+    const generation = state.calls.find(call => call.url === '/api/canvas-psd-tasks');
+    if (sample.expected === 'blocked') {
+      assert.equal(generation, undefined);
+      assert.ok(state.toasts.length > 0);
+      continue;
+    }
+    assert.ok(generation);
+    assert.equal(generation.body.max_images, sample.expected);
+    assert.equal('max_images' in generation.body, sample.expected !== undefined);
+  }
+});
+
+test('创建弹窗包含输出设置弹层与最大张数输入', () => {
+  for (const id of ['psdCreateSettingsToggle', 'psdCreateSettingsPopover', 'psdCreateMaxImagesMode', 'psdCreateMaxImagesInput']) {
+    assert.match(HTML_SOURCE, new RegExp(`id="${id}"`));
+  }
+  assert.match(HTML_SOURCE, /aria-controls="psdCreateSettingsPopover"/);
+});
+
+test('Esc 先关闭输出设置再关闭弹窗', () => {
+  assert.match(SOURCE, /if\(psdCreateSettingsOpen\)\{\s*setPsdCreateSettingsOpen\(false\);\s*return;\s*\}/);
+  assert.match(SOURCE, /setPsdCreateSettingsOpen\(false\);[\s\S]*setPsdCreateMaxImagesMode\('default'\)/);
+});
+
+test('绑定失败保留追踪但不轮询，画布与来源变化阻断提交', async () => {
+  const bound = submitContext({ saveFail: false, bound: false });
+  const boundFns = loadFunctions(SUBMIT_FUNCTIONS, bound.context);
+  bound.context.saveCanvas = boundFns.saveCanvas;
+  await boundFns.submitPsdDecompose();
+  assert.equal(bound.state.polls.length, 0);
+  const tracked = bound.state.nodes.find(node => node.id === 'psd-new').pendingTasks || [];
+  assert.equal(tracked.some(task => task.bindFailed === true), true);
+
+  for (const options of [{ canvasSwitch: true }, { sourceRemoved: true }]) {
+    const scenario = submitContext({ saveFail: false, ...options });
+    const fns = loadFunctions(SUBMIT_FUNCTIONS, scenario.context);
+    scenario.context.saveCanvas = fns.saveCanvas;
+    await fns.submitPsdDecompose();
+    assert.equal(scenario.state.calls.some(call => call.url === '/api/canvas-psd-tasks'), false);
+  }
+});
+
+test('并行任务场景下保留旧任务并追加新任务', async () => {
+  const { state, context } = submitContext({ saveFail: false, reuse: true });
+  const fns = loadFunctions(SUBMIT_FUNCTIONS, context);
+  context.saveCanvas = fns.saveCanvas;
+  await fns.submitPsdDecompose();
+  const pending = state.nodes.find(node => node.id === 'psd-existing').pendingTasks || [];
+  assert.deepEqual(pending.map(task => task.taskId), ['old', 'task-1']);
 });
 
 test('创建弹窗包含双模式按钮与可选描述区', () => {

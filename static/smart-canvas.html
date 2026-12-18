@@ -288,14 +288,30 @@
                                 <button id="psdCreateModeDescribe" class="psd-mode-btn" type="button" aria-pressed="false" aria-label="按描述拆分" data-i18n-label="smart.psd.modeDescribe"><i data-lucide="pencil"></i><span data-i18n="smart.psd.modeDescribe">按描述拆分</span></button>
                             </div>
                             <div class="psd-toolbar-right">
-                                <label class="psd-field psd-resolution-field"><span data-i18n="smart.psd.resolutionLabel">输出分辨率</span>
-                                    <select id="psdCreateResolution">
-                                        <option value="auto" selected data-i18n="smart.psd.resolutionAuto">自动</option>
-                                        <option value="1k" data-i18n="smart.psd.resolution1k">1K</option>
-                                        <option value="1.5k" data-i18n="smart.psd.resolution15k">1.5K</option>
-                                        <option value="2k" data-i18n="smart.psd.resolution2k">2K</option>
-                                    </select>
-                                </label>
+                                <div class="psd-settings-control">
+                                    <button id="psdCreateSettingsToggle" class="psd-settings-toggle" type="button" aria-expanded="false" aria-controls="psdCreateSettingsPopover"><i data-lucide="sliders-horizontal"></i><span data-i18n="smart.psd.settings">输出设置</span><i data-lucide="chevron-down"></i></button>
+                                    <div id="psdCreateSettingsPopover" class="psd-settings-popover" hidden>
+                                        <label class="psd-field"><span data-i18n="smart.psd.resolutionLabel">输出分辨率</span>
+                                            <select id="psdCreateResolution">
+                                                <option value="auto" selected data-i18n="smart.psd.resolutionAuto">自动</option>
+                                                <option value="1k" data-i18n="smart.psd.resolution1k">1K</option>
+                                                <option value="1.5k" data-i18n="smart.psd.resolution15k">1.5K</option>
+                                                <option value="2k" data-i18n="smart.psd.resolution2k">2K</option>
+                                            </select>
+                                        </label>
+                                        <label class="psd-field"><span data-i18n="smart.psd.maxImagesLabel">最大输出张数</span>
+                                            <select id="psdCreateMaxImagesMode">
+                                                <option value="default" selected data-i18n="smart.psd.maxImagesDefault">使用服务端默认</option>
+                                                <option value="custom" data-i18n="smart.psd.maxImagesCustom">自定义</option>
+                                            </select>
+                                        </label>
+                                        <label id="psdCreateMaxImagesField" class="psd-field" hidden>
+                                            <span data-i18n="smart.psd.maxImagesValue">自定义张数（2–100）</span>
+                                            <input id="psdCreateMaxImagesInput" type="text" inputmode="numeric" autocomplete="off" min="2" max="100">
+                                        </label>
+                                        <p class="psd-settings-hint" data-i18n="smart.psd.maxImagesHint">包含背景，实际输出可能更少。上限越高，可能占用更多额度。</p>
+                                    </div>
+                                </div>
                                 <button id="psdCreateRun" class="image-edit-btn primary" type="button"><i data-lucide="layers-3"></i><span data-i18n="smart.psd.start">开始拆分</span></button>
                             </div>
                         </div>

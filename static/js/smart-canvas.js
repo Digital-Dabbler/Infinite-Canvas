@@ -56,10 +56,17 @@ const psdCreateModeDescribeButton = document.getElementById('psdCreateModeDescri
 const psdCreatePromptField = document.getElementById('psdCreatePromptField');
 const psdCreatePromptInput = document.getElementById('psdCreatePrompt');
 const psdCreateResolutionSelect = document.getElementById('psdCreateResolution');
+const psdCreateSettingsToggle = document.getElementById('psdCreateSettingsToggle');
+const psdCreateSettingsPopover = document.getElementById('psdCreateSettingsPopover');
+const psdCreateMaxImagesModeSelect = document.getElementById('psdCreateMaxImagesMode');
+const psdCreateMaxImagesField = document.getElementById('psdCreateMaxImagesField');
+const psdCreateMaxImagesInput = document.getElementById('psdCreateMaxImagesInput');
 const psdCreateRunButton = document.getElementById('psdCreateRun');
 const psdCreateCloseButton = document.getElementById('psdCreateClose');
 const psdCreateStage = document.getElementById('psdCreateStage');
 let psdCreateMode = 'smart';
+let psdCreateSettingsOpen = false;
+let psdCreateMaxImagesMode = 'default';
 const psdEditModal = document.getElementById('psdEditModal');
 const psdEditCloseButton = document.getElementById('psdEditClose');
 const psdLayerListEl = document.getElementById('psdLayerList');
@@ -14822,6 +14829,35 @@ function psdCreateValidatePrompt(mode, prompt){
     if(value.length > 2000) return {ok:false, key:'smart.psd.promptTooLong'};
     return {ok:true};
 }
+function psdCreateNormalizeResolution(value){
+    return ['auto', '1k', '1.5k', '2k'].includes(value) ? value : 'auto';
+}
+function psdCreateMaxImages(mode, raw){
+    if(mode !== 'custom') return undefined;
+    const value = String(raw ?? '').trim();
+    if(!/^[0-9]+$/.test(value)) return null;
+    const number = Number(value);
+    if(!Number.isInteger(number) || number < 2 || number > 100) return null;
+    return number;
+}
+function psdCreateValidateMaxImages(mode, raw){
+    if(mode !== 'custom') return {ok:true};
+    return psdCreateMaxImages(mode, raw) === null
+        ? {ok:false, key:'smart.psd.maxImagesInvalid'}
+        : {ok:true};
+}
+function setPsdCreateSettingsOpen(open){
+    psdCreateSettingsOpen = Boolean(open);
+    if(psdCreateSettingsPopover) psdCreateSettingsPopover.hidden = !psdCreateSettingsOpen;
+    psdCreateSettingsToggle?.setAttribute('aria-expanded', psdCreateSettingsOpen ? 'true' : 'false');
+}
+function setPsdCreateMaxImagesMode(mode){
+    psdCreateMaxImagesMode = mode === 'custom' ? 'custom' : 'default';
+    if(psdCreateMaxImagesModeSelect) psdCreateMaxImagesModeSelect.value = psdCreateMaxImagesMode;
+    const custom = psdCreateMaxImagesMode === 'custom';
+    if(psdCreateMaxImagesField) psdCreateMaxImagesField.hidden = !custom;
+    if(psdCreateMaxImagesInput) psdCreateMaxImagesInput.disabled = !custom;
+}
 function setPsdCreateMode(mode, focus = true){
     psdCreateMode = psdCreateNormalizeMode(mode);
     const describe = psdCreateMode === 'describe';
@@ -14841,6 +14877,9 @@ function openPsdCreateDialog(sourceNode){
     psdCreateSourceNodeId = source.id;
     if(psdCreatePromptInput) psdCreatePromptInput.value = '';
     if(psdCreateResolutionSelect) psdCreateResolutionSelect.value = 'auto';
+    if(psdCreateMaxImagesInput) psdCreateMaxImagesInput.value = '';
+    setPsdCreateMaxImagesMode('default');
+    setPsdCreateSettingsOpen(false);
     setPsdCreateMode('smart', false);
     psdCreateModal?.classList.add('open');
     psdCreateModal?.setAttribute('aria-hidden', 'false');
@@ -14853,6 +14892,8 @@ function closePsdCreateModal(){
     psdCreateModal?.classList.remove('open');
     psdCreateModal?.setAttribute('aria-hidden', 'true');
     psdCreateSourceNodeId = '';
+    setPsdCreateSettingsOpen(false);
+    setPsdCreateMaxImagesMode('default');
     setPsdCreateMode('smart', false);
     psdPreviewState.pan = null;
     psdPreviewState.image?.removeEventListener?.('load', psdPreviewFit);
@@ -14999,7 +15040,16 @@ async function submitPsdDecompose(){
         setPsdCreateMode('describe');
         return;
     }
-    const resolution = ['auto', '1k', '1.5k', '2k'].includes(psdCreateResolutionSelect?.value) ? psdCreateResolutionSelect.value : 'auto';
+    const resolution = psdCreateNormalizeResolution(psdCreateResolutionSelect?.value);
+    const maxImagesMode = psdCreateMaxImagesMode === 'custom' ? 'custom' : 'default';
+    const maxImages = psdCreateMaxImages(maxImagesMode, psdCreateMaxImagesInput?.value);
+    const maxImagesValidation = psdCreateValidateMaxImages(maxImagesMode, psdCreateMaxImagesInput?.value);
+    if(!maxImagesValidation.ok){
+        toast(tr(maxImagesValidation.key));
+        setPsdCreateSettingsOpen(true);
+        psdCreateMaxImagesInput?.focus?.();
+        return;
+    }
     closePsdCreateModal();
     pushUndo();
     // 端口连线新建的空拆分节点：直接复用自身承接本次拆分，不再新建重复节点。
@@ -15037,6 +15087,7 @@ async function submitPsdDecompose(){
             targetId: created.id, confirmedTargetIds, role: submissionRole,
         })) throw new Error(tr('smart.psd.submitStateChanged'));
         // 对齐后端 CanvasPsdRequest 契约：batch 字段与服务端登记 pendingTasks/生成日志所需元数据。
+        const settings = maxImages === undefined ? {resolution} : {resolution, max_images:maxImages};
         const payload = {
             canvas_id:submissionCanvasId,
             node_id:created.id,
@@ -15045,7 +15096,8 @@ async function submitPsdDecompose(){
             source_url:sourceInfo.url,
             prompt,
             resolution,
-            log_run:{nodeType:'smart-psd', prompt, settings:{resolution}, refs:[]},
+            ...(maxImages === undefined ? {} : {max_images:maxImages}),
+            log_run:{nodeType:'smart-psd', prompt, settings, refs:[]},
             log_started_at:created.runStartedAt,
         };
         const task = await fetch('/api/canvas-psd-tasks', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)}).then(async r => {
@@ -15294,9 +15346,16 @@ async function exportPsdFromEditor(){
 psdCreateCloseButton?.addEventListener('click', closePsdCreateModal);
 psdCreateModeSmartButton?.addEventListener('click', () => setPsdCreateMode('smart'));
 psdCreateModeDescribeButton?.addEventListener('click', () => setPsdCreateMode('describe'));
+psdCreateSettingsToggle?.addEventListener('click', () => setPsdCreateSettingsOpen(!psdCreateSettingsOpen));
+psdCreateMaxImagesModeSelect?.addEventListener('change', () => {
+    setPsdCreateMaxImagesMode(psdCreateMaxImagesModeSelect.value);
+    window.RHPriceBadge?.refreshAnchor?.(psdCreateRunButton);
+});
+psdCreateResolutionSelect?.addEventListener('change', () => window.RHPriceBadge?.refreshAnchor?.(psdCreateRunButton));
+psdCreateMaxImagesInput?.addEventListener('input', () => window.RHPriceBadge?.refreshAnchor?.(psdCreateRunButton));
 psdCreateRunButton?.addEventListener('click', () => { submitPsdDecompose(); });
 // 图层拆分固定走 RunningHub 的 seedream-v5.5/layer-decomposition 端点，估价身份恒定。
-if(psdCreateRunButton) window.RHPriceBadge?.attach(psdCreateRunButton, () => ({kind:'model', id:'seedream-v5.5/layer-decomposition', quantity:'', multiplier:1}));
+if(psdCreateRunButton) window.RHPriceBadge?.attach(psdCreateRunButton, () => ({kind:'model', id:'seedream-v5.5/layer-decomposition', quantity:'', res:psdCreateNormalizeResolution(psdCreateResolutionSelect?.value), multiplier:1}));
 psdCreateModal?.addEventListener('click', event => { if(event.target === psdCreateModal) closePsdCreateModal(); });
 psdEditCloseButton?.addEventListener('click', closePsdEditor);
 psdEditModal?.addEventListener('click', event => { if(event.target === psdEditModal) closePsdEditor(); });
@@ -30536,6 +30595,10 @@ window.addEventListener('keydown', e => {
         return;
     }
     if(e.key === 'Escape' && psdCreateModal?.classList.contains('open')){
+        if(psdCreateSettingsOpen){
+            setPsdCreateSettingsOpen(false);
+            return;
+        }
         closePsdCreateModal();
         return;
     }

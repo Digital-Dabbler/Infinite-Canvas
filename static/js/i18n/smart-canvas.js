@@ -970,6 +970,13 @@
         ,"smart.psd.modeDescribe": { zh: "按描述拆分", en: "Split by Description" }
         ,"smart.psd.describeRequired": { zh: "请填写拆分说明，或切换到智能拆分", en: "Enter split instructions or switch to Smart Split" }
         ,"smart.psd.promptTooLong": { zh: "拆分说明最多 2000 字", en: "Split instructions are limited to 2000 characters" }
+        ,"smart.psd.settings": { zh: "输出设置", en: "Output settings" }
+        ,"smart.psd.maxImagesLabel": { zh: "最大输出张数", en: "Maximum output images" }
+        ,"smart.psd.maxImagesDefault": { zh: "使用服务端默认", en: "Use server default" }
+        ,"smart.psd.maxImagesCustom": { zh: "自定义", en: "Custom" }
+        ,"smart.psd.maxImagesValue": { zh: "自定义张数（2–100）", en: "Custom count (2–100)" }
+        ,"smart.psd.maxImagesHint": { zh: "包含背景，实际输出可能更少。上限越高，可能占用更多额度。", en: "Includes the background; actual output may be smaller. A higher limit may reserve more quota." }
+        ,"smart.psd.maxImagesInvalid": { zh: "最大输出张数必须是 2 到 100 的整数", en: "Maximum output images must be an integer from 2 to 100" }
         ,"smart.psd.promptLabel": { zh: "拆分说明（可选）", en: "Split instructions (optional)" }
         ,"smart.psd.promptPlaceholder": { zh: "例如：把人物、背景、标题文字拆成独立图层", en: "e.g. split subject, background and title text into separate layers" }
         ,"smart.psd.resolutionLabel": { zh: "输出分辨率", en: "Output resolution" }

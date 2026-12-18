@@ -2600,12 +2600,19 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
 .psd-create-image{position:absolute;left:0;top:0;max-width:none;transform-origin:0 0;pointer-events:none;-webkit-user-drag:none;user-select:none}
 .psd-create-stage-hint{position:absolute;right:10px;bottom:8px;padding:3px 8px;border-radius:7px;background:rgba(15,23,42,.55);color:#e2e8f0;font-size:calc(10.5px * var(--canvas-font-scale,1));pointer-events:none}
 .psd-create-form{display:flex;flex-direction:column;gap:12px;flex:0 0 auto}
-.psd-create-toolbar{width:min(760px,100%);align-self:center;display:flex;flex-direction:column;gap:10px;padding:10px 12px;border:1px solid var(--line,#cbd5e1);border-radius:14px;background:var(--panel,#111827);box-shadow:0 14px 34px rgba(15,23,42,.18)}
+.psd-create-toolbar{position:relative;width:min(760px,100%);align-self:center;display:flex;flex-direction:column;gap:10px;padding:10px 12px;border:1px solid var(--line,#cbd5e1);border-radius:14px;background:var(--panel,#111827);box-shadow:0 14px 34px rgba(15,23,42,.18)}
 .psd-create-toolbar [hidden]{display:none!important}
 .psd-toolbar-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:nowrap}
 .psd-toolbar-right{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:nowrap}
-.psd-toolbar-right .psd-field{flex-direction:row;align-items:center;gap:6px;white-space:nowrap;font-size:calc(11px * var(--canvas-font-scale,1));color:var(--muted,#64748b)}
-.psd-toolbar-right .psd-field select{min-height:32px;padding:4px 8px}
+.psd-settings-control{position:relative}
+.psd-settings-toggle{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;padding:6px 10px;border:1px solid var(--line,#cbd5e1);border-radius:9px;background:transparent;color:var(--muted,#64748b);font:inherit;font-size:calc(11px * var(--canvas-font-scale,1));font-weight:700;cursor:pointer}
+.psd-settings-toggle i{width:13px;height:13px}.psd-settings-toggle i:last-child{width:11px;height:11px}
+.psd-settings-toggle:hover,.psd-settings-toggle[aria-expanded="true"]{color:var(--text,#172033);border-color:var(--strong,#315f9d)}
+.psd-settings-toggle:focus-visible{outline:2px solid var(--rh-brand,#315f9d);outline-offset:2px}
+.psd-settings-popover{position:absolute;right:0;top:calc(100% + 8px);z-index:10;width:260px;display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--line,#cbd5e1);border-radius:12px;background:var(--card,#fff);box-shadow:0 18px 44px rgba(15,23,42,.22)}
+.psd-settings-popover .psd-field{font-size:calc(11px * var(--canvas-font-scale,1));color:var(--muted,#64748b)}
+.psd-settings-popover .psd-field select,.psd-settings-popover .psd-field input{min-height:32px;padding:5px 8px}
+.psd-settings-hint{margin:0;color:var(--muted,#64748b);font-size:calc(10.5px * var(--canvas-font-scale,1));line-height:1.45}
 .psd-create-toolbar .rh-price-badge{white-space:nowrap;font-size:calc(11px * var(--canvas-font-scale,1));opacity:.9}
 .psd-create-toolbar > .psd-field{border-top:1px solid var(--line,#cbd5e1);padding-top:10px}
 .psd-create-toolbar .psd-field textarea{min-height:56px;resize:vertical}
