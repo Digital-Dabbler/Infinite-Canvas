@@ -208,6 +208,28 @@ test('输出设置弹层向上展开以避免被面板底部裁切', () => {
   assert.doesNotMatch(CSS_SOURCE, /\.psd-settings-popover\s*\{[^}]*top:\s*calc\(100%/);
 });
 
+test('费用规格随分辨率变化且不把最大张数当总价', () => {
+  const context = {
+    console, JSON, Date, Math, Promise, Error, String, Number, Object, Array,
+    psdCreateResolutionSelect: { value: '1.5k' },
+  };
+  const fns = loadFunctions(['psdCreateNormalizeResolution', 'psdCreatePriceSpec'], context);
+  const spec = fns.psdCreatePriceSpec();
+  assert.equal(spec.kind, 'model');
+  assert.equal(spec.id, 'seedream-v5.5/layer-decomposition');
+  assert.equal(spec.quantity, '');
+  assert.equal(spec.res, '1.5k');
+  assert.equal(spec.multiplier, 1);
+});
+
+test('面板提供费用说明并沿用公共估价组件', () => {
+  assert.match(HTML_SOURCE, /id="psdCreatePriceNote"/);
+  assert.match(HTML_SOURCE, /data-i18n="smart\.psd\.priceNote"/);
+  assert.match(SOURCE, /RHPriceBadge\?\.attach\(psdCreateRunButton,\s*psdCreatePriceSpec\)/);
+  assert.match(SOURCE, /psdCreateResolutionSelect\?\.addEventListener\('change',[\s\S]*refreshAnchor/);
+  assert.doesNotMatch(SOURCE, /psdCreatePriceCache/);
+});
+
 test('绑定失败保留追踪但不轮询，画布与来源变化阻断提交', async () => {
   const bound = submitContext({ saveFail: false, bound: false });
   const boundFns = loadFunctions(SUBMIT_FUNCTIONS, bound.context);

@@ -971,6 +971,8 @@
         ,"smart.psd.describeRequired": { zh: "请填写拆分说明，或切换到智能拆分", en: "Enter split instructions or switch to Smart Split" }
         ,"smart.psd.promptTooLong": { zh: "拆分说明最多 2000 字", en: "Split instructions are limited to 2000 characters" }
         ,"smart.psd.settings": { zh: "输出设置", en: "Output settings" }
+        ,"smart.psd.priceNote": { zh: "费用参考", en: "Estimate" }
+        ,"smart.psd.priceNoteTitle": { zh: "按输入图和实际输出张数结算，最终以扣费为准", en: "Charged per input image and each actual output image; final charge prevails" }
         ,"smart.psd.maxImagesLabel": { zh: "最大输出张数", en: "Maximum output images" }
         ,"smart.psd.maxImagesDefault": { zh: "使用服务端默认", en: "Use server default" }
         ,"smart.psd.maxImagesCustom": { zh: "自定义", en: "Custom" }

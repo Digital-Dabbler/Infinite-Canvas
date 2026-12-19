@@ -14832,6 +14832,12 @@ function psdCreateValidatePrompt(mode, prompt){
 function psdCreateNormalizeResolution(value){
     return ['auto', '1k', '1.5k', '2k'].includes(value) ? value : 'auto';
 }
+function psdCreatePriceSpec(){
+    return {
+        kind:'model', id:'seedream-v5.5/layer-decomposition',
+        quantity:'', res:psdCreateNormalizeResolution(psdCreateResolutionSelect?.value), multiplier:1,
+    };
+}
 function psdCreateMaxImages(mode, raw){
     if(mode !== 'custom') return undefined;
     const value = String(raw ?? '').trim();
@@ -15355,7 +15361,7 @@ psdCreateResolutionSelect?.addEventListener('change', () => window.RHPriceBadge?
 psdCreateMaxImagesInput?.addEventListener('input', () => window.RHPriceBadge?.refreshAnchor?.(psdCreateRunButton));
 psdCreateRunButton?.addEventListener('click', () => { submitPsdDecompose(); });
 // 图层拆分固定走 RunningHub 的 seedream-v5.5/layer-decomposition 端点，估价身份恒定。
-if(psdCreateRunButton) window.RHPriceBadge?.attach(psdCreateRunButton, () => ({kind:'model', id:'seedream-v5.5/layer-decomposition', quantity:'', res:psdCreateNormalizeResolution(psdCreateResolutionSelect?.value), multiplier:1}));
+if(psdCreateRunButton) window.RHPriceBadge?.attach(psdCreateRunButton, psdCreatePriceSpec);
 psdCreateModal?.addEventListener('click', event => { if(event.target === psdCreateModal) closePsdCreateModal(); });
 psdEditCloseButton?.addEventListener('click', closePsdEditor);
 psdEditModal?.addEventListener('click', event => { if(event.target === psdEditModal) closePsdEditor(); });

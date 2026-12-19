@@ -2604,6 +2604,7 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
 .psd-create-toolbar [hidden]{display:none!important}
 .psd-toolbar-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:nowrap}
 .psd-toolbar-right{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:nowrap}
+.psd-price-note{color:var(--muted,#64748b);font-size:calc(10.5px * var(--canvas-font-scale,1));white-space:nowrap;cursor:help}
 .psd-settings-control{position:relative}
 .psd-settings-toggle{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;padding:6px 10px;border:1px solid var(--line,#cbd5e1);border-radius:9px;background:transparent;color:var(--muted,#64748b);font:inherit;font-size:calc(11px * var(--canvas-font-scale,1));font-weight:700;cursor:pointer}
 .psd-settings-toggle i{width:13px;height:13px}.psd-settings-toggle i:last-child{width:11px;height:11px}
