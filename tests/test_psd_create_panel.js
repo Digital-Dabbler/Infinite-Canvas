@@ -203,6 +203,11 @@ test('Esc 先关闭输出设置再关闭弹窗', () => {
   assert.match(SOURCE, /setPsdCreateSettingsOpen\(false\);[\s\S]*setPsdCreateMaxImagesMode\('default'\)/);
 });
 
+test('输出设置弹层向上展开以避免被面板底部裁切', () => {
+  assert.match(CSS_SOURCE, /\.psd-settings-popover\s*\{[^}]*bottom:\s*calc\(100%\s*\+\s*8px\)/);
+  assert.doesNotMatch(CSS_SOURCE, /\.psd-settings-popover\s*\{[^}]*top:\s*calc\(100%/);
+});
+
 test('绑定失败保留追踪但不轮询，画布与来源变化阻断提交', async () => {
   const bound = submitContext({ saveFail: false, bound: false });
   const boundFns = loadFunctions(SUBMIT_FUNCTIONS, bound.context);

@@ -2609,7 +2609,7 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
 .psd-settings-toggle i{width:13px;height:13px}.psd-settings-toggle i:last-child{width:11px;height:11px}
 .psd-settings-toggle:hover,.psd-settings-toggle[aria-expanded="true"]{color:var(--text,#172033);border-color:var(--strong,#315f9d)}
 .psd-settings-toggle:focus-visible{outline:2px solid var(--rh-brand,#315f9d);outline-offset:2px}
-.psd-settings-popover{position:absolute;right:0;top:calc(100% + 8px);z-index:10;width:260px;display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--line,#cbd5e1);border-radius:12px;background:var(--card,#fff);box-shadow:0 18px 44px rgba(15,23,42,.22)}
+.psd-settings-popover{position:absolute;right:0;bottom:calc(100% + 8px);top:auto;z-index:10;width:260px;display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--line,#cbd5e1);border-radius:12px;background:var(--card,#fff);box-shadow:0 18px 44px rgba(15,23,42,.22)}
 .psd-settings-popover .psd-field{font-size:calc(11px * var(--canvas-font-scale,1));color:var(--muted,#64748b)}
 .psd-settings-popover .psd-field select,.psd-settings-popover .psd-field input{min-height:32px;padding:5px 8px}
 .psd-settings-hint{margin:0;color:var(--muted,#64748b);font-size:calc(10.5px * var(--canvas-font-scale,1));line-height:1.45}
