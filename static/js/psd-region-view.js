@@ -38,6 +38,7 @@
     const clearButton = opts.clearButton;
     const runButton = opts.runButton;
     const regionModeButton = opts.regionModeButton;
+    const previewOnly = opts.previewOnly === true;
     if (!modal || !stage || !image || !overlay || !panel || !thumbnails || !inputWrap || !textarea || !runButton) {
       throw new Error('Missing required prototype DOM elements');
     }
@@ -54,6 +55,7 @@
     let gesturePointerId = null;
     let pan = null;
     let view = { scale: 1, x: 0, y: 0, fit: 1, zoomRatio: 1 };
+    let viewHasTransform = false;
     let resizeObserver = null;
     let previousBox = { width: 0, height: 0 };
 
@@ -104,6 +106,28 @@
       view.y = (box.height - naturalH * fit) / 2;
       previousBox = box;
       applyTransform();
+      viewHasTransform = true;
+    }
+
+    function syncViewFromRenderedImage() {
+      if (!state || destroyed) return;
+      const naturalW = Number(image.naturalWidth) || 0;
+      const naturalH = Number(image.naturalHeight) || 0;
+      if (!(naturalW > 0) || !(naturalH > 0)) return;
+      const imageBox = image.getBoundingClientRect();
+      const stageRect = stage.getBoundingClientRect();
+      if (!(imageBox.width > 0) || !(imageBox.height > 0)) return;
+      const box = stageBox();
+      const fit = Math.min(box.width / naturalW, box.height / naturalH);
+      const scale = imageBox.width / naturalW;
+      if (!Number.isFinite(scale) || scale <= 0) return;
+      view.fit = fit;
+      view.scale = scale;
+      view.zoomRatio = scale / fit;
+      view.x = imageBox.left - stageRect.left - (Number(stage.clientLeft) || 0);
+      view.y = imageBox.top - stageRect.top - (Number(stage.clientTop) || 0);
+      previousBox = box;
+      viewHasTransform = true;
     }
 
     function zoomAt(clientX, clientY, factor) {
@@ -128,7 +152,7 @@
     }
 
     function handleStageResize() {
-      if (!state || destroyed) return;
+      if (!isActive || !state || destroyed) return;
       const box = stageBox();
       if (box.width === previousBox.width && box.height === previousBox.height) return;
       const interrupted = Boolean(state.gesture);
@@ -274,7 +298,14 @@
     function resetTransform() {
       view = { scale: 1, x: 0, y: 0, fit: 1, zoomRatio: 1 };
       previousBox = { width: 0, height: 0 };
+      viewHasTransform = false;
       image.style.transform = '';
+    }
+
+    function resetViewOnly() {
+      view = { scale: 1, x: 0, y: 0, fit: 1, zoomRatio: 1 };
+      previousBox = { width: 0, height: 0 };
+      viewHasTransform = false;
     }
 
     function clearState() {
@@ -318,7 +349,8 @@
       textarea.value = '';
       if (details) details.open = false;
       if (previewText) previewText.textContent = '';
-      resetTransform();
+      if (isActive) resetTransform();
+      else resetViewOnly();
       image.src = sourceUrl;
       if (image.complete) {
         if (Number(image.naturalWidth) > 0) finishLoad(session);
@@ -342,7 +374,8 @@
         imageHeight: image.naturalHeight,
         maxRegions: R.MAX_REGIONS,
       });
-      fitPreview();
+      if (isActive) fitPreview();
+      else viewHasTransform = false;
       refreshAll({ syncText: true });
       if (isActive) stage.focus({ preventScroll: true });
     }
@@ -377,11 +410,12 @@
         regionModeButton.setAttribute('aria-pressed', isActive ? 'true' : 'false');
       }
       if (isActive) {
-        if (state && !Number.isFinite(view.fit)) fitPreview();
+        if (state && !viewHasTransform) fitPreview();
         refreshAll({ syncText: true });
       } else {
         clearModeClasses();
         stage.classList.remove('is-panning');
+        runButton.removeAttribute('aria-disabled');
       }
     }
 
@@ -611,9 +645,12 @@
         warning.dataset.tone = message ? tone : '';
         warning.setAttribute('role', tone === 'error' ? 'alert' : 'status');
       }
-      const disabled = !isActive || !result.ok;
-      runButton.disabled = disabled;
-      runButton.setAttribute('aria-disabled', disabled ? 'true' : 'false');
+      if (isActive) {
+        runButton.disabled = !result.ok;
+        runButton.setAttribute('aria-disabled', result.ok ? 'false' : 'true');
+      } else {
+        runButton.removeAttribute('aria-disabled');
+      }
       if (previewText) previewText.textContent = region ? (result.prompt || '') : '';
       if (note) note.hidden = !isActive;
     }
@@ -922,7 +959,7 @@
     if (redrawButton) redrawButton.addEventListener('click', onRedrawClick);
     if (undoButton) undoButton.addEventListener('click', onUndoClick);
     if (clearButton) clearButton.addEventListener('click', onClearClick);
-    runButton.addEventListener('click', onRunClick);
+    if (previewOnly) runButton.addEventListener('click', onRunClick);
     if (typeof root.ResizeObserver === 'function') {
       resizeObserver = new root.ResizeObserver(queueResize);
       resizeObserver.observe(stage);
@@ -949,6 +986,7 @@
       getActiveRegion() { return state ? active() : null; },
       getLastPreview() { return lastPreview ? { ...lastPreview } : null; },
       getViewState() { return { ...view }; },
+      syncViewFromRenderedImage,
       destroy() {
         if (destroyed) return;
         destroyed = true;
@@ -970,7 +1008,7 @@
         if (redrawButton) redrawButton.removeEventListener('click', onRedrawClick);
         if (undoButton) undoButton.removeEventListener('click', onUndoClick);
         if (clearButton) clearButton.removeEventListener('click', onClearClick);
-        runButton.removeEventListener('click', onRunClick);
+        if (previewOnly) runButton.removeEventListener('click', onRunClick);
         if (resizeObserver) resizeObserver.disconnect();
         else root.removeEventListener('resize', queueResize);
         if (resizeFrame) root.cancelAnimationFrame(resizeFrame);

@@ -53,6 +53,7 @@ const mattingPromptRun = document.getElementById('mattingPromptRun');
 const psdCreateModal = document.getElementById('psdCreateModal');
 const psdCreateModeSmartButton = document.getElementById('psdCreateModeSmart');
 const psdCreateModeDescribeButton = document.getElementById('psdCreateModeDescribe');
+const psdCreateModeRegionButton = document.getElementById('psdCreateModeRegion');
 const psdCreatePromptField = document.getElementById('psdCreatePromptField');
 const psdCreatePromptInput = document.getElementById('psdCreatePrompt');
 const psdCreateResolutionSelect = document.getElementById('psdCreateResolution');
@@ -65,9 +66,8 @@ const psdCreateRunButton = document.getElementById('psdCreateRun');
 const psdCreateCloseButton = document.getElementById('psdCreateClose');
 const psdCreateStage = document.getElementById('psdCreateStage');
 let psdCreateMode = 'smart';
-// P4 第一轮：框选视图仅在隔离测试壳中启用；正式入口保持隐藏且禁止提交。
-const PSD_REGION_PROTOTYPE_ENABLED = false;
-// 由隔离原型/后续获批的接线挂载；未挂载时 region 提交在归一化前直接拒绝。
+// P4-07：用户已批准开放单框实验入口；双框/E/F/文字仍关闭，正式入口只允许单框。
+const PSD_REGION_PROTOTYPE_ENABLED = true;
 let psdRegionController = null;
 // P4-06：单框提交后的临时位置复核凭据（仅内存，不写入节点/画布；切画布/刷新即释放）。
 const psdResultReviewRecords = new Map();
@@ -14915,24 +14915,99 @@ function setPsdCreateMaxImagesMode(mode){
     if(psdCreateMaxImagesField) psdCreateMaxImagesField.hidden = !custom;
     if(psdCreateMaxImagesInput) psdCreateMaxImagesInput.disabled = !custom;
 }
+function ensurePsdRegionController(){
+    if(psdRegionController || !PSD_REGION_PROTOTYPE_ENABLED) return psdRegionController;
+    if(!window.PsdRegionView?.mount || !window.PsdRegions) return null;
+    const byId = id => document.getElementById(id);
+    try {
+        psdRegionController = window.PsdRegionView.mount({
+            modal: psdCreateModal,
+            stage: psdCreateStage,
+            image: byId('psdCreateImage'),
+            overlay: byId('psdCreateRegionLayer'),
+            panel: byId('psdCreateRegionPanel'),
+            thumbnails: byId('psdCreateRegionThumbnails'),
+            emptyHint: byId('psdCreateRegionEmpty'),
+            inputWrap: byId('psdCreateRegionInputWrap'),
+            textarea: byId('psdCreateRegionPrompt'),
+            controls: byId('psdCreateRegionControls'),
+            listMode: byId('psdCreateRegionListMode'),
+            counter: byId('psdCreateRegionCounter'),
+            warning: byId('psdCreateRegionWarning'),
+            note: byId('psdCreateRegionNote'),
+            previewDetails: byId('psdCreateRegionPreviewDetails'),
+            previewText: byId('psdCreateRegionPreviewText'),
+            redrawButton: byId('psdCreateRegionRedraw'),
+            undoButton: byId('psdCreateRegionUndo'),
+            clearButton: byId('psdCreateRegionClear'),
+            runButton: psdCreateRunButton,
+            regionModeButton: psdCreateModeRegionButton,
+            previewOnly:false,
+            translate:key => window.StudioI18n?.t ? window.StudioI18n.t(key) : key,
+            getMaxImages:() => psdCreateMaxImages(psdCreateMaxImagesMode, psdCreateMaxImagesInput?.value),
+        });
+    } catch(e) {
+        psdRegionController = null;
+        if(psdCreateModeRegionButton) psdCreateModeRegionButton.disabled = true;
+        return null;
+    }
+    return psdRegionController;
+}
+function psdPreviewSyncFromRenderedImage(){
+    const img = psdPreviewState.image;
+    const stage = psdPreviewState.stage;
+    if(!img || !stage) return;
+    const imageRect = img.getBoundingClientRect?.();
+    const stageRect = stage.getBoundingClientRect?.();
+    const naturalW = Number(img.naturalWidth) || 0;
+    const naturalH = Number(img.naturalHeight) || 0;
+    if(!(naturalW > 0) || !(naturalH > 0) || !imageRect || !stageRect || !(imageRect.width > 0) || !(imageRect.height > 0)) return;
+    const boxW = Math.max(40, stage.clientWidth - 2);
+    const boxH = Math.max(40, stage.clientHeight - 2);
+    psdPreviewState.fitScale = Math.min(boxW / naturalW, boxH / naturalH);
+    psdPreviewState.scale = imageRect.width / naturalW;
+    psdPreviewState.x = imageRect.left - stageRect.left - (Number(stage.clientLeft) || 0);
+    psdPreviewState.y = imageRect.top - stageRect.top - (Number(stage.clientTop) || 0);
+    psdPreviewState.pan = null;
+}
 function setPsdCreateMode(mode, focus = true){
     const nextMode = psdCreateNormalizeMode(mode);
     if(nextMode === 'region' && !PSD_REGION_PROTOTYPE_ENABLED) return false;
+    if(nextMode === 'region' && !ensurePsdRegionController()) return false;
+    const previousMode = psdCreateMode;
     psdCreateMode = nextMode;
+    const smart = psdCreateMode === 'smart';
     const describe = psdCreateMode === 'describe';
-    psdCreateModeSmartButton?.classList.toggle('active', !describe);
+    const region = psdCreateMode === 'region';
+    psdCreateModeSmartButton?.classList.toggle('active', smart);
     psdCreateModeDescribeButton?.classList.toggle('active', describe);
-    psdCreateModeSmartButton?.setAttribute('aria-pressed', describe ? 'false' : 'true');
+    psdCreateModeRegionButton?.classList.toggle('active', region);
+    psdCreateModeSmartButton?.setAttribute('aria-pressed', smart ? 'true' : 'false');
     psdCreateModeDescribeButton?.setAttribute('aria-pressed', describe ? 'true' : 'false');
+    psdCreateModeRegionButton?.setAttribute('aria-pressed', region ? 'true' : 'false');
     if(psdCreatePromptField) psdCreatePromptField.hidden = !describe;
     if(psdCreatePromptInput) psdCreatePromptInput.disabled = !describe;
+    if(region){
+        if(previousMode !== 'region') psdRegionController?.syncViewFromRenderedImage?.();
+        psdRegionController?.setActive(true);
+    } else {
+        if(previousMode === 'region'){
+            psdRegionController?.setActive(false);
+            psdPreviewSyncFromRenderedImage();
+        }
+        psdPreviewState.pan = null;
+        psdCreateStage?.classList.remove('is-panning');
+        if(psdCreateRunButton) psdCreateRunButton.disabled = false;
+    }
     if(!focus) return;
     if(describe) psdCreatePromptInput?.focus?.();
+    else if(region) psdCreateModeRegionButton?.focus?.();
     else psdCreateModeSmartButton?.focus?.();
 }
 function openPsdCreateDialog(sourceNode){
     const source = liveSmartNode(sourceNode) || sourceNode;
-    if(!source || !psdSourceInfo(source)){ toast(tr('smart.psd.needSource')); return; }
+    const sourceInfo = source ? psdSourceInfo(source) : null;
+    if(!source || !sourceInfo?.url){ toast(tr('smart.psd.needSource')); return; }
     psdCreateSourceNodeId = source.id;
     if(psdCreatePromptInput) psdCreatePromptInput.value = '';
     if(psdCreateResolutionSelect) psdCreateResolutionSelect.value = 'auto';
@@ -14944,6 +15019,7 @@ function openPsdCreateDialog(sourceNode){
     psdCreateModal?.setAttribute('aria-hidden', 'false');
     // 弹窗可见后才能量到预览区尺寸，reset 必须在 open 之后。
     psdPreviewReset(source);
+    ensurePsdRegionController()?.loadSource(sourceInfo.url);
     refreshIcons();
     psdCreateModeSmartButton?.focus?.();
 }
@@ -14956,6 +15032,7 @@ function closePsdCreateModal(){
     setPsdCreateMode('smart', false);
     psdPreviewState.pan = null;
     psdPreviewState.image?.removeEventListener?.('load', psdPreviewFit);
+    psdRegionController?.reset?.();
 }
 // —— 发起弹窗 1号区图片预览：滚轮缩放（适配值的 50%~800%）、中键拖动平移、双击复位 ——
 const PSD_PREVIEW_MIN_RATIO = 0.5;
@@ -15019,11 +15096,13 @@ function psdPreviewZoomAt(clientX, clientY, factor){
 }
 psdCreateStage?.addEventListener('wheel', event => {
     if(!psdCreateModal?.classList.contains('open')) return;
+    if(psdCreateMode === 'region') return;
     event.preventDefault();
     event.stopPropagation();
     psdPreviewZoomAt(event.clientX, event.clientY, event.deltaY < 0 ? 1.15 : 1 / 1.15);
 }, { passive:false });
 psdCreateStage?.addEventListener('pointerdown', event => {
+    if(psdCreateMode === 'region') return;
     if(event.button !== 1) return;   // 仅中键拖动平移；左键留给表单交互
     event.preventDefault();
     event.stopPropagation();
@@ -15032,6 +15111,7 @@ psdCreateStage?.addEventListener('pointerdown', event => {
     try { psdCreateStage.setPointerCapture(event.pointerId); } catch(e) { /* 忽略不支持的浏览器 */ }
 });
 psdCreateStage?.addEventListener('pointermove', event => {
+    if(psdCreateMode === 'region') return;
     const pan = psdPreviewState.pan;
     if(!pan || event.pointerId !== pan.pointerId) return;
     psdPreviewState.x = pan.originX + (event.clientX - pan.startX);
@@ -15046,11 +15126,12 @@ const finishPsdPreviewPan = event => {
 psdCreateStage?.addEventListener('pointerup', finishPsdPreviewPan);
 psdCreateStage?.addEventListener('pointercancel', finishPsdPreviewPan);
 psdCreateStage?.addEventListener('dblclick', event => {
+    if(psdCreateMode === 'region') return;
     event.preventDefault();
     event.stopPropagation();
     psdPreviewFit();
 });
-psdCreateStage?.addEventListener('auxclick', event => { if(event.button === 1) event.preventDefault(); });
+psdCreateStage?.addEventListener('auxclick', event => { if(psdCreateMode !== 'region' && event.button === 1) event.preventDefault(); });
 function mergePsdPendingTask(pendingTasks, task){
     const list = Array.isArray(pendingTasks)
         ? pendingTasks.filter(item => item && typeof item === 'object' && item.taskId)
@@ -15510,17 +15591,26 @@ async function exportPsdFromEditor(){
 psdCreateCloseButton?.addEventListener('click', closePsdCreateModal);
 psdCreateModeSmartButton?.addEventListener('click', () => setPsdCreateMode('smart'));
 psdCreateModeDescribeButton?.addEventListener('click', () => setPsdCreateMode('describe'));
+psdCreateModeRegionButton?.addEventListener('click', () => setPsdCreateMode('region'));
 psdCreateSettingsToggle?.addEventListener('click', () => setPsdCreateSettingsOpen(!psdCreateSettingsOpen));
 psdCreateMaxImagesModeSelect?.addEventListener('change', () => {
     setPsdCreateMaxImagesMode(psdCreateMaxImagesModeSelect.value);
+    psdRegionController?.refresh?.();
     window.RHPriceBadge?.refreshAnchor?.(psdCreateRunButton);
 });
-psdCreateResolutionSelect?.addEventListener('change', () => window.RHPriceBadge?.refreshAnchor?.(psdCreateRunButton));
-psdCreateMaxImagesInput?.addEventListener('input', () => window.RHPriceBadge?.refreshAnchor?.(psdCreateRunButton));
+psdCreateResolutionSelect?.addEventListener('change', () => {
+    psdRegionController?.refresh?.();
+    window.RHPriceBadge?.refreshAnchor?.(psdCreateRunButton);
+});
+psdCreateMaxImagesInput?.addEventListener('input', () => {
+    psdRegionController?.refresh?.();
+    window.RHPriceBadge?.refreshAnchor?.(psdCreateRunButton);
+});
 psdCreateRunButton?.addEventListener('click', () => { submitPsdDecompose(); });
 // 图层拆分固定走 RunningHub 的 seedream-v5.5/layer-decomposition 端点，估价身份恒定。
 if(psdCreateRunButton) window.RHPriceBadge?.attach(psdCreateRunButton, psdCreatePriceSpec);
 psdCreateModal?.addEventListener('click', event => { if(event.target === psdCreateModal) closePsdCreateModal(); });
+ensurePsdRegionController();
 psdEditCloseButton?.addEventListener('click', closePsdEditor);
 psdEditModal?.addEventListener('click', event => { if(event.target === psdEditModal) closePsdEditor(); });
 psdCompareToggle?.addEventListener('change', () => { psdEditorCompare = Boolean(psdCompareToggle.checked); renderPsdEditor(); });

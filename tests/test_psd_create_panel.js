@@ -267,8 +267,9 @@ test('创建弹窗包含双模式按钮与可选描述区', () => {
   assert.match(HTML_SOURCE, /id="psdCreateModeDescribe"[^>]*aria-pressed="false"/);
 });
 
-test('P4 第一轮框选入口默认隐藏不可聚焦，脚本在主脚本前加载', () => {
-  assert.match(HTML_SOURCE, /id="psdCreateModeRegion"[^>]*\shidden(?:\s|>)/);
+test('P4-07 单框入口可见、选区层初始隐藏，脚本在主脚本前加载', () => {
+  assert.match(HTML_SOURCE, /id="psdCreateModeRegion"/);
+  assert.doesNotMatch(HTML_SOURCE, /id="psdCreateModeRegion"[^>]*\shidden(?:\s|>)/);
   assert.match(HTML_SOURCE, /id="psdCreateRegionPanel"[^>]*\shidden(?:\s|>)/);
   assert.match(HTML_SOURCE, /id="psdCreateRegionLayer"[^>]*\shidden(?:\s|>)/);
   assert.match(HTML_SOURCE, /id="psdCreateRegionPrompt"(?![^>]*maxlength)[^>]*>/);
@@ -276,7 +277,7 @@ test('P4 第一轮框选入口默认隐藏不可聚焦，脚本在主脚本前�
   const viewAt = HTML_SOURCE.indexOf('/static/js/psd-region-view.js');
   const mainAt = HTML_SOURCE.indexOf('/static/js/smart-canvas.js');
   assert.ok(regionsAt > 0 && viewAt > regionsAt && mainAt > viewAt);
-  assert.match(SOURCE, /const PSD_REGION_PROTOTYPE_ENABLED = false;/);
+  assert.match(SOURCE, /const PSD_REGION_PROTOTYPE_ENABLED = true;/);
   assert.match(CSS_SOURCE, /\.psd-region-layer\[hidden\][^{]*\{display:none!important\}/);
 });
 
@@ -341,7 +342,7 @@ test('region 模式只被显式识别，不污染普通描述草稿', () => {
   assert.equal(fns.psdCreatePromptForMode('describe', '  普通描述  '), '普通描述');
 });
 
-test('首轮生产环境未启用 region 时禁止回退到智能或发起请求', async () => {
+test('显式禁用开关时 region 仍禁止回退到智能或发起请求', async () => {
   const { state, context } = submitContext({ saveFail: false });
   context.psdCreateMode = 'region';
   const fns = loadFunctions(SUBMIT_FUNCTIONS, context);
@@ -353,24 +354,88 @@ test('首轮生产环境未启用 region 时禁止回退到智能或发起请求
   assert.deepEqual(state.toasts, ['smart.psd.region.offlineOnly']);
 });
 
-test('setPsdCreateMode 拒绝启用未开放的 region 入口', () => {
-  const fake = () => ({ classList: { toggle() {} }, setAttribute() {}, focus() {} });
+test('setPsdCreateMode 在单框实验启用时连接三模式、视图同步与运行按钮状态', () => {
+  const fakeButton = () => {
+    const classes = new Set();
+    const attrs = {};
+    return {
+      classes, attrs,
+      classList: { toggle(name, on) { if (on) classes.add(name); else classes.delete(name); } },
+      setAttribute(name, value) { attrs[name] = String(value); },
+      focusCount: 0,
+      focus() { this.focusCount += 1; },
+    };
+  };
+  const calls = [];
+  const controller = {
+    setActive(value) { calls.push(`active:${value}`); },
+    syncViewFromRenderedImage() { calls.push('syncView'); },
+    refresh() { calls.push('refresh'); },
+  };
+  const smart = fakeButton();
+  const describe = fakeButton();
+  const region = fakeButton();
+  const promptInput = { disabled: true, focusCount: 0, focus() { this.focusCount += 1; } };
   const context = {
     console, JSON, Date, Math, Promise, Error, String, Number, Object, Array,
-    PSD_REGION_PROTOTYPE_ENABLED: false,
+    PSD_REGION_PROTOTYPE_ENABLED: true,
     psdCreateMode: 'smart',
-    psdCreateModeSmartButton: fake(),
-    psdCreateModeDescribeButton: fake(),
+    ensurePsdRegionController: () => controller,
+    psdRegionController: controller,
+    psdPreviewState: { pan: null },
+    psdPreviewSyncFromRenderedImage: () => calls.push('syncMain'),
+    psdCreateStage: { classList: { remove() {} } },
+    psdCreateRunButton: { disabled: true },
+    psdCreateModeSmartButton: smart,
+    psdCreateModeDescribeButton: describe,
+    psdCreateModeRegionButton: region,
     psdCreatePromptField: { hidden: true },
-    psdCreatePromptInput: { disabled: true, focus() {} },
+    psdCreatePromptInput: promptInput,
   };
   const fns = loadFunctions(['psdCreateNormalizeMode', 'setPsdCreateMode'], context);
-  assert.equal(fns.setPsdCreateMode('region'), false);
-  assert.equal(context.psdCreateMode, 'smart');
+  fns.setPsdCreateMode('region', false);
+  assert.equal(context.psdCreateMode, 'region');
+  assert.deepEqual(calls, ['syncView', 'active:true']);
+  assert.equal(smart.classes.has('active'), false);
+  assert.equal(describe.classes.has('active'), false);
+  assert.equal(region.classes.has('active'), true);
+  assert.equal(smart.attrs['aria-pressed'], 'false');
+  assert.equal(describe.attrs['aria-pressed'], 'false');
+  assert.equal(region.attrs['aria-pressed'], 'true');
+  assert.equal(context.psdCreatePromptField.hidden, true);
+  assert.equal(promptInput.disabled, true);
+
   fns.setPsdCreateMode('describe', false);
   assert.equal(context.psdCreateMode, 'describe');
+  assert.deepEqual(calls.slice(-2), ['active:false', 'syncMain']);
+  assert.equal(context.psdCreateRunButton.disabled, false);
+  assert.equal(context.psdCreatePromptField.hidden, false);
+  assert.equal(promptInput.disabled, false);
+  assert.equal(describe.classes.has('active'), true);
+  assert.equal(region.classes.has('active'), false);
+
   fns.setPsdCreateMode('smart', false);
   assert.equal(context.psdCreateMode, 'smart');
+  assert.equal(smart.classes.has('active'), true);
+  assert.equal(describe.classes.has('active'), false);
+  assert.equal(context.psdCreateRunButton.disabled, false);
+
+  fns.setPsdCreateMode('region');
+  assert.equal(region.focusCount, 1);
+  assert.deepEqual(calls.slice(-2), ['syncView', 'active:true']);
+  fns.setPsdCreateMode('smart');
+  assert.equal(smart.focusCount, 1);
+  assert.deepEqual(calls.slice(-2), ['active:false', 'syncMain']);
+  fns.setPsdCreateMode('describe');
+  assert.equal(promptInput.focusCount, 1);
+
+  const disabledContext = {
+    console, JSON, Date, Math, Promise, Error, String, Number, Object, Array,
+    PSD_REGION_PROTOTYPE_ENABLED: false, psdCreateMode: 'smart',
+  };
+  const disabledFns = loadFunctions(['psdCreateNormalizeMode', 'setPsdCreateMode'], disabledContext);
+  assert.equal(disabledFns.setPsdCreateMode('region'), false);
+  assert.equal(disabledContext.psdCreateMode, 'smart');
 });
 
 test('成功提交只创建一个结果节点，不因测试替身重复计数', async () => {
