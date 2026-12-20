@@ -196,5 +196,67 @@ class ApplySpecTest(unittest.TestCase):
             probe.apply_text_spec(self._tysh(), old_text="OTHER", new_text="X")
 
 
+FONT = Path("C:/Windows/Fonts/arial.ttf")
+
+
+@unittest.skipUnless(FONT.is_file(), "Arial not available")
+class RenderChannelTest(unittest.TestCase):
+    def _psd(self, text="JACKPOT"):
+        Path("rh-output").mkdir(exist_ok=True)
+        path = Path("rh-output/p5c-render-in.psd")
+        path.write_bytes(build_psd(build_tysh(text)))
+        return path
+
+    def test_render_text_layer_alpha_only_where_glyphs_are(self):
+        from PIL import Image
+        image = probe.render_text_layer(
+            "AB", font_path=FONT, size_px=48, rgb=(255, 0, 0),
+            baseline=(20, 80), canvas=(200, 120),
+        )
+        self.assertEqual(image.size, (200, 120))
+        self.assertEqual(image.mode, "RGBA")
+        alpha = image.getchannel("A")
+        self.assertEqual(alpha.getbbox() is not None, True)
+        # 远离基线处应完全透明
+        self.assertEqual(alpha.getpixel((190, 5)), 0)
+        # 文字颜色分量：R 高、G/B 为 0
+        red = image.getchannel("R")
+        self.assertGreater(red.getextrema()[1], 200)
+        self.assertEqual(image.getchannel("G").getextrema()[1], 0)
+
+    def test_replace_channels_uses_alpha_then_rgb_order(self):
+        parsed = probe.parse_psd(self._psd())
+        image = probe.render_text_layer(
+            "AB", font_path=FONT, size_px=48, rgb=(0, 255, 0),
+            baseline=(20, 150), canvas=(parsed["width"], parsed["height"]),
+        )
+        probe.replace_text_layer_pixels(parsed, image)
+        layer = parsed["layers"][-1]
+        self.assertEqual([cid for cid, _ in layer["chans"]], [-1, 0, 1, 2])
+        self.assertEqual(layer["rect"], (0, 0, parsed["height"], parsed["width"]))
+        blobs = parsed["channel_blobs"][-1]
+        alpha = image.split()[3].tobytes()
+        red = image.split()[0].tobytes()
+        self.assertEqual(blobs[0][2:], alpha)   # 通道 -1 = 透明度
+        self.assertEqual(blobs[1][2:], red)     # 通道 0 = R
+
+    def test_build_text_psd_rewrites_text_and_composite(self):
+        Path("rh-output").mkdir(exist_ok=True)
+        dst = Path("rh-output/p5c-render-out.psd")
+        try:
+            info = probe.build_text_psd(
+                self._psd(), dst, old_text="JACKPOT", new_text="NEW",
+                size=36, rgb=(10, 20, 30), position=(20, 120), font_path=FONT,
+            )
+            self.assertEqual(info["hits"], 2)
+            data = dst.read_bytes()
+            self.assertIn("NEW".encode("utf-16-be"), data)
+            parsed = probe.parse_psd(dst)
+            self.assertEqual(len(parsed["image_data"]), 2 + parsed["width"] * parsed["height"] * 4)
+        finally:
+            dst.unlink(missing_ok=True)
+            Path("rh-output/p5c-render-in.psd").unlink(missing_ok=True)
+
+
 if __name__ == "__main__":
     unittest.main()

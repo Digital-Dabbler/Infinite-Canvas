@@ -341,6 +341,96 @@ def rewrite_file_spec(
     return hits_total
 
 
+def render_text_layer(
+    text: str,
+    *,
+    font_path: str | Path,
+    size_px: float,
+    rgb: Tuple[int, int, int],
+    baseline: Tuple[float, float],
+    canvas: Tuple[int, int],
+) -> "object":
+    """用 Pillow 把单行/多行文字渲染成整幅 RGBA 图，供写入文字层通道。
+
+    只依赖 Pillow；字体缺失或不支持某些字符时由调用方决定是否降级为像素层。
+    """
+    from PIL import Image, ImageDraw, ImageFont
+
+    width, height = int(canvas[0]), int(canvas[1])
+    image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    font = ImageFont.truetype(str(font_path), int(round(float(size_px))))
+    draw = ImageDraw.Draw(image)
+    x, y = float(baseline[0]), float(baseline[1])
+    fill = (int(rgb[0]), int(rgb[1]), int(rgb[2]), 255)
+    for index, line in enumerate(str(text).replace("\r\n", "\r").replace("\n", "\r").split("\r")):
+        draw.text((x, y + index * float(size_px) * 1.2), line, font=font, fill=fill, anchor="ls")
+    return image
+
+
+def _channel_block(plane: "object") -> bytes:
+    """PSD 图层通道：u16 压缩方式(0=Raw) + 逐行像素。"""
+    width, height = plane.size
+    raw = plane.tobytes()
+    return struct.pack(">H", 0) + raw
+
+
+def replace_text_layer_pixels(
+    parsed: Dict[str, Any],
+    image: "object",
+    *,
+    layer_index: int = -1,
+) -> None:
+    """把文字层的 4 个通道替换为渲染图的 RGBA，并把图层矩形扩到整幅画布。"""
+    layers = parsed["layers"]
+    target = layer_index if layer_index >= 0 else len(layers) - 1
+    layer = layers[target]
+    width, height = image.size
+    if parsed["width"] != width or parsed["height"] != height:
+        raise ValueError("render size must equal canvas size")
+    red, green, blue, alpha = image.split()  # PIL 的 split 顺序是 R,G,B,A
+    ids = [-1, 0, 1, 2]                       # 通道 id：-1=透明度，0/1/2=R/G/B
+    blobs = [_channel_block(plane) for plane in (alpha, red, green, blue)]
+    layer["rect"] = (0, 0, 0, 0)
+    layer["rect"] = (0, 0, height, width)
+    layer["chans"] = [(cid, len(blob)) for cid, blob in zip(ids, blobs)]
+    parsed["channel_blobs"][target] = blobs
+
+
+def build_text_psd(
+    template: str | Path,
+    dst: str | Path,
+    *,
+    old_text: str,
+    new_text: str,
+    size: float,
+    rgb: Tuple[int, int, int],
+    position: Tuple[float, float],
+    font_path: str | Path,
+) -> Dict[str, Any]:
+    """文字对象与像素一起写出：TySh 参数化 + 图层通道重新渲染。"""
+    parsed = parse_psd(template)
+    hits = 0
+    for layer in parsed["layers"]:
+        for info in layer["infos"]:
+            if info["key"] == b"TySh":
+                info["data"], hits = apply_text_spec(
+                    info["data"], old_text=old_text, new_text=new_text,
+                    size=size, rgb=rgb, position=position,
+                )
+    image = render_text_layer(
+        new_text, font_path=font_path, size_px=size, rgb=rgb,
+        baseline=position, canvas=(parsed["width"], parsed["height"]),
+    )
+    replace_text_layer_pixels(parsed, image)
+    # 合并预览也按新像素重算，避免导出的 PNG 仍是模板旧图
+    red, green, blue, alpha = image.split()
+    flat = b"".join(plane.tobytes() for plane in (red, green, blue, alpha))
+    parsed["image_data"] = struct.pack(">H", 0) + flat
+    data, _ = rebuild_with_text(parsed, "\u0000noop\u0000", "\u0000noop\u0000")
+    Path(dst).write_bytes(data)
+    return {"hits": hits, "bytes": len(data), "width": parsed["width"], "height": parsed["height"]}
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="替换 PSD 文字层文本并删除 Txt2 缓存（离线探针）")
     parser.add_argument("--in", dest="src", required=True)
