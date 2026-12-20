@@ -23,7 +23,21 @@ def build_tysh(text: str) -> bytes:
     blob += struct.pack(">I", 1) + "TxLr".encode("utf-16-be")
     blob += struct.pack(">I", 1)
     blob += "Txt ".encode("utf-16-be") + b"TEXT" + struct.pack(">I", len(text) + 1) + encoded + b"\x00\x00"
-    engine = b"<<\n\t/EngineDict\n\t<<\n\t\t/Editor\n\t\t<<\n\t\t\t/Text (" + b"\xfe\xff" + encoded + b"\x00\x0d)\n\t\t>>\n\t>>\n>>"
+    engine = (
+        b"<<\n\t/EngineDict\n\t<<\n"
+        b"\t\t/Editor\n\t\t<<\n\t\t\t/Text (" + b"\xfe\xff" + encoded + b"\x00\x0d)\n\t\t>>\n"
+        b"\t\t/StyleRun\n\t\t<<\n\t\t\t/RunArray\n\t\t\t[\n\t\t\t\t<<\n"
+        b"\t\t\t\t\t/StyleSheet\n\t\t\t\t\t<<\n\t\t\t\t\t\t/StyleSheetData\n\t\t\t\t\t\t<<\n"
+        b"\t\t\t\t\t\t\t/Font 0\n\t\t\t\t\t\t\t/FontSize 48.0\n"
+        b"\t\t\t\t\t\t\t/FillColor\n\t\t\t\t\t\t\t<<\n\t\t\t\t\t\t\t\t/Type 1\n"
+        b"\t\t\t\t\t\t\t\t/Values [ 1.0 1.0 .83529 .2902 ]\n\t\t\t\t\t\t\t>>\n"
+        b"\t\t\t\t\t\t>>\n\t\t\t\t\t>>\n\t\t\t\t>>\n\t\t\t]\n"
+        b"\t\t\t/RunLengthArray [ " + str(len(text) + 1).encode() + b" ]\n\t\t>>\n"
+        b"\t\t/DocumentResources\n\t\t<<\n\t\t\t/StyleSheet\n\t\t\t<<\n\t\t\t\t/StyleSheetData\n\t\t\t\t<<\n"
+        b"\t\t\t\t\t/FillColor\n\t\t\t\t\t<<\n\t\t\t\t\t\t/Type 1\n"
+        b"\t\t\t\t\t\t/Values [ 1.0 0.0 0.0 0.0 ]\n\t\t\t\t\t>>\n"
+        b"\t\t\t\t>>\n\t\t\t>>\n\t\t>>\n\t>>\n>>"
+    )
     blob += "EngineData".encode("utf-16-be") + b"tdta" + struct.pack(">I", len(engine)) + engine
     return bytes(blob)
 
@@ -136,6 +150,50 @@ class RebuildFileTest(unittest.TestCase):
         finally:
             src.unlink(missing_ok=True)
             dst.unlink(missing_ok=True)
+
+
+class ApplySpecTest(unittest.TestCase):
+    def _tysh(self, text="JACKPOT"):
+        return build_tysh(text)
+
+    def test_apply_spec_changes_text_size_color_position(self):
+        blob = self._tysh()
+        out, hits = probe.apply_text_spec(
+            blob, old_text="JACKPOT", new_text="HELLO WORLD",
+            size=72, rgb=(255, 0, 0), position=(100, 400),
+        )
+        self.assertEqual(hits, 2)
+        self.assertEqual(len(out) % 2, 0)
+        engine = out[out.find(b"tdta") + 8:]
+        self.assertIn(b"/FontSize 72.0", engine)
+        self.assertIn(b"1.0000 0.0000 0.0000", engine)
+        self.assertIn(b"/RunLengthArray [ 12 ]", engine)
+        self.assertEqual(struct.unpack_from(">6d", out, 2)[4:], (100.0, 400.0))
+
+    def test_apply_spec_pads_odd_length_to_even(self):
+        blob = self._tysh()
+        out, _ = probe.apply_text_spec(blob, old_text="JACKPOT", new_text="A", size=12, rgb=(0, 0, 255))
+        self.assertEqual(len(out) % 2, 0)
+
+    def test_apply_spec_keeps_decimals_for_integer_colors(self):
+        blob = self._tysh()
+        out, _ = probe.apply_text_spec(blob, old_text="JACKPOT", new_text="RED", rgb=(255, 0, 0))
+        segment = out[out.find(b"/Values ["):out.find(b"]", out.find(b"/Values ["))]
+        self.assertNotIn(b" 1 ", segment)
+        self.assertIn(b"1.0000", segment)
+
+    def test_apply_spec_only_touches_first_fill_color(self):
+        blob = build_tysh("JACKPOT")
+        engine = blob[blob.find(b"tdta") + 8:]
+        defaults = engine.count(b"/Values [")
+        self.assertGreaterEqual(defaults, 1)
+        out, _ = probe.apply_text_spec(blob, old_text="JACKPOT", new_text="X", rgb=(0, 255, 0))
+        out_engine = out[out.find(b"tdta") + 8:]
+        self.assertIn(b"0.0000 1.0000 0.0000", out_engine)
+
+    def test_apply_spec_rejects_mismatched_old_text(self):
+        with self.assertRaises(RuntimeError):
+            probe.apply_text_spec(self._tysh(), old_text="OTHER", new_text="X")
 
 
 if __name__ == "__main__":

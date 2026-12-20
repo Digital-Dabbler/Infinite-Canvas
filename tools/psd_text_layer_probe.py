@@ -85,6 +85,21 @@ def patch_tysh_text(blob: bytes, old: str, new: str) -> Tuple[bytes, int]:
     return bytes(data), hits
 
 
+def ensure_even_tysh(blob: bytes) -> bytes:
+    """Photoshop 拒绝奇数长度的 TySh 附加块；必要时在 EngineData 末尾补一个空格。"""
+    if len(blob) % 2 == 0:
+        return blob
+    data = bytearray(blob)
+    at = data.find(b"tdta")
+    if at < 0:
+        return blob
+    length_at = at + 4
+    length = struct.unpack_from(">I", data, length_at)[0]
+    data[length_at + 4 + length:length_at + 4 + length] = b" "
+    struct.pack_into(">I", data, length_at, length + 1)
+    return bytes(data)
+
+
 def parse_psd(path: str | Path) -> Dict[str, Any]:
     """解析出重建所需的分段；只覆盖本项目会用到的字段。"""
     b = Path(path).read_bytes()
@@ -177,6 +192,7 @@ def parse_psd(path: str | Path) -> Dict[str, Any]:
         "header": header, "color": color, "ir": ir, "layers": layers,
         "channel_blobs": channel_blobs, "global_mask": global_mask,
         "tail_blocks": tail_blocks, "tail_rest": tail_raw[tp:],
+        "image_data": b[lm_start + lm_len:],
         "width": width, "height": height, "channels": channels, "depth": depth, "mode": mode,
     }
 
@@ -192,6 +208,7 @@ def rebuild_with_text(parsed: Dict[str, Any], old: str, new: str, drop_txt2: boo
             if info["key"] == b"TySh":
                 data, hits = patch_tysh_text(data, old, new)
                 hits_total += hits
+                data = ensure_even_tysh(data)
             infos.append({**info, "data": data})
         extra = struct.pack(">I", layer["mask_len"]) + layer["mask"]
         extra += struct.pack(">I", layer["br_len"]) + layer["br"]
@@ -228,6 +245,7 @@ def rebuild_with_text(parsed: Dict[str, Any], old: str, new: str, drop_txt2: boo
     out += struct.pack(">I", len(parsed["color"])) + parsed["color"]
     out += struct.pack(">I", len(parsed["ir"])) + parsed["ir"]
     out += struct.pack(">I", len(section)) + section
+    out += parsed.get("image_data", b"")
     return out, hits_total
 
 
@@ -236,6 +254,91 @@ def rewrite_file(src: str | Path, dst: str | Path, old: str, new: str, drop_txt2
     data, hits = rebuild_with_text(parsed, old, new, drop_txt2=drop_txt2)
     Path(dst).write_bytes(data)
     return hits
+
+
+def apply_text_spec(
+    blob: bytes,
+    *,
+    old_text: str,
+    new_text: str,
+    size: Optional[float] = None,
+    rgb: Optional[Tuple[int, int, int]] = None,
+    position: Optional[Tuple[float, float]] = None,
+) -> Tuple[bytes, int]:
+    """按本机 Photoshop 26.10 实测规则改一份 TySh：文本 / 字号 / 颜色 / 位置。
+
+    规则（缺一不可，均为实测结论）：
+      1. 文本存在描述符 TEXT 与 EngineData 两处，长度前缀同步；
+      2. `/RunLengthArray` 必须等于新文本字符数 + 1（结尾 CR）；
+      3. 只改**第一处** `/FillColor`（样式运行级）；改默认级会退回黑色；
+      4. 颜色数字必须带小数点（"1.0000"），写成整数会被丢弃；
+      5. TySh 附加块长度必须为偶数，否则 Photoshop 直接拒绝打开；
+      6. 调用方仍需删除 `Txt2` 缓存。
+    """
+    import re
+
+    data, hits = patch_tysh_text(blob, old_text, new_text)
+    if hits != 2:
+        raise RuntimeError(f"expected 2 text copies, patched {hits}")
+    buf = bytearray(data)
+    at = buf.find(b"tdta")
+    if at < 0:
+        raise RuntimeError("EngineData missing")
+    start = at + 8
+    length = struct.unpack_from(">I", buf, start - 4)[0]
+    engine = bytes(buf[start:start + length])
+
+    if size is not None or rgb is not None:
+        run = re.search(rb"/RunLengthArray \[ (\d+) \]", engine)
+        if not run:
+            raise RuntimeError("RunLengthArray missing")
+        engine = engine[:run.start()] + f"/RunLengthArray [ {len(new_text) + 1} ]".encode() + engine[run.end():]
+    if size is not None:
+        marker = b"/FontSize "
+        size_at = engine.find(marker) + len(marker)
+        end = size_at
+        while engine[end:end + 1] in b"0123456789.":
+            end += 1
+        engine = engine[:size_at] + f"{float(size):.1f}".encode() + engine[end:]
+    if rgb is not None:
+        r, g, b = (max(0.0, min(1.0, float(v) / 255.0)) for v in rgb)
+        segment = f" 1.0 {r:.4f} {g:.4f} {b:.4f}"
+        color_at = engine.find(b"/FillColor")
+        vs = engine.find(b"/Values [", color_at) + len(b"/Values [")
+        ve = engine.find(b"]", vs)
+        engine = engine[:vs] + segment.encode() + engine[ve:]
+    if len(engine) % 2:
+        engine += b" "
+    buf[start - 4:start + length] = struct.pack(">I", len(engine)) + engine
+    if position is not None:
+        struct.pack_into(">6d", buf, 2, 1.0, 0.0, 0.0, 1.0, float(position[0]), float(position[1]))
+    return ensure_even_tysh(bytes(buf)), hits
+
+
+def rewrite_file_spec(
+    src: str | Path,
+    dst: str | Path,
+    *,
+    old_text: str,
+    new_text: str,
+    size: Optional[float] = None,
+    rgb: Optional[Tuple[int, int, int]] = None,
+    position: Optional[Tuple[float, float]] = None,
+) -> int:
+    """按参数写出一份新 PSD（删除 Txt2 缓存）。"""
+    parsed = parse_psd(src)
+    hits_total = 0
+    for layer in parsed["layers"]:
+        for info in layer["infos"]:
+            if info["key"] == b"TySh":
+                info["data"], hits = apply_text_spec(
+                    info["data"], old_text=old_text, new_text=new_text,
+                    size=size, rgb=rgb, position=position,
+                )
+                hits_total += hits
+    data, _ = rebuild_with_text(parsed, "\u0000noop\u0000", "\u0000noop\u0000")
+    Path(dst).write_bytes(data)
+    return hits_total
 
 
 def main(argv: Optional[List[str]] = None) -> int:
