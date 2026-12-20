@@ -1,0 +1,142 @@
+# -*- coding: utf-8 -*-
+"""P5-C 文字层探针的离线测试：只验证字节修补与结构重建，不依赖 Photoshop。"""
+from __future__ import annotations
+
+import struct
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools import psd_text_layer_probe as probe  # noqa: E402
+
+
+def build_tysh(text: str) -> bytes:
+    """按 Photoshop 26 的实际布局拼一个最小 TySh：描述符 TEXT + EngineData /Text。"""
+    encoded = text.encode("utf-16-be")
+    blob = bytearray()
+    blob += struct.pack(">H", 1)
+    blob += struct.pack(">6d", 1.0, 0.0, 0.0, 1.0, 300.0, 200.0)
+    blob += struct.pack(">H", 50)
+    blob += struct.pack(">I", 16)
+    blob += struct.pack(">I", 1) + "TxLr".encode("utf-16-be")
+    blob += struct.pack(">I", 1)
+    blob += "Txt ".encode("utf-16-be") + b"TEXT" + struct.pack(">I", len(text) + 1) + encoded + b"\x00\x00"
+    engine = b"<<\n\t/EngineDict\n\t<<\n\t\t/Editor\n\t\t<<\n\t\t\t/Text (" + b"\xfe\xff" + encoded + b"\x00\x0d)\n\t\t>>\n\t>>\n>>"
+    blob += "EngineData".encode("utf-16-be") + b"tdta" + struct.pack(">I", len(engine)) + engine
+    return bytes(blob)
+
+
+def build_psd(tysh: bytes, txt2: bytes | None = None) -> bytes:
+    """最小可被本探针解析的 PSD：1 个文字层，4 个零长度通道。"""
+    rect = struct.pack(">4i", 165, 301, 201, 521)
+    channels = struct.pack(">H", 4) + b"".join(struct.pack(">hI", cid, 0) for cid in (-1, 0, 1, 2))
+    blend = b"8BIMnorm" + bytes([255, 0, 8, 0])
+    infos = b""
+    for key, data in ((b"TySh", tysh), (b"luni", b"\x00\x00\x00\x07" + "JACKPOT".encode("utf-16-be"))):
+        infos += b"8BIM" + key + struct.pack(">I", len(data)) + data + (b"\x00" if len(data) % 2 else b"")
+    name = b"\x07JACKPOT" + b"\x00" * 0
+    name += b"\x00" * ((4 - ((1 + 7) % 4)) % 4)
+    extra = struct.pack(">I", 0) + struct.pack(">I", 0) + name + infos
+    record = rect + channels + blend + struct.pack(">I", len(extra)) + extra
+    layer_info = struct.pack(">H", (1 << 16) - 1) + record
+    layer_info += b"\x00" * ((-len(layer_info)) % 4)
+    tail = struct.pack(">I", 0)
+    if txt2 is not None:
+        tail += b"8BIM" + b"Txt2" + struct.pack(">I", len(txt2)) + txt2 + (b"\x00" if len(txt2) % 2 else b"")
+    section = struct.pack(">I", len(layer_info)) + layer_info + tail
+    section += b"\x00" * ((-len(section)) % 4)
+    header = b"8BPS" + struct.pack(">H", 1) + b"\x00" * 6 + struct.pack(">HIIHH", 4, 201, 521, 8, 3)
+    return header + struct.pack(">I", 0) + struct.pack(">I", 0) + struct.pack(">I", len(section)) + section
+
+
+class PatchTyShTest(unittest.TestCase):
+    def test_replaces_descriptor_and_engine_text_with_lengths(self):
+        blob = build_tysh("JACKPOT")
+        patched, hits = probe.patch_tysh_text(blob, "JACKPOT", "HELLO EDITED TEXT")
+        self.assertEqual(hits, 2)
+        self.assertIn("HELLO EDITED TEXT".encode("utf-16-be"), patched)
+        self.assertNotIn("JACKPOT".encode("utf-16-be"), patched)
+        # 描述符字符数包含结尾 NUL
+        idx = patched.find(b"TEXT") + 4
+        self.assertEqual(struct.unpack_from(">I", patched, idx)[0], len("HELLO EDITED TEXT") + 1)
+        # EngineData 的 tdta 长度随文本变化
+        t = patched.find(b"tdta") + 4
+        engine_len = struct.unpack_from(">I", patched, t)[0]
+        start = patched.find(b"/Text (") - 0
+        self.assertGreater(engine_len, 0)
+        self.assertLessEqual(engine_len, len(patched))
+        self.assertTrue(patched[start:].startswith(b"/Text ("))
+
+    def test_preserves_cr_terminator_and_bom(self):
+        blob = build_tysh("JACKPOT")
+        patched, _ = probe.patch_tysh_text(blob, "JACKPOT", "新文本 ABC")
+        start = patched.find(b"/Text (") + len(b"/Text (")
+        close = patched.find(b")", start)
+        inner = patched[start:close]
+        self.assertTrue(inner.startswith(b"\xfe\xff"))
+        self.assertTrue(inner.endswith(b"\x00\x0d"))
+
+    def test_untouched_when_text_does_not_match(self):
+        blob = build_tysh("JACKPOT")
+        patched, hits = probe.patch_tysh_text(blob, "OTHER", "X")
+        self.assertEqual(hits, 0)
+        self.assertEqual(patched, blob)
+
+    def test_equal_length_swap_keeps_size(self):
+        blob = build_tysh("JACKPOT")
+        patched, hits = probe.patch_tysh_text(blob, "JACKPOT", "WELCOME")
+        self.assertEqual(hits, 2)
+        self.assertEqual(len(patched), len(blob))
+
+    def test_rejects_empty_old(self):
+        with self.assertRaises(ValueError):
+            probe.patch_tysh_text(build_tysh("A"), "", "B")
+
+
+class RebuildFileTest(unittest.TestCase):
+    def test_rebuild_roundtrip_drops_txt2_and_keeps_structure(self):
+        tysh = build_tysh("JACKPOT")
+        txt2 = build_tysh("JACKPOT") * 2
+        psd = build_psd(tysh, txt2)
+        Path("rh-output").mkdir(exist_ok=True)
+        src = Path("rh-output/p5c-probe-test-in.psd")
+        dst = Path("rh-output/p5c-probe-test-out.psd")
+        src.write_bytes(psd)
+        try:
+            hits = probe.rewrite_file(src, dst, "JACKPOT", "HELLO EDITED TEXT")
+            # 删除 Txt2 时只统计 TySh 内的两份文本
+            self.assertEqual(hits, 2)
+            out = dst.read_bytes()
+            self.assertNotIn(b"Txt2", out)
+            # 图层名（pascal + luni）保留旧名，只有文本对象被替换
+            self.assertEqual(out.count("JACKPOT".encode("utf-16-be")), 1)
+            self.assertEqual(out.count("HELLO EDITED TEXT".encode("utf-16-be")), 2)
+            parsed = probe.parse_psd(dst)
+            self.assertEqual(parsed["width"], 521)
+            self.assertEqual(parsed["height"], 201)
+            self.assertEqual(len(parsed["layers"]), 1)
+            self.assertEqual(parsed["tail_blocks"], [])
+            self.assertIn("HELLO EDITED TEXT".encode("utf-16-be"), out)
+        finally:
+            src.unlink(missing_ok=True)
+            dst.unlink(missing_ok=True)
+
+    def test_keep_txt2_when_requested(self):
+        tysh = build_tysh("JACKPOT")
+        psd = build_psd(tysh, build_tysh("JACKPOT"))
+        src = Path("rh-output/p5c-keep-in.psd")
+        dst = Path("rh-output/p5c-keep-out.psd")
+        Path("rh-output").mkdir(exist_ok=True)
+        src.write_bytes(psd)
+        try:
+            probe.rewrite_file(src, dst, "JACKPOT", "ZZZ", drop_txt2=False)
+            self.assertIn(b"Txt2", dst.read_bytes())
+        finally:
+            src.unlink(missing_ok=True)
+            dst.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
