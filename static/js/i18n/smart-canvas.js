@@ -968,6 +968,37 @@
         ,"smart.psd.modeGroup": { zh: "拆分模式", en: "Split mode" }
         ,"smart.psd.modeSmart": { zh: "智能拆分", en: "Smart Split" }
         ,"smart.psd.modeDescribe": { zh: "按描述拆分", en: "Split by Description" }
+        ,"smart.psd.modeRegion": { zh: "框选拆分", en: "Box Split" }
+        ,"smart.psd.region.empty": { zh: "在图片上拖动框选，可补充拆分说明", en: "Drag on the image to draw a box, then optionally describe it" }
+        ,"smart.psd.region.thumbLabel": { zh: "已框选的区域", en: "Selected region" }
+        ,"smart.psd.region.redraw": { zh: "重画", en: "Redraw" }
+        ,"smart.psd.region.undo": { zh: "撤销", en: "Undo" }
+        ,"smart.psd.region.clear": { zh: "清空", en: "Clear" }
+        ,"smart.psd.region.promptLabel": { zh: "框选拆分说明", en: "Box split instructions" }
+        ,"smart.psd.region.promptPlaceholder": { zh: "可选填框内要拆出的对象；留空时优先提取框中心主体。", en: "Optional: list objects inside the box; leave blank to focus on the center subject." }
+        ,"smart.psd.region.listPlaceholder": { zh: "每行填一个对象，例如：\n鲤鱼\nK\n仙鹤\n福娃", en: "One object per line, for example:\nfish\nK\ncrane\ndoll" }
+        ,"smart.psd.region.listMode": { zh: "每行一个目标", en: "One target per line" }
+        ,"smart.psd.region.note": { zh: "位置只作 AI 引导，可能带出邻近内容。", en: "Position only guides the AI and may include nearby content." }
+        ,"smart.psd.region.previewSummary": { zh: "查看将发送的说明", en: "Preview prompt to send" }
+        ,"smart.psd.region.previewRun": { zh: "预览发送内容", en: "Preview" }
+        ,"smart.psd.region.offlineOnly": { zh: "当前为离线原型，不发送生成任务", en: "Offline prototype only — no generation request is sent" }
+        ,"smart.psd.region.required": { zh: "请先框选需要拆分的区域", en: "Draw a box to select a region first" }
+        ,"smart.psd.region.imageUnavailable": { zh: "图片尚未加载或加载失败，暂时无法框选", en: "The image is not loaded or failed to load; box selection is unavailable" }
+        ,"smart.psd.region.tooSmall": { zh: "选区太小，百分比无法区分，请放大选区", en: "The box is too small to express as percentages; draw a larger box" }
+        ,"smart.psd.region.invalidRect": { zh: "选区坐标无效，请重新框选", en: "The box has invalid bounds; draw it again" }
+        ,"smart.psd.region.listRequired": { zh: "清单模式至少填写一个目标，或取消清单模式", en: "Add at least one target or turn off list mode" }
+        ,"smart.psd.region.promptTooLong": { zh: "最终说明超出 {n} 字，请缩短描述或重画更大的区域", en: "The final prompt exceeds the limit by {n} characters; shorten it or draw a larger box" }
+        ,"smart.psd.region.maxImagesShort": { zh: "最大输出张数至少需要 {n} 张（含背景），当前为 {current} 张", en: "Maximum output images must be at least {n} including background; currently {current}" }
+        ,"smart.psd.region.maxImagesUnknown": { zh: "未自定义最大输出张数；将使用服务端默认，请确认足以容纳目标和背景", en: "Using the server default maximum; make sure it fits the targets and background" }
+        ,"smart.psd.region.freeCountHint": { zh: "自由描述不自动估算对象数量，请确认最大输出张数足够", en: "Free-form text is not counted; make sure the maximum output images is sufficient" }
+        ,"smart.psd.region.maxImagesInvalid": { zh: "自定义最大输出张数必须是 2–100 的整数", en: "Custom maximum output images must be an integer from 2 to 100" }
+        ,"smart.psd.region.dragging": { zh: "松开鼠标后确认当前选区", en: "Release the pointer to confirm the box" }
+        ,"smart.psd.region.redrawArmed": { zh: "在图片上拖动重画；按 Esc 取消并保留原选区", en: "Drag on the image to redraw; press Esc to keep the current box" }
+        ,"smart.psd.region.selectRegion": { zh: "选择选区", en: "Select region" }
+        ,"smart.psd.region.hasDescription": { zh: "已填写描述", en: "Has description" }
+        ,"smart.psd.region.remove": { zh: "删除选区", en: "Remove region" }
+        ,"smart.psd.region.stageLabel": { zh: "待拆分图片预览，框选模式", en: "Image to split, box selection mode" }
+        ,"smart.psd.region.activeStageLabel": { zh: "选区 {n}，方向键移动，Shift 加速，Delete 删除", en: "Region {n}; arrow keys move, Shift accelerates, Delete removes" }
         ,"smart.psd.describeRequired": { zh: "请填写拆分说明，或切换到智能拆分", en: "Enter split instructions or switch to Smart Split" }
         ,"smart.psd.promptTooLong": { zh: "拆分说明最多 2000 字", en: "Split instructions are limited to 2000 characters" }
         ,"smart.psd.settings": { zh: "输出设置", en: "Output settings" }

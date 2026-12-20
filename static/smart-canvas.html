@@ -280,11 +280,13 @@
                     <div id="psdCreateStage" class="psd-create-stage" aria-label="待拆分图片预览">
                         <img id="psdCreateImage" class="psd-create-image" alt="" draggable="false">
                         <span class="psd-create-stage-hint" data-i18n="smart.psd.stageHint">滚轮缩放 · 按住中键拖动 · 双击复位</span>
+                        <div id="psdCreateRegionLayer" class="psd-region-layer" aria-hidden="true" hidden></div>
                     </div>
                     <div class="psd-create-toolbar" role="toolbar" aria-label="图层拆分操作">
                         <div class="psd-toolbar-row">
                             <div id="psdCreateModeBar" class="psd-mode-bar" role="group" data-i18n-label="smart.psd.modeGroup" aria-label="拆分模式">
                                 <button id="psdCreateModeSmart" class="psd-mode-btn active" type="button" aria-pressed="true" aria-label="智能拆分" data-i18n-label="smart.psd.modeSmart"><i data-lucide="sparkles"></i><span data-i18n="smart.psd.modeSmart">智能拆分</span></button>
+                                <button id="psdCreateModeRegion" class="psd-mode-btn" type="button" aria-pressed="false" aria-label="框选拆分" data-i18n-label="smart.psd.modeRegion" hidden><i data-lucide="scan"></i><span data-i18n="smart.psd.modeRegion">框选拆分</span></button>
                                 <button id="psdCreateModeDescribe" class="psd-mode-btn" type="button" aria-pressed="false" aria-label="按描述拆分" data-i18n-label="smart.psd.modeDescribe"><i data-lucide="pencil"></i><span data-i18n="smart.psd.modeDescribe">按描述拆分</span></button>
                             </div>
                             <div class="psd-toolbar-right">
@@ -315,6 +317,32 @@
                                 </div>
                                 <button id="psdCreateRun" class="image-edit-btn primary" type="button"><i data-lucide="layers-3"></i><span data-i18n="smart.psd.start">开始拆分</span></button>
                             </div>
+                        </div>
+                        <div id="psdCreateRegionPanel" class="psd-region-panel" hidden>
+                            <div class="psd-region-strip">
+                                <div id="psdCreateRegionThumbnails" class="psd-region-thumbnails" role="list" aria-label="已框选的区域" data-i18n-label="smart.psd.region.thumbLabel"></div>
+                                <div class="psd-region-tools">
+                                    <button id="psdCreateRegionRedraw" class="psd-region-btn" type="button" data-i18n="smart.psd.region.redraw">重画</button>
+                                    <button id="psdCreateRegionUndo" class="psd-region-btn" type="button" data-i18n="smart.psd.region.undo">撤销</button>
+                                    <button id="psdCreateRegionClear" class="psd-region-btn" type="button" data-i18n="smart.psd.region.clear">清空</button>
+                                </div>
+                            </div>
+                            <p id="psdCreateRegionEmpty" class="psd-region-empty" data-i18n="smart.psd.region.empty">在图片上拖动框选，可补充拆分说明</p>
+                            <label id="psdCreateRegionInputWrap" class="psd-field psd-region-input" hidden>
+                                <textarea id="psdCreateRegionPrompt" rows="2" aria-label="框选拆分说明" data-i18n-label="smart.psd.region.promptLabel" placeholder="可选填框内要拆出的对象；留空时优先提取框中心主体。" data-i18n-placeholder="smart.psd.region.promptPlaceholder"></textarea>
+                            </label>
+                            <div id="psdCreateRegionControls" class="psd-region-controls" hidden>
+                                <label class="psd-region-list-option"><input id="psdCreateRegionListMode" type="checkbox"><span data-i18n="smart.psd.region.listMode">每行一个目标</span></label>
+                                <span id="psdCreateRegionCounter" class="psd-region-counter">0 / 2000</span>
+                            </div>
+                            <div class="psd-region-foot">
+                                <p id="psdCreateRegionNote" class="psd-region-note" data-i18n="smart.psd.region.note">位置只作 AI 引导，可能带出邻近内容。</p>
+                                <span id="psdCreateRegionWarning" class="psd-region-warning" role="status"></span>
+                            </div>
+                            <details id="psdCreateRegionPreviewDetails" class="psd-region-preview" hidden>
+                                <summary data-i18n="smart.psd.region.previewSummary">查看将发送的说明</summary>
+                                <pre id="psdCreateRegionPreviewText"></pre>
+                            </details>
                         </div>
                         <label id="psdCreatePromptField" class="psd-field" hidden>
                             <textarea id="psdCreatePrompt" rows="2" maxlength="2000" aria-label="拆分说明" data-i18n-label="smart.psd.promptLabel" placeholder="例如：把人物、背景、标题文字拆成独立图层" data-i18n-placeholder="smart.psd.promptPlaceholder"></textarea>
@@ -837,6 +865,8 @@
     <script src="/static/js/rh-model-names.js?v=2026.07.29.eb4b7effe3"></script>
     <script src="/static/js/rh-display-rules.js?v=2026.07.29.9530aa59b2"></script>
     <script src="/static/js/svg-layers.js?v=2026.07.29.45a01f9955"></script>
+    <script src="/static/js/psd-regions.js"></script>
+    <script src="/static/js/psd-region-view.js"></script>
     <script src="/static/js/smart-canvas.js?v=2026.07.29.6d86e5d07f"></script>
     <script src="/static/js/prompt-presets.js?v=2026.07.29.e2eb16f9c3"></script>
     <script src="/static/js/library-shared.js?v=2026.07.29.333f28f867"></script>

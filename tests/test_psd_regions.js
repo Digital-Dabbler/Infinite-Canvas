@@ -1,0 +1,356 @@
+// -*- coding: utf-8 -*-
+// P4 第一轮离线测试：直接加载生产选区纯逻辑模块，不启动服务、不联网、不生成。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+let R;
+try {
+  R = require('../static/js/psd-regions.js');
+} catch (error) {
+  R = null;
+}
+
+function regionApi() {
+  assert.ok(R, 'static/js/psd-regions.js must export the production API');
+  return R;
+}
+
+test('Q02 选区几何支持四向拖动、越界裁剪并拒绝非法输入', () => {
+  const api = regionApi();
+  const size = { width: 1600, height: 1000 };
+  const cases = [
+    [{ x: 420, y: 400 }, { x: 220, y: 240 }, [220, 240, 420, 400]],
+    [{ x: 220, y: 400 }, { x: 420, y: 240 }, [220, 240, 420, 400]],
+    [{ x: 420, y: 240 }, { x: 220, y: 400 }, [220, 240, 420, 400]],
+    [{ x: 220, y: 240 }, { x: 420, y: 400 }, [220, 240, 420, 400]],
+  ];
+  for (const [start, end, expected] of cases) {
+    assert.deepEqual(api.createDraftRect(start, end, size), expected);
+  }
+  assert.deepEqual(
+    api.createDraftRect({ x: -100, y: 90 }, { x: 1700, y: 1200 }, size),
+    [0, 90, 1600, 1000],
+  );
+  for (const [start, end] of [
+    [{ x: 10, y: 10 }, { x: 10, y: 50 }],
+    [{ x: 10, y: 10 }, { x: 50, y: 10 }],
+    [{ x: NaN, y: 1 }, { x: 5, y: 5 }],
+    [{ x: 0, y: 0 }, { x: Infinity, y: 5 }],
+    [{ x: '1', y: 1 }, { x: 5, y: 5 }],
+  ]) {
+    assert.equal(api.createDraftRect(start, end, size), null);
+  }
+});
+
+test('Q03 S1 三个选区百分比精确且极小框不会退化', () => {
+  const api = regionApi();
+  const size = { width: 1600, height: 1000 };
+  assert.deepEqual(api.regionPercents([200, 220, 440, 420], size), {
+    left: '12.5', right: '27.5', top: '22', bottom: '42',
+  });
+  assert.deepEqual(api.regionPercents([200, 220, 680, 620], size), {
+    left: '12.5', right: '42.5', top: '22', bottom: '62',
+  });
+  assert.deepEqual(api.regionPercents([1160, 220, 1400, 420], size), {
+    left: '72.5', right: '87.5', top: '22', bottom: '42',
+  });
+  assert.throws(() => api.regionPercents([0, 0, 0.5, 0.5], size), err => err.code === 'REGION_TOO_SMALL');
+  assert.throws(() => api.regionPercents([0, 0, 0, 5], size), err => err.code === 'REGION_INVALID');
+});
+
+test('Q04 图像缩放、平移与容器偏移下投影往返误差不超过一个原图像素', () => {
+  const api = regionApi();
+  const size = { width: 1600, height: 1000 };
+  const imageRect = { left: 137.5, top: 91.25, width: 640, height: 400 };
+  for (const scale of [0.5, 1, 2, 8]) {
+    for (const pan of [[0, 0], [37, -19], [-211.25, 442.5]]) {
+      const testRect = { left: 2 + pan[0] + 137.5 * scale, top: 1 + pan[1] + 91.25 * scale,
+        width: 1600 * scale * 0.4, height: 1000 * scale * 0.4 };
+      for (const source of [{ x: 200, y: 220 }, { x: 440, y: 420 }, { x: 1599.5, y: 0.25 }]) {
+        const client = api.sourceToClient(source, testRect, size);
+        const back = api.clientToSource(client, testRect, size);
+        assert.ok(Math.abs(back.x - source.x) <= 1);
+        assert.ok(Math.abs(back.y - source.y) <= 1);
+      }
+      const projected = api.projectRect([200, 220, 440, 420], testRect, size);
+      const restored = api.clientToSource({ x: projected.left, y: projected.top }, testRect, size);
+      assert.ok(Math.abs(restored.x - 200) <= 1);
+      assert.ok(Math.abs(restored.y - 220) <= 1);
+    }
+  }
+  assert.ok(api.sourceToClient({ x: 200, y: 220 }, imageRect, size).x > imageRect.left);
+});
+
+test('Q05 移动钳制不改变宽高，四角缩放可越界翻转且拒绝过小', () => {
+  const api = regionApi();
+  const size = { width: 1600, height: 1000 };
+  const rect = [100, 100, 300, 250];
+  assert.deepEqual(api.moveRect(rect, -1000, 0, size), [0, 100, 200, 250]);
+  assert.deepEqual(api.moveRect(rect, 5000, 5000, size), [1400, 850, 1600, 1000]);
+  assert.equal(api.rectWidth(api.moveRect(rect, 777, 444, size)), 200);
+  assert.equal(api.rectHeight(api.moveRect(rect, 777, 444, size)), 150);
+
+  assert.deepEqual(api.resizeRect(rect, 'se', { x: 500, y: 500 }, size), [100, 100, 500, 500]);
+  assert.deepEqual(api.resizeRect(rect, 'nw', { x: 50, y: 60 }, size), [50, 60, 300, 250]);
+  assert.deepEqual(api.resizeRect(rect, 'ne', { x: 500, y: 50 }, size), [100, 50, 500, 250]);
+  assert.deepEqual(api.resizeRect(rect, 'sw', { x: 50, y: 500 }, size), [50, 100, 300, 500]);
+  assert.deepEqual(api.resizeRect(rect, 'se', { x: 50, y: 50 }, size), [50, 50, 100, 100]);
+  assert.deepEqual(api.resizeRect(rect, 'se', { x: 5000, y: 5000 }, size), [100, 100, 1600, 1000]);
+  assert.equal(api.resizeRect(rect, 'se', { x: 100, y: 100 }, size), null);
+  assert.equal(api.resizeRect(rect, 'xx', { x: 200, y: 200 }, size), null);
+});
+
+test('Q06 空状态拒绝提交，有效选区通过基础校验', () => {
+  const api = regionApi();
+  const empty = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 1 });
+  assert.equal(api.validateSubmission(empty).ok, false);
+  assert.equal(api.validateSubmission(empty).errorKey, 'smart.psd.region.required');
+  assert.throws(() => api.createState({ imageWidth: 0, imageHeight: 1000 }));
+  let state = api.beginDraw(empty, { x: 200, y: 220 });
+  state = api.updateGesture(state, { x: 440, y: 420 });
+  state = api.commitGesture(state);
+  assert.equal(state.regions.length, 1);
+  assert.equal(api.validateSubmission(state).ok, true);
+});
+
+test('Q07 重画成功前保留旧框，取消不改几何和草稿', () => {
+  const api = regionApi();
+  let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 1 });
+  state = api.beginDraw(state, { x: 200, y: 220 });
+  state = api.updateGesture(state, { x: 440, y: 420 });
+  state = api.commitGesture(state);
+  const id = state.activeId;
+  state = api.setDescription(state, '只提取左侧主体');
+  const historyBefore = state.history.length;
+  state = api.armRedraw(state);
+  assert.equal(state.redrawArmed, true);
+  state = api.beginDraw(state, { x: 300, y: 300 });
+  state = api.updateGesture(state, { x: 500, y: 500 });
+  state = api.cancelGesture(state);
+  assert.deepEqual(state.regions[0].rect, [200, 220, 440, 420]);
+  assert.equal(state.regions[0].description, '只提取左侧主体');
+  assert.equal(state.regions[0].id, id);
+  assert.equal(state.history.length, historyBefore);
+  assert.equal(state.redrawArmed, false);
+
+  state = api.armRedraw(state);
+  state = api.beginDraw(state, { x: 300, y: 300 });
+  state = api.updateGesture(state, { x: 520, y: 520 });
+  state = api.commitGesture(state);
+  assert.deepEqual(state.regions[0].rect, [300, 300, 520, 520]);
+  assert.equal(state.regions[0].description, '只提取左侧主体');
+  assert.equal(state.regions[0].id, id);
+  assert.equal(state.regions[0].ordinal, 1);
+  assert.equal(state.regions.length, 1);
+  assert.equal(state.history.length, historyBefore + 1);
+  const historyAfterRedraw = state.history.length;
+  state = api.armRedraw(state);
+  state = api.beginDraw(state, { x: 300, y: 300 });
+  state = api.updateGesture(state, { x: 520, y: 520 });
+  state = api.commitGesture(state);
+  assert.equal(state.history.length, historyAfterRedraw);
+  assert.deepEqual(state.regions[0].rect, [300, 300, 520, 520]);
+});
+
+test('Q08 移动只入栈一次，撤销保留后写描述，删除/清空/新编号不回退', () => {
+  const api = regionApi();
+  let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 1 });
+  state = api.beginDraw(state, { x: 200, y: 220 });
+  state = api.updateGesture(state, { x: 440, y: 420 });
+  state = api.commitGesture(state);
+  statesEqual(state.regions[0].ordinal, 1);
+  state = api.beginMove(state, { x: 320, y: 320 });
+  state = api.updateGesture(state, { x: 400, y: 370 });
+  state = api.updateGesture(state, { x: 440, y: 410 });
+  assert.equal(state.history.length, 1);
+  state = api.commitGesture(state);
+  assert.equal(state.history.length, 2);
+  assert.deepEqual(state.regions[0].rect, [320, 310, 560, 510]);
+  state = api.setDescription(state, '移动后新写的描述');
+  state = api.undo(state);
+  assert.deepEqual(state.regions[0].rect, [200, 220, 440, 420]);
+  assert.equal(state.regions[0].description, '移动后新写的描述');
+
+  const oldId = state.regions[0].id;
+  state = api.deleteActive(state);
+  assert.equal(state.regions.length, 0);
+  assert.equal(state.nextOrdinal, 2);
+  assert.equal(state.activeId, null);
+  state = api.beginDraw(state, { x: 900, y: 100 });
+  state = api.updateGesture(state, { x: 1200, y: 300 });
+  state = api.commitGesture(state);
+  assert.equal(state.regions[0].ordinal, 2);
+  assert.notEqual(state.regions[0].id, oldId);
+  assert.equal(state.nextOrdinal, 3);
+
+  state = api.clearRegions(state);
+  assert.equal(state.regions.length, 0);
+  state = api.undo(state);
+  assert.equal(state.regions.length, 1);
+  assert.equal(state.regions[0].ordinal, 2);
+  state = api.undo(state);
+  assert.equal(state.regions.length, 0);
+  state = api.undo(state);
+  assert.equal(state.regions.length, 1);
+  assert.equal(state.regions[0].id, oldId);
+  assert.equal(state.regions[0].ordinal, 1);
+  assert.equal(state.regions[0].description, '移动后新写的描述');
+  assert.equal(state.nextOrdinal, 3);
+});
+
+test('Q08b 历史栈最多 30 步', () => {
+  const api = regionApi();
+  let state = api.createState({ imageWidth: 1000, imageHeight: 1000, maxRegions: 1 });
+  state = api.beginDraw(state, { x: 100, y: 100 });
+  state = api.updateGesture(state, { x: 200, y: 200 });
+  state = api.commitGesture(state);
+  for (let i = 0; i < 40; i += 1) {
+    state = api.beginMove(state, { x: 150, y: 150 });
+    state = api.updateGesture(state, { x: 151 + i, y: 150 });
+    state = api.commitGesture(state);
+  }
+  assert.equal(state.history.length, 30);
+});
+
+test('Q05/Q08 方向键微移 1 像素、Shift 微移 10 像素且每次一步历史', () => {
+  const api = regionApi();
+  let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 1 });
+  state = api.beginDraw(state, { x: 200, y: 220 });
+  state = api.updateGesture(state, { x: 440, y: 420 });
+  state = api.commitGesture(state);
+  const before = state.history.length;
+  state = api.nudgeActive(state, 1, 0);
+  assert.deepEqual(state.regions[0].rect, [201, 220, 441, 420]);
+  state = api.nudgeActive(state, 0, 10);
+  assert.deepEqual(state.regions[0].rect, [201, 230, 441, 430]);
+  assert.equal(state.history.length, before + 2);
+  state = api.undo(state);
+  assert.deepEqual(state.regions[0].rect, [201, 220, 441, 420]);
+  state = api.undo(state);
+  assert.deepEqual(state.regions[0].rect, [200, 220, 440, 420]);
+});
+
+function statesEqual(actual, expected) {
+  assert.equal(actual, expected);
+}
+
+test('Q09 查看模式隔离：区域输出不污染普通描述，独立状态可复位', () => {
+  const api = regionApi();
+  const state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 1 });
+  assert.equal(api.composePrompt({ state, text: '草稿只在普通描述' }).ok, false);
+  let active = api.beginDraw(state, { x: 200, y: 220 });
+  active = api.updateGesture(active, { x: 440, y: 420 });
+  active = api.commitGesture(active);
+  active = api.setDescription(active, '只提取左侧主体');
+  assert.equal(api.composePrompt({ state: active, text: '' }).prompt.includes('只提取左侧主体'), false);
+  const fresh = api.resetSession(active);
+  assert.deepEqual(fresh.regions, []);
+  assert.equal(fresh.nextOrdinal, 1);
+  assert.equal(fresh.activeId, null);
+});
+
+test('Q15 空描述使用位置引导，有描述保留原文并只生成一条文本', () => {
+  const api = regionApi();
+  let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 1 });
+  state = api.beginDraw(state, { x: 200, y: 220 });
+  state = api.updateGesture(state, { x: 440, y: 420 });
+  state = api.commitGesture(state);
+  const empty = api.composePrompt({ state, text: '   ' });
+  assert.equal(empty.ok, true);
+  assert.equal(empty.length, empty.prompt.length);
+  assert.equal(empty.prompt,
+    '以图片左上角为原点，仅提取横向 12.5%–27.5%、纵向 22%–42% 区域中心的完整主体为一个透明图层。保留原位和边缘，补全移除处背景，其他元素留在底图。');
+  assert.equal(empty.prompt.includes('鲤鱼'), false);
+  const custom = '仅提取粉色福娃，不带背景文字。';
+  state = api.setDescription(state, custom);
+  const free = api.composePrompt({ state, text: custom });
+  assert.equal(free.ok, true);
+  assert.equal(free.prompt, '仅选择横向 12.5%–27.5%、纵向 22%–42% 内的对象，排除外侧同类。' + custom);
+  assert.equal(free.countKnown, false);
+  assert.equal(free.requiredTargets, 1);
+});
+
+test('Q16 最终长度按 UTF-16 计，1999/2000 可用，2001 拒绝且不截断', () => {
+  const api = regionApi();
+  let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 1 });
+  state = api.beginDraw(state, { x: 200, y: 220 });
+  state = api.updateGesture(state, { x: 440, y: 420 });
+  state = api.commitGesture(state);
+  const prefix = api.composePrompt({ state, text: 'x' }).prompt.slice(0, -1);
+  for (const [target, expectedOk, overflow] of [[1999, true, 0], [2000, true, 0], [2001, false, 1]]) {
+    const text = 'x'.repeat(target - prefix.length);
+    const result = api.composePrompt({ state, text });
+    assert.equal(result.length, target);
+    assert.equal(result.ok, expectedOk);
+    assert.equal(result.overflow, overflow);
+    assert.equal(result.prompt, prefix + text);
+  }
+  const html = '只提取 <b>左侧主体</b>，不要 <script>alert(1)</script> & 保留换行\n第二行';
+  assert.equal(api.composePrompt({ state, text: html }).prompt, prefix + html);
+  const emojiCount = Math.floor((2000 - prefix.length) / 2);
+  const emoji = api.composePrompt({ state, text: '🙂'.repeat(emojiCount) });
+  assert.equal(emoji.length, prefix.length + emojiCount * 2);
+  assert.equal(emoji.ok, true);
+  const tooManyEmoji = api.composePrompt({ state, text: '🙂'.repeat(emojiCount + 1) });
+  assert.equal(tooManyEmoji.ok, false);
+  assert.equal(tooManyEmoji.overflow, 1);
+  let listState = api.setDescription(state, '鲤鱼\r\nK\n  仙鹤  \n福娃');
+  listState = api.setFormat(listState, 'list');
+  const listed = api.composePrompt({ state: listState });
+  assert.equal(listed.ok, true);
+  assert.equal(listed.requiredTargets, 4);
+  assert.equal(listed.countKnown, true);
+  assert.match(listed.prompt, /将鲤鱼、K、仙鹤、福娃分别拆为4个独立透明图层/);
+  assert.equal(api.composePrompt({ state: api.setDescription(state, '\n \r\n'), format: 'list' }).errorKey, 'smart.psd.region.listRequired');
+});
+
+test('Q17 最大输出张数含底图：清单强校验，自由文本与默认不猜测数量', () => {
+  const api = regionApi();
+  let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 1 });
+  state = api.beginDraw(state, { x: 200, y: 220 });
+  state = api.updateGesture(state, { x: 680, y: 620 });
+  state = api.commitGesture(state);
+  state = api.setDescription(state, '鲤鱼\nK\n仙鹤\n福娃');
+  state = api.setFormat(state, 'list');
+  const at4 = api.validateSubmission(state, { maxImages: 4 });
+  assert.equal(at4.ok, false);
+  assert.equal(at4.errorKey, 'smart.psd.region.maxImagesShort');
+  assert.equal(at4.requiredMax, 5);
+  assert.equal(at4.maxImages, 4);
+  const at5 = api.validateSubmission(state, { maxImages: 5 });
+  assert.equal(at5.ok, true);
+  assert.equal(at5.requiredMax, 5);
+  const defaulted = api.validateSubmission(state);
+  assert.equal(defaulted.ok, true);
+  assert.equal(defaulted.warningKey, 'smart.psd.region.maxImagesUnknown');
+  state = api.setDescription(state, '鲤鱼，K，仙鹤，福娃');
+  state = api.setFormat(state, 'free');
+  const free = api.validateSubmission(state, { maxImages: 4 });
+  assert.equal(free.ok, true);
+  assert.equal(free.countKnown, false);
+  assert.equal(free.warningKey, 'smart.psd.region.freeCountHint');
+  assert.equal(api.validateSubmission(state, { maxImages: null }).errorKey, 'smart.psd.region.maxImagesInvalid');
+});
+
+test('Q31 单框原型没有追加第二轮请求或多框操作', () => {
+  const api = regionApi();
+  assert.equal(api.MAX_REGIONS, 1);
+  assert.equal(typeof api.addRegion, 'undefined');
+  let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 1 });
+  state = api.beginDraw(state, { x: 200, y: 220 });
+  state = api.updateGesture(state, { x: 440, y: 420 });
+  state = api.commitGesture(state);
+  state = api.beginDraw(state, { x: 900, y: 100 });
+  state = api.updateGesture(state, { x: 1200, y: 300 });
+  state = api.commitGesture(state);
+  assert.equal(state.regions.length, 1);
+  assert.equal(state.regions[0].ordinal, 1);
+});
+
+test('离线视图不包含网络或生成入口', () => {
+  const viewPath = path.join(__dirname, '..', 'static', 'js', 'psd-region-view.js');
+  const source = fs.readFileSync(viewPath, 'utf8');
+  assert.doesNotMatch(source, /\bfetch\s*\(|XMLHttpRequest|WebSocket\s*\(|EventSource\s*\(/);
+});

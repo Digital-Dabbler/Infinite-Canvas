@@ -66,6 +66,7 @@ function submitContext(options = {}) {
     saveTimer: null, initialSmartSettings: {}, canvasDefaultSmartSettings: null,
     viewport: { x: 0, y: 0, zoom: 1 }, canvasGenerationSettingsMemorySnapshot: () => ({}),
     canvasSharing: { role: 'editor' },
+    PSD_REGION_PROTOTYPE_ENABLED: false,
     psdCreateMode: 'smart',
     psdCreateSourceNodeId: options.reuse ? 'psd-existing' : 'src',
     psdCreatePromptInput: { value: '' },
@@ -79,7 +80,7 @@ function submitContext(options = {}) {
     nowMs: () => 1000,
     createSmartPsdNodeAt: point => {
       const node = { id: 'psd-new', type: 'smart-psd', x: point.x, y: point.y, images: [], psd: null };
-      state.nodes.push(node); state.canvas.nodes.push(node); return node;
+      state.nodes.push(node); return node;
     },
     connectInputNode: (a, b) => state.connections.push({ a, b }),
     savePromptDraftForCurrent: () => {}, mediaItemForStorage: x => x, stripImageGenerationMeta: x => x,
@@ -92,6 +93,7 @@ function submitContext(options = {}) {
       if (options.canvasSwitch) context.canvasId = 'canvas-B';
       if (options.sourceRemoved) {
         state.nodes = state.nodes.filter(node => node.id !== 'src');
+        state.canvas.nodes = state.nodes;
         context.nodes = state.nodes;
       }
     },
@@ -265,6 +267,19 @@ test('创建弹窗包含双模式按钮与可选描述区', () => {
   assert.match(HTML_SOURCE, /id="psdCreateModeDescribe"[^>]*aria-pressed="false"/);
 });
 
+test('P4 第一轮框选入口默认隐藏不可聚焦，脚本在主脚本前加载', () => {
+  assert.match(HTML_SOURCE, /id="psdCreateModeRegion"[^>]*\shidden(?:\s|>)/);
+  assert.match(HTML_SOURCE, /id="psdCreateRegionPanel"[^>]*\shidden(?:\s|>)/);
+  assert.match(HTML_SOURCE, /id="psdCreateRegionLayer"[^>]*\shidden(?:\s|>)/);
+  assert.match(HTML_SOURCE, /id="psdCreateRegionPrompt"(?![^>]*maxlength)[^>]*>/);
+  const regionsAt = HTML_SOURCE.indexOf('/static/js/psd-regions.js');
+  const viewAt = HTML_SOURCE.indexOf('/static/js/psd-region-view.js');
+  const mainAt = HTML_SOURCE.indexOf('/static/js/smart-canvas.js');
+  assert.ok(regionsAt > 0 && viewAt > regionsAt && mainAt > viewAt);
+  assert.match(SOURCE, /const PSD_REGION_PROTOTYPE_ENABLED = false;/);
+  assert.match(CSS_SOURCE, /\.psd-region-layer\[hidden\][^{]*\{display:none!important\}/);
+});
+
 test('创建弹窗把模式与操作按钮组织为图下紧凑工具栏', () => {
   assert.match(HTML_SOURCE, /id="psdCreateStage"[\s\S]*id="psdCreateModeBar"[\s\S]*id="psdCreateRun"/);
   assert.match(CSS_SOURCE, /\.psd-create-toolbar\s*\{/);
@@ -309,4 +324,57 @@ test('pendingTasks 增删只影响本次任务', () => {
   const replaced = fns.mergePsdPendingTask(merged, { ...newTask, serverManaged: false });
   assert.deepEqual(replaced.map(task => task.taskId), ['old', 'new']);
   assert.equal(replaced.find(task => task.taskId === 'new').serverManaged, false);
+});
+
+test('region 模式只被显式识别，不污染普通描述草稿', () => {
+  const fns = loadFunctions(['psdCreateNormalizeMode', 'psdCreatePromptForMode'], {
+    console, JSON, Date, Math, Promise, Error, String, Number, Object, Array,
+  });
+  assert.equal(fns.psdCreateNormalizeMode('smart'), 'smart');
+  assert.equal(fns.psdCreateNormalizeMode('describe'), 'describe');
+  assert.equal(fns.psdCreateNormalizeMode('region'), 'region');
+  assert.equal(fns.psdCreateNormalizeMode('unknown'), 'smart');
+  assert.equal(fns.psdCreatePromptForMode('region', '只存在区域状态里的草稿'), '');
+  assert.equal(fns.psdCreatePromptForMode('describe', '  普通描述  '), '普通描述');
+});
+
+test('首轮生产环境未启用 region 时禁止回退到智能或发起请求', async () => {
+  const { state, context } = submitContext({ saveFail: false });
+  context.psdCreateMode = 'region';
+  const fns = loadFunctions(SUBMIT_FUNCTIONS, context);
+  context.saveCanvas = fns.saveCanvas;
+  await fns.submitPsdDecompose();
+  assert.equal(state.calls.length, 0);
+  assert.equal(state.polls.length, 0);
+  assert.equal(state.nodes.length, 1);
+  assert.deepEqual(state.toasts, ['smart.psd.region.offlineOnly']);
+});
+
+test('setPsdCreateMode 拒绝启用未开放的 region 入口', () => {
+  const fake = () => ({ classList: { toggle() {} }, setAttribute() {}, focus() {} });
+  const context = {
+    console, JSON, Date, Math, Promise, Error, String, Number, Object, Array,
+    PSD_REGION_PROTOTYPE_ENABLED: false,
+    psdCreateMode: 'smart',
+    psdCreateModeSmartButton: fake(),
+    psdCreateModeDescribeButton: fake(),
+    psdCreatePromptField: { hidden: true },
+    psdCreatePromptInput: { disabled: true, focus() {} },
+  };
+  const fns = loadFunctions(['psdCreateNormalizeMode', 'setPsdCreateMode'], context);
+  assert.equal(fns.setPsdCreateMode('region'), false);
+  assert.equal(context.psdCreateMode, 'smart');
+  fns.setPsdCreateMode('describe', false);
+  assert.equal(context.psdCreateMode, 'describe');
+  fns.setPsdCreateMode('smart', false);
+  assert.equal(context.psdCreateMode, 'smart');
+});
+
+test('成功提交只创建一个结果节点，不因测试替身重复计数', async () => {
+  const { state, context } = submitContext({ saveFail: false });
+  const fns = loadFunctions(SUBMIT_FUNCTIONS, context);
+  context.saveCanvas = fns.saveCanvas;
+  await fns.submitPsdDecompose();
+  assert.equal(state.nodes.filter(node => node.id === 'psd-new').length, 1);
+  assert.equal(state.calls.filter(call => call.url === '/api/canvas-psd-tasks').length, 1);
 });

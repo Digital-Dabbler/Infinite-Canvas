@@ -1,0 +1,647 @@
+/*
+ * P4 第一轮：框选拆分纯逻辑（无 DOM、无网络、无生成入口）。
+ * 浏览器暴露 window.PsdRegions；Node 测试可直接 require。
+ */
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  if (root) root.PsdRegions = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  const PROMPT_LIMIT = 2000;
+  const MAX_REGIONS = 1;
+  const HISTORY_LIMIT = 30;
+  const HANDLES = ['nw', 'ne', 'sw', 'se'];
+  const EPSILON = 1e-6;
+
+  function validPoint(point) {
+    return Boolean(point) &&
+      Number.isFinite(point.x) &&
+      Number.isFinite(point.y);
+  }
+
+  function validSize(size) {
+    return Boolean(size) &&
+      Number.isFinite(size.width) &&
+      Number.isFinite(size.height) &&
+      size.width > 0 &&
+      size.height > 0;
+  }
+
+  function validRect(rect) {
+    return Array.isArray(rect) &&
+      rect.length === 4 &&
+      rect.every(Number.isFinite) &&
+      rect[2] > rect[0] &&
+      rect[3] > rect[1];
+  }
+
+  function ensureSize(size) {
+    if (!validSize(size)) throw new RangeError('invalid_image_size');
+    return size;
+  }
+
+  function assertValidRect(rect) {
+    if (!validRect(rect)) {
+      const error = new RangeError('invalid_region_rect');
+      error.code = 'REGION_INVALID';
+      throw error;
+    }
+    return rect;
+  }
+
+  function clampPoint(point, size) {
+    if (!validPoint(point) || !validSize(size)) return null;
+    return {
+      x: Math.min(Math.max(point.x, 0), size.width),
+      y: Math.min(Math.max(point.y, 0), size.height),
+    };
+  }
+
+  function createDraftRect(start, end, size) {
+    if (!validPoint(start) || !validPoint(end) || !validSize(size)) return null;
+    const a = clampPoint(start, size);
+    const b = clampPoint(end, size);
+    const x0 = Math.min(a.x, b.x);
+    const x1 = Math.max(a.x, b.x);
+    const y0 = Math.min(a.y, b.y);
+    const y1 = Math.max(a.y, b.y);
+    if (x1 - x0 < 1 || y1 - y0 < 1) return null;
+    return [x0, y0, x1, y1];
+  }
+
+  function rectWidth(rect) {
+    return validRect(rect) ? rect[2] - rect[0] : 0;
+  }
+
+  function rectHeight(rect) {
+    return validRect(rect) ? rect[3] - rect[1] : 0;
+  }
+
+  function rectsEqual(a, b) {
+    return validRect(a) && validRect(b) &&
+      a.every((value, index) => Math.abs(value - b[index]) <= EPSILON);
+  }
+
+  function moveRect(rect, dx, dy, size) {
+    if (!validRect(rect) || !validSize(size) || !Number.isFinite(dx) || !Number.isFinite(dy)) return null;
+    const width = rect[2] - rect[0];
+    const height = rect[3] - rect[1];
+    if (width > size.width || height > size.height) return null;
+    const x0 = Math.min(Math.max(rect[0] + dx, 0), size.width - width);
+    const y0 = Math.min(Math.max(rect[1] + dy, 0), size.height - height);
+    return [x0, y0, x0 + width, y0 + height];
+  }
+
+  function resizeRect(rect, handle, pointer, size) {
+    if (!validRect(rect) || !validSize(size) || !HANDLES.includes(handle) || !validPoint(pointer)) return null;
+    const p = clampPoint(pointer, size);
+    if (!p) return null;
+    let anchorX;
+    let anchorY;
+    if (handle === 'nw') { anchorX = rect[2]; anchorY = rect[3]; }
+    else if (handle === 'ne') { anchorX = rect[0]; anchorY = rect[3]; }
+    else if (handle === 'sw') { anchorX = rect[2]; anchorY = rect[1]; }
+    else { anchorX = rect[0]; anchorY = rect[1]; }
+    const x0 = Math.min(anchorX, p.x);
+    const x1 = Math.max(anchorX, p.x);
+    const y0 = Math.min(anchorY, p.y);
+    const y1 = Math.max(anchorY, p.y);
+    if (x1 - x0 < 1 || y1 - y0 < 1) return null;
+    return [x0, y0, x1, y1];
+  }
+
+  function pointInRect(rect, point) {
+    if (!validRect(rect) || !validPoint(point)) return false;
+    return point.x >= rect[0] && point.x <= rect[2] && point.y >= rect[1] && point.y <= rect[3];
+  }
+
+  function sourceToClient(point, imageRect, size) {
+    if (!validPoint(point) || !validSize(size) || !imageRect ||
+      !Number.isFinite(imageRect.left) || !Number.isFinite(imageRect.top) ||
+      !Number.isFinite(imageRect.width) || !Number.isFinite(imageRect.height) ||
+      imageRect.width <= 0 || imageRect.height <= 0) return null;
+    return {
+      x: imageRect.left + (point.x / size.width) * imageRect.width,
+      y: imageRect.top + (point.y / size.height) * imageRect.height,
+    };
+  }
+
+  function clientToSource(point, imageRect, size) {
+    if (!validPoint(point) || !validSize(size) || !imageRect ||
+      !Number.isFinite(imageRect.left) || !Number.isFinite(imageRect.top) ||
+      !Number.isFinite(imageRect.width) || !Number.isFinite(imageRect.height) ||
+      imageRect.width <= 0 || imageRect.height <= 0) return null;
+    return {
+      x: ((point.x - imageRect.left) / imageRect.width) * size.width,
+      y: ((point.y - imageRect.top) / imageRect.height) * size.height,
+    };
+  }
+
+  function projectRect(rect, imageRect, size) {
+    if (!validRect(rect) || !validSize(size) || !imageRect) return null;
+    const a = sourceToClient({ x: rect[0], y: rect[1] }, imageRect, size);
+    const b = sourceToClient({ x: rect[2], y: rect[3] }, imageRect, size);
+    if (!a || !b) return null;
+    return { left: a.x, top: a.y, right: b.x, bottom: b.y, width: b.x - a.x, height: b.y - a.y };
+  }
+
+  function nearestHandle(projected, point, radius) {
+    if (!projected || !validPoint(point) || !Number.isFinite(radius) || radius < 0) return null;
+    const corners = {
+      nw: { x: projected.left, y: projected.top },
+      ne: { x: projected.right, y: projected.top },
+      sw: { x: projected.left, y: projected.bottom },
+      se: { x: projected.right, y: projected.bottom },
+    };
+    let best = null;
+    let bestDistance = Infinity;
+    for (const name of HANDLES) {
+      const dx = corners[name].x - point.x;
+      const dy = corners[name].y - point.y;
+      const distance = Math.hypot(dx, dy);
+      if (distance <= radius && distance < bestDistance) {
+        bestDistance = distance;
+        best = name;
+      }
+    }
+    return best;
+  }
+
+  function rasterCropRect(rect, size) {
+    if (!validRect(rect) || !validSize(size)) return null;
+    const x0 = Math.max(0, Math.floor(rect[0]));
+    const y0 = Math.max(0, Math.floor(rect[1]));
+    const x1 = Math.min(Math.ceil(size.width), Math.ceil(rect[2]));
+    const y1 = Math.min(Math.ceil(size.height), Math.ceil(rect[3]));
+    if (x1 <= x0 || y1 <= y0) return null;
+    return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+  }
+
+  function formatPercent(value) {
+    const text = Number(value).toFixed(1);
+    return text.replace(/\.0$/, '');
+  }
+
+  function regionPercents(rect, size) {
+    assertValidRect(rect);
+    ensureSize(size);
+    const left = formatPercent((rect[0] / size.width) * 100);
+    const right = formatPercent((rect[2] / size.width) * 100);
+    const top = formatPercent((rect[1] / size.height) * 100);
+    const bottom = formatPercent((rect[3] / size.height) * 100);
+    if (!(Number(left) < Number(right)) || !(Number(top) < Number(bottom))) {
+      const error = new RangeError('region_too_small');
+      error.code = 'REGION_TOO_SMALL';
+      throw error;
+    }
+    return { left, right, top, bottom };
+  }
+
+  function cloneRegion(region) {
+    return {
+      id: region.id,
+      ordinal: region.ordinal,
+      rect: region.rect.slice(),
+      description: region.description || '',
+      format: region.format === 'list' ? 'list' : 'free',
+    };
+  }
+
+  function cloneRegions(regions) {
+    return regions.map(cloneRegion);
+  }
+
+  function snapshot(state) {
+    return { regions: cloneRegions(state.regions), activeId: state.activeId };
+  }
+
+  function cloneState(state) {
+    return {
+      imageWidth: state.imageWidth,
+      imageHeight: state.imageHeight,
+      maxRegions: state.maxRegions,
+      regions: cloneRegions(state.regions),
+      activeId: state.activeId,
+      nextOrdinal: state.nextOrdinal,
+      history: state.history.map(item => ({ regions: cloneRegions(item.regions), activeId: item.activeId })),
+      gesture: state.gesture ? cloneGesture(state.gesture) : null,
+      redrawArmed: Boolean(state.redrawArmed),
+    };
+  }
+
+  function cloneGesture(gesture) {
+    return {
+      ...gesture,
+      start: { ...gesture.start },
+      startRect: gesture.startRect ? gesture.startRect.slice() : undefined,
+      preview: gesture.preview ? gesture.preview.slice() : null,
+    };
+  }
+
+  function pushHistory(state) {
+    const history = state.history.concat([snapshot(state)]);
+    if (history.length > HISTORY_LIMIT) history.splice(0, history.length - HISTORY_LIMIT);
+    state.history = history;
+  }
+
+  function createState(options) {
+    const width = Number(options && options.imageWidth);
+    const height = Number(options && options.imageHeight);
+    if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
+      throw new RangeError('invalid_image_size');
+    }
+    const maxRegions = MAX_REGIONS;
+    return {
+      imageWidth: width,
+      imageHeight: height,
+      maxRegions,
+      regions: [],
+      activeId: null,
+      nextOrdinal: 1,
+      history: [],
+      gesture: null,
+      redrawArmed: false,
+    };
+  }
+
+  function resetSession(state) {
+    return createState({ imageWidth: state.imageWidth, imageHeight: state.imageHeight });
+  }
+
+  function activeRegion(state) {
+    if (!state || !state.activeId) return null;
+    return state.regions.find(region => region.id === state.activeId) || null;
+  }
+
+  function selectRegion(state, id) {
+    const next = cloneState(state);
+    if (id == null) {
+      next.activeId = null;
+    } else if (next.regions.some(region => region.id === id)) {
+      next.activeId = id;
+    }
+    return next;
+  }
+
+  function armRedraw(state) {
+    const next = cloneState(state);
+    if (!activeRegion(next) || next.gesture) return state;
+    next.redrawArmed = true;
+    return next;
+  }
+
+  function disarmRedraw(state) {
+    if (!state.redrawArmed) return state;
+    const next = cloneState(state);
+    next.redrawArmed = false;
+    return next;
+  }
+
+  function beginDraw(state, point) {
+    const size = { width: state.imageWidth, height: state.imageHeight };
+    const clamped = clampPoint(point, size);
+    if (!clamped) return state;
+    const next = cloneState(state);
+    next.redrawArmed = false;
+    next.gesture = {
+      kind: 'draw',
+      start: clamped,
+      preview: null,
+    };
+    return next;
+  }
+
+  function beginMove(state, point) {
+    const region = activeRegion(state);
+    if (!region || !validPoint(point)) return state;
+    const next = cloneState(state);
+    next.redrawArmed = false;
+    next.gesture = {
+      kind: 'move',
+      start: { x: point.x, y: point.y },
+      startRect: region.rect.slice(),
+      preview: region.rect.slice(),
+    };
+    return next;
+  }
+
+  function beginResize(state, handle, point) {
+    const region = activeRegion(state);
+    if (!region || !HANDLES.includes(handle) || !validPoint(point)) return state;
+    const next = cloneState(state);
+    next.redrawArmed = false;
+    next.gesture = {
+      kind: 'resize',
+      handle,
+      start: { x: point.x, y: point.y },
+      startRect: region.rect.slice(),
+      preview: region.rect.slice(),
+    };
+    return next;
+  }
+
+  function updateGesture(state, point) {
+    if (!state.gesture || !validPoint(point)) return state;
+    const size = { width: state.imageWidth, height: state.imageHeight };
+    const next = cloneState(state);
+    const gesture = next.gesture;
+    if (gesture.kind === 'draw') {
+      gesture.preview = createDraftRect(gesture.start, point, size);
+    } else if (gesture.kind === 'move') {
+      const candidate = moveRect(gesture.startRect, point.x - gesture.start.x, point.y - gesture.start.y, size);
+      if (candidate) gesture.preview = candidate;
+    } else if (gesture.kind === 'resize') {
+      const candidate = resizeRect(gesture.startRect, gesture.handle, point, size);
+      if (candidate) gesture.preview = candidate;
+    }
+    return next;
+  }
+
+  function cancelGesture(state) {
+    if (!state.gesture && !state.redrawArmed) return state;
+    const next = cloneState(state);
+    next.gesture = null;
+    next.redrawArmed = false;
+    return next;
+  }
+
+  function commitGesture(state) {
+    if (!state.gesture) return state;
+    const next = cloneState(state);
+    const gesture = next.gesture;
+    const preview = gesture.preview;
+    next.gesture = null;
+    next.redrawArmed = false;
+    if (!validRect(preview)) return next;
+
+    if (gesture.kind === 'draw') {
+      if (next.regions.length === 0) {
+        pushHistory(next);
+        const ordinal = next.nextOrdinal;
+        const region = {
+          id: `region-${ordinal}`,
+          ordinal,
+          rect: preview.slice(),
+          description: '',
+          format: 'free',
+        };
+        next.regions = [region];
+        next.activeId = region.id;
+        next.nextOrdinal += 1;
+      } else {
+        const existing = next.regions.find(region => region.id === next.activeId) || next.regions[0];
+        if (!existing) return next;
+        if (!rectsEqual(existing.rect, preview)) {
+          pushHistory(next);
+          existing.rect = preview.slice();
+        }
+        next.activeId = existing.id;
+      }
+      return next;
+    }
+
+    const existing = activeRegion(next);
+    if (!existing) return next;
+    if (!rectsEqual(existing.rect, preview)) {
+      pushHistory(next);
+      existing.rect = preview.slice();
+    }
+    return next;
+  }
+
+  function setDescription(state, text) {
+    const region = activeRegion(state);
+    if (!region) return state;
+    const next = cloneState(state);
+    const target = next.regions.find(item => item.id === region.id);
+    target.description = String(text == null ? '' : text);
+    return next;
+  }
+
+  function setFormat(state, format) {
+    const region = activeRegion(state);
+    if (!region) return state;
+    const next = cloneState(state);
+    const target = next.regions.find(item => item.id === region.id);
+    target.format = format === 'list' ? 'list' : 'free';
+    return next;
+  }
+
+  function deleteActive(state) {
+    const region = activeRegion(state);
+    if (!region) return cancelGesture(state);
+    const next = cloneState(state);
+    pushHistory(next);
+    next.regions = next.regions.filter(item => item.id !== region.id);
+    next.activeId = next.regions.length ? next.regions[0].id : null;
+    next.gesture = null;
+    next.redrawArmed = false;
+    return next;
+  }
+
+  function clearRegions(state) {
+    if (!state.regions.length && !state.gesture && !state.redrawArmed) return state;
+    const next = cloneState(state);
+    if (next.regions.length) pushHistory(next);
+    next.regions = [];
+    next.activeId = null;
+    next.gesture = null;
+    next.redrawArmed = false;
+    return next;
+  }
+
+  function undo(state) {
+    if (!state.history.length) return state;
+    const next = cloneState(state);
+    const previous = next.history.pop();
+    const currentById = new Map(next.regions.map(region => [region.id, region]));
+    next.regions = previous.regions.map(region => {
+      const clone = cloneRegion(region);
+      const current = currentById.get(clone.id);
+      if (current) {
+        clone.description = current.description;
+        clone.format = current.format;
+      }
+      return clone;
+    });
+    next.activeId = previous.activeId && next.regions.some(region => region.id === previous.activeId)
+      ? previous.activeId
+      : (next.regions[0]?.id || null);
+    next.gesture = null;
+    next.redrawArmed = false;
+    return next;
+  }
+
+  function nudgeActive(state, dx, dy) {
+    const region = activeRegion(state);
+    if (!region || state.gesture) return state;
+    const size = { width: state.imageWidth, height: state.imageHeight };
+    const candidate = moveRect(region.rect, dx, dy, size);
+    if (!candidate || rectsEqual(candidate, region.rect)) return state;
+    const next = cloneState(state);
+    pushHistory(next);
+    const target = next.regions.find(item => item.id === region.id);
+    target.rect = candidate;
+    return next;
+  }
+
+  function composePrompt(options) {
+    const state = options && options.state;
+    const region = activeRegion(state);
+    if (!region) return { ok: false, errorKey: 'smart.psd.region.required', prompt: '', length: 0, overflow: 0 };
+    const size = { width: state.imageWidth, height: state.imageHeight };
+    let pct;
+    try {
+      pct = regionPercents(region.rect, size);
+    } catch (error) {
+      return {
+        ok: false,
+        errorKey: error.code === 'REGION_TOO_SMALL' ? 'smart.psd.region.tooSmall' : 'smart.psd.region.invalidRect',
+        prompt: '', length: 0, overflow: 0,
+      };
+    }
+    const format = options.format === 'list' || options.format === 'free' ? options.format : region.format;
+    const rawText = options.text === undefined ? region.description : options.text;
+    const text = String(rawText == null ? '' : rawText).trim();
+    const prefix = `仅选择横向 ${pct.left}%–${pct.right}%、纵向 ${pct.top}%–${pct.bottom}% 内的对象，排除外侧同类。`;
+    let prompt;
+    let requiredTargets;
+    let countKnown;
+
+    if (format === 'list') {
+      const items = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+      if (!items.length) {
+        return {
+          ok: false,
+          errorKey: 'smart.psd.region.listRequired',
+          prompt: '', length: 0, overflow: 0,
+          requiredTargets: 0, countKnown: true, format,
+        };
+      }
+      const joined = items.length === 1 ? items[0] : items.join('、');
+      prompt = `${prefix}将${joined}${items.length > 1 ? '分别' : ''}拆为${items.length}个独立透明图层，保留原位和边缘，补全移除处背景，其他元素留在底图。`;
+      requiredTargets = items.length;
+      countKnown = true;
+    } else if (!text) {
+      prompt = `以图片左上角为原点，仅提取横向 ${pct.left}%–${pct.right}%、纵向 ${pct.top}%–${pct.bottom}% 区域中心的完整主体为一个透明图层。保留原位和边缘，补全移除处背景，其他元素留在底图。`;
+      requiredTargets = 1;
+      countKnown = true;
+    } else {
+      prompt = `${prefix}${text}`;
+      requiredTargets = 1;
+      countKnown = false;
+    }
+    const length = prompt.length;
+    if (length > PROMPT_LIMIT) {
+      return {
+        ok: false,
+        errorKey: 'smart.psd.region.promptTooLong',
+        prompt,
+        length,
+        overflow: length - PROMPT_LIMIT,
+        requiredTargets,
+        countKnown,
+        format,
+        regionPercents: pct,
+      };
+    }
+    return {
+      ok: true,
+      prompt,
+      length,
+      overflow: 0,
+      requiredTargets,
+      countKnown,
+      format,
+      regionPercents: pct,
+    };
+  }
+
+  function validateMaxImages(meta, maxImages) {
+    if (!meta || !meta.ok) {
+      return { ok: false, errorKey: meta && meta.errorKey || 'smart.psd.region.required' };
+    }
+    if (maxImages === undefined) {
+      return {
+        ok: true,
+        warningKey: meta.countKnown ? 'smart.psd.region.maxImagesUnknown' : 'smart.psd.region.freeCountHint',
+        requiredMax: meta.countKnown ? meta.requiredTargets + 1 : null,
+      };
+    }
+    if (!Number.isInteger(maxImages) || maxImages < 2 || maxImages > 100) {
+      return { ok: false, errorKey: 'smart.psd.region.maxImagesInvalid' };
+    }
+    if (!meta.countKnown) {
+      return { ok: true, warningKey: 'smart.psd.region.freeCountHint', requiredMax: null };
+    }
+    const requiredMax = meta.requiredTargets + 1;
+    if (maxImages < requiredMax) {
+      return {
+        ok: false,
+        errorKey: 'smart.psd.region.maxImagesShort',
+        requiredMax,
+        maxImages,
+        requiredTargets: meta.requiredTargets,
+      };
+    }
+    return { ok: true, warningKey: null, requiredMax, maxImages };
+  }
+
+  function validateSubmission(state, options) {
+    const meta = composePrompt({ state });
+    if (!meta.ok) return meta;
+    const limit = validateMaxImages(meta, options && options.maxImages);
+    if (!limit.ok) {
+      return { ...meta, ...limit, ok: false, prompt: meta.prompt };
+    }
+    return { ...meta, ...limit, ok: true };
+  }
+
+  return {
+    PROMPT_LIMIT,
+    MAX_REGIONS,
+    HISTORY_LIMIT,
+    HANDLES,
+    validPoint,
+    validSize,
+    validRect,
+    clampPoint,
+    createDraftRect,
+    rectWidth,
+    rectHeight,
+    rectsEqual,
+    moveRect,
+    resizeRect,
+    pointInRect,
+    sourceToClient,
+    clientToSource,
+    projectRect,
+    nearestHandle,
+    rasterCropRect,
+    formatPercent,
+    regionPercents,
+    createState,
+    resetSession,
+    activeRegion,
+    selectRegion,
+    armRedraw,
+    disarmRedraw,
+    beginDraw,
+    beginMove,
+    beginResize,
+    updateGesture,
+    cancelGesture,
+    commitGesture,
+    setDescription,
+    setFormat,
+    deleteActive,
+    clearRegions,
+    undo,
+    nudgeActive,
+    composePrompt,
+    validateMaxImages,
+    validateSubmission,
+  };
+});

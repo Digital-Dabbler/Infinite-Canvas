@@ -65,6 +65,8 @@ const psdCreateRunButton = document.getElementById('psdCreateRun');
 const psdCreateCloseButton = document.getElementById('psdCreateClose');
 const psdCreateStage = document.getElementById('psdCreateStage');
 let psdCreateMode = 'smart';
+// P4 第一轮：框选视图仅在隔离测试壳中启用；正式入口保持隐藏且禁止提交。
+const PSD_REGION_PROTOTYPE_ENABLED = false;
 let psdCreateSettingsOpen = false;
 let psdCreateMaxImagesMode = 'default';
 const psdEditModal = document.getElementById('psdEditModal');
@@ -14817,6 +14819,7 @@ function createSmartPsdNodeAt(point, options={}){
     return node;
 }
 function psdCreateNormalizeMode(mode){
+    if(mode === 'region') return 'region';
     return mode === 'describe' ? 'describe' : 'smart';
 }
 function psdCreatePromptForMode(mode, draft){
@@ -14865,7 +14868,9 @@ function setPsdCreateMaxImagesMode(mode){
     if(psdCreateMaxImagesInput) psdCreateMaxImagesInput.disabled = !custom;
 }
 function setPsdCreateMode(mode, focus = true){
-    psdCreateMode = psdCreateNormalizeMode(mode);
+    const nextMode = psdCreateNormalizeMode(mode);
+    if(nextMode === 'region' && !PSD_REGION_PROTOTYPE_ENABLED) return false;
+    psdCreateMode = nextMode;
     const describe = psdCreateMode === 'describe';
     psdCreateModeSmartButton?.classList.toggle('active', !describe);
     psdCreateModeDescribeButton?.classList.toggle('active', describe);
@@ -15033,6 +15038,11 @@ async function submitPsdDecompose(){
     const source = nodes.find(node => node.id === psdCreateSourceNodeId);
     const sourceInfo = source ? psdSourceInfo(source) : null;
     if(!source || !sourceInfo?.url){ toast(tr('smart.psd.needSource')); closePsdCreateModal(); return; }
+    const requestedMode = String(psdCreateMode || 'smart');
+    if(requestedMode === 'region' && !PSD_REGION_PROTOTYPE_ENABLED){
+        toast(tr('smart.psd.region.offlineOnly'));
+        return;
+    }
     const submissionCanvasId = canvasId;
     const submissionCanvas = canvas;
     const submissionRole = String(canvasSharing?.role || '');
