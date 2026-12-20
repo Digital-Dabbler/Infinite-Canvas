@@ -599,6 +599,82 @@
     return { ...meta, ...limit, ok: true };
   }
 
+  /*
+   * P4-06：把输出画布上的图层包围盒换回原图坐标并粗判是否落在框内。
+   * 只做位置候选提示，不读取图层名称/图片像素，不修改 psd/layers，也不代表前景或背景质量。
+   */
+  function mapOutputLayerToSource(layer, outputSize, sourceSize) {
+    if (!layer || typeof layer !== 'object' || !validSize(outputSize) || !validSize(sourceSize)) return null;
+    const x = Number(layer.x);
+    const y = Number(layer.y);
+    const width = Number(layer.width);
+    const height = Number(layer.height);
+    if (layer.x == null || layer.y == null || layer.width == null || layer.height == null) return null;
+    if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+    const scaleX = sourceSize.width / outputSize.width;
+    const scaleY = sourceSize.height / outputSize.height;
+    const x0 = x * scaleX;
+    const y0 = y * scaleY;
+    const x1 = (x + width) * scaleX;
+    const y1 = (y + height) * scaleY;
+    const tolerance = 0.5;
+    return {
+      rect: [x0, y0, x1, y1],
+      center: { x: (x0 + x1) / 2, y: (y0 + y1) / 2 },
+      fullCanvas: Math.abs(x) <= tolerance && Math.abs(y) <= tolerance &&
+        Math.abs((x + width) - outputSize.width) <= tolerance &&
+        Math.abs((y + height) - outputSize.height) <= tolerance,
+    };
+  }
+
+  function reviewPsdResult(psd, region) {
+    const empty = {
+      state: 'unverified', reason: '', foregroundCount: 0, insideCount: 0,
+      outsideCount: 0, unverifiedCount: 0, candidates: [], outsideLayerIds: [],
+    };
+    const rect = Array.isArray(region?.rect) ? region.rect : null;
+    const sourceSize = region ? { width: Number(region.imageWidth), height: Number(region.imageHeight) } : null;
+    const layers = Array.isArray(psd?.layers) ? psd.layers : [];
+    if (!validRect(rect) || !validSize(sourceSize)) return { ...empty, reason: 'invalidRegion' };
+    if (!validSize(psd?.size)) return { ...empty, reason: 'missingOutputSize' };
+    if (!layers.length) return { ...empty, reason: 'noLayers' };
+    const hasBaseMarker = layers.some(layer => layer?.isBase === true);
+    const foreground = layers.filter((layer, index) => hasBaseMarker ? layer?.isBase !== true : index !== 0);
+    if (!foreground.length) return { ...empty, reason: 'noForeground' };
+    let insideCount = 0;
+    let outsideCount = 0;
+    let unverifiedCount = 0;
+    const candidates = [];
+    const outsideLayerIds = [];
+    foreground.forEach(layer => {
+      const mapped = mapOutputLayerToSource(layer, psd.size, sourceSize);
+      if (!mapped || mapped.fullCanvas) {
+        unverifiedCount += 1;
+        return;
+      }
+      if (pointInRect(rect, mapped.center)) {
+        insideCount += 1;
+        candidates.push({ id: String(layer?.id || ''), center: mapped.center, rect: mapped.rect });
+      } else {
+        outsideCount += 1;
+        outsideLayerIds.push(String(layer?.id || ''));
+      }
+    });
+    const result = {
+      ...empty,
+      foregroundCount: foreground.length,
+      insideCount,
+      outsideCount,
+      unverifiedCount,
+      candidates,
+      outsideLayerIds,
+    };
+    if (unverifiedCount > 0) return { ...result, state: 'unverified', reason: 'unverifiedGeometry' };
+    if (insideCount === 0) return { ...result, state: outsideCount > 0 ? 'mixed' : 'unverified', reason: 'noInsideCenter' };
+    if (outsideCount > 0) return { ...result, state: 'mixed', reason: 'outsideLayersPresent' };
+    return { ...result, state: 'candidates', reason: 'centersInside' };
+  }
+
   return {
     PROMPT_LIMIT,
     MAX_REGIONS,
@@ -643,5 +719,7 @@
     composePrompt,
     validateMaxImages,
     validateSubmission,
+    mapOutputLayerToSource,
+    reviewPsdResult,
   };
 });

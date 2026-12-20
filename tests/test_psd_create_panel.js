@@ -312,6 +312,9 @@ test('psdCanCommitCanvasTask 只接受未变化的画布、来源、角色和已
   assert.equal(psdCanCommitCanvasTask({ ...base, currentSourceUrl: '/assets/other.png' }), false);
   assert.equal(psdCanCommitCanvasTask({ ...base, confirmedTargetIds: [] }), false);
   assert.equal(psdCanCommitCanvasTask({ ...base, role: 'viewer' }), false);
+  assert.equal(psdCanCommitCanvasTask({ ...base, role: 'viewer', submissionRole: 'editor' }), false);
+  assert.equal(psdCanCommitCanvasTask({ ...base, role: 'editor', submissionRole: 'viewer' }), false);
+  assert.equal(psdCanCommitCanvasTask({ ...base, role: 'owner', submissionRole: 'editor' }), true);
 });
 
 test('pendingTasks 增删只影响本次任务', () => {

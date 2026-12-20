@@ -67,6 +67,11 @@ const psdCreateStage = document.getElementById('psdCreateStage');
 let psdCreateMode = 'smart';
 // P4 第一轮：框选视图仅在隔离测试壳中启用；正式入口保持隐藏且禁止提交。
 const PSD_REGION_PROTOTYPE_ENABLED = false;
+// 由隔离原型/后续获批的接线挂载；未挂载时 region 提交在归一化前直接拒绝。
+let psdRegionController = null;
+// P4-06：单框提交后的临时位置复核凭据（仅内存，不写入节点/画布；切画布/刷新即释放）。
+const psdResultReviewRecords = new Map();
+const PSD_RESULT_REVIEW_LIMIT = 24;
 let psdCreateSettingsOpen = false;
 let psdCreateMaxImagesMode = 'default';
 const psdEditModal = document.getElementById('psdEditModal');
@@ -9968,6 +9973,7 @@ async function loadCanvas(options={}){
             data = await res.json();
         }
         canvas = data.canvas;
+        psdResultReviewRecords.clear();
         canvasSharing = data.sharing || canvasSharing;
         renderCanvasAccessNotice();
         renderCanvasSharingControl();
@@ -13152,6 +13158,47 @@ function psdCardBarHtml(){
         <button type="button" class="psd-bar-btn primary" data-psd-action="merge" title="${escapeAttr(tr('smart.psd.mergeHint'))}"><span>${escapeHtml(tr('smart.psd.merge'))}</span></button>
     </div>`;
 }
+function rememberPsdRegionReview(taskId, canvasIdValue, nodeId, region){
+    if(!taskId || !nodeId || !region || !Array.isArray(region.rect)) return;
+    if(!(Number(region.imageWidth) > 0) || !(Number(region.imageHeight) > 0)) return;
+    // 只保存位置复核所需的百分比几何，不复制描述文本、缩略图或任何签名地址。
+    psdResultReviewRecords.set(String(taskId), {
+        canvasId: String(canvasIdValue || ''),
+        nodeId: String(nodeId),
+        region: {
+            rect: region.rect.slice(0, 4),
+            ordinal: Number(region.ordinal) || 1,
+            imageWidth: Number(region.imageWidth),
+            imageHeight: Number(region.imageHeight),
+        },
+        review: null,
+    });
+    while(psdResultReviewRecords.size > PSD_RESULT_REVIEW_LIMIT){
+        const oldest = psdResultReviewRecords.keys().next().value;
+        psdResultReviewRecords.delete(oldest);
+    }
+}
+function psdRegionReviewForNode(node){
+    const taskId = String(node?.psd?.taskId || '');
+    if(!taskId || !Array.isArray(node?.psd?.layers) || !node.psd.layers.length) return null;
+    const record = psdResultReviewRecords.get(taskId);
+    if(!record || record.canvasId !== String(canvasId || '') || record.nodeId !== String(node.id || '')) return null;
+    if(record.review) return record.review;
+    if(!record.region || typeof PsdRegions === 'undefined' || typeof PsdRegions.reviewPsdResult !== 'function') return null;
+    // 首次结果到达时判读一次；后续用户拖动/重命名/显隐不重算，也不修改原始图层。
+    record.review = PsdRegions.reviewPsdResult(node.psd, record.region);
+    record.region = null;
+    return record.review;
+}
+function psdRegionReviewHtml(node){
+    const review = psdRegionReviewForNode(node);
+    if(!review) return '';
+    const key = review.state === 'candidates'
+        ? 'smart.psd.reviewCandidates'
+        : (review.state === 'mixed' ? 'smart.psd.reviewMixed' : 'smart.psd.reviewUnverified');
+    const text = trf(key, { n: review.insideCount, total: review.foregroundCount });
+    return `<div class="psd-review-hint" role="status" data-psd-review-state="${escapeAttr(review.state)}">${escapeHtml(text)}</div>`;
+}
 function smartPsdBodyHtml(node, layout){
     if(node.psd && Array.isArray(node.psd.layers) && node.psd.layers.length){
         const drawerOpen = psdDrawerNodeId === node.id;
@@ -13163,6 +13210,7 @@ function smartPsdBodyHtml(node, layout){
             <div class="psd-main">
                 <div class="psd-col">
                     ${psdNodeToolsHtml(node)}
+                    ${psdRegionReviewHtml(node)}
                     <div class="psd-canvas" data-psd-stage>
                         ${psdStackHtml(node.psd, {interactive:true, previewSize:768, attrs:'data-psd-stack="1"', overlayHtml:psdSelectionHtml(node)})}
                         ${psdSelToolsHtml(node)}
@@ -15020,6 +15068,7 @@ function mergePsdPendingTask(pendingTasks, task){
 }
 function psdCanCommitCanvasTask(info){
     const role = String(info?.role || '');
+    const submissionRole = info?.submissionRole === undefined ? role : String(info?.submissionRole || '');
     const sourceId = String(info?.sourceId || '');
     const targetId = String(info?.targetId || '');
     const confirmed = Array.isArray(info?.confirmedTargetIds)
@@ -15032,7 +15081,47 @@ function psdCanCommitCanvasTask(info){
         && info.sourceUrl && info.sourceUrl === info.currentSourceUrl
         && targetId && confirmed.includes(targetId)
         && ['editor', 'owner'].includes(role)
+        && ['editor', 'owner'].includes(submissionRole)
     );
+}
+function psdRegionErrorText(result){
+    const key = result?.errorKey || 'smart.psd.region.required';
+    const vars = { n: result?.requiredMax ?? result?.overflow ?? 0, current: result?.maxImages ?? '' };
+    return typeof trf === 'function' ? trf(key, vars) : tr(key);
+}
+function psdCaptureRegionSubmission(controller, maxImages){
+    if(typeof PsdRegions === 'undefined') return {ok:false, errorKey:'smart.psd.region.required'};
+    const state = controller?.getState?.();
+    const active = controller?.getActiveRegion?.() || (state?.regions || []).find(region => region.id === state?.activeId);
+    if(!state || !active) return {ok:false, errorKey:'smart.psd.region.required'};
+    const imageWidth = Number(state.imageWidth);
+    const imageHeight = Number(state.imageHeight);
+    if(!(imageWidth > 0) || !(imageHeight > 0)) return {ok:false, errorKey:'smart.psd.region.imageUnavailable'};
+    // 关闭弹窗前深拷贝唯一活动框与描述；旧提交不随后续草稿/拖动/缩略图变化。
+    const region = {
+        id:String(active.id || ''),
+        ordinal:Number(active.ordinal) || 1,
+        rect:Array.isArray(active.rect) ? active.rect.slice(0, 4) : null,
+        description:String(active.description ?? ''),
+        format:active.format === 'list' ? 'list' : 'free',
+    };
+    if(!region.id || !region.rect) return {ok:false, errorKey:'smart.psd.region.invalidRect'};
+    const capturedState = {
+        imageWidth, imageHeight, maxRegions:1,
+        regions:[{...region, rect:region.rect.slice()}],
+        activeId:region.id,
+        nextOrdinal:Number(state.nextOrdinal) || (region.ordinal + 1),
+    };
+    const meta = PsdRegions.composePrompt({state:capturedState, text:region.description, format:region.format});
+    if(!meta.ok) return {...meta, ok:false};
+    const limit = PsdRegions.validateMaxImages(meta, maxImages);
+    if(!limit.ok) return {...meta, ...limit, ok:false};
+    return {
+        ok:true,
+        prompt:meta.prompt,
+        region:{...region, rect:region.rect.slice(), imageWidth, imageHeight, percents:meta.regionPercents},
+        warningKey:limit.warningKey || null,
+    };
 }
 async function submitPsdDecompose(){
     const source = nodes.find(node => node.id === psdCreateSourceNodeId);
@@ -15049,12 +15138,15 @@ async function submitPsdDecompose(){
     const submissionSourceId = source.id;
     const submissionSourceUrl = sourceInfo.url;
     const mode = psdCreateNormalizeMode(psdCreateMode);
-    const prompt = psdCreatePromptForMode(mode, psdCreatePromptInput?.value || '');
-    const validation = psdCreateValidatePrompt(mode, prompt);
-    if(!validation.ok){
-        toast(tr(validation.key));
-        setPsdCreateMode('describe');
-        return;
+    let prompt = '';
+    if(mode !== 'region'){
+        prompt = psdCreatePromptForMode(mode, psdCreatePromptInput?.value || '');
+        const validation = psdCreateValidatePrompt(mode, prompt);
+        if(!validation.ok){
+            toast(tr(validation.key));
+            setPsdCreateMode('describe');
+            return;
+        }
     }
     const resolution = psdCreateNormalizeResolution(psdCreateResolutionSelect?.value);
     const maxImagesMode = psdCreateMaxImagesMode === 'custom' ? 'custom' : 'default';
@@ -15065,6 +15157,15 @@ async function submitPsdDecompose(){
         setPsdCreateSettingsOpen(true);
         psdCreateMaxImagesInput?.focus?.();
         return;
+    }
+    let regionSubmission = null;
+    if(mode === 'region'){
+        regionSubmission = psdCaptureRegionSubmission(psdRegionController, maxImages);
+        if(!regionSubmission.ok){
+            toast(psdRegionErrorText(regionSubmission));
+            return;
+        }
+        prompt = regionSubmission.prompt;
     }
     closePsdCreateModal();
     pushUndo();
@@ -15087,6 +15188,8 @@ async function submitPsdDecompose(){
     render();
     scheduleSave();
     let submittedTaskId = '';
+    let requestAttempted = false;
+    let requestRejected = false;
     try {
         // 节点必须先经窄操作落库，服务端才能把拆分任务绑定到这个节点。
         // saveCanvas 在内部失败时会安排重试并正常返回，所以必须读取显式确认结果。
@@ -15096,11 +15199,13 @@ async function submitPsdDecompose(){
         const currentSourceInfo = currentSource ? psdSourceInfo(currentSource) : null;
         const confirmedTargetIds = (canvasOperationBase?.nodes || [])
             .map(node => String(node?.id || ''));
+        // 保存悬起期间角色可能已变：保存前与当前都必须有编辑权，后台 ACL 仍是最终边界。
+        const currentRole = String(canvasSharing?.role || '');
         if(!psdCanCommitCanvasTask({
             canvasId, submissionCanvasId, canvas, submissionCanvas,
             sourceId: submissionSourceId, currentSourceId: currentSource?.id || '',
             sourceUrl: submissionSourceUrl, currentSourceUrl: currentSourceInfo?.url || '',
-            targetId: created.id, confirmedTargetIds, role: submissionRole,
+            targetId: created.id, confirmedTargetIds, role: currentRole, submissionRole,
         })) throw new Error(tr('smart.psd.submitStateChanged'));
         // 对齐后端 CanvasPsdRequest 契约：batch 字段与服务端登记 pendingTasks/生成日志所需元数据。
         const settings = maxImages === undefined ? {resolution} : {resolution, max_images:maxImages};
@@ -15116,47 +15221,90 @@ async function submitPsdDecompose(){
             log_run:{nodeType:'smart-psd', prompt, settings, refs:[]},
             log_started_at:created.runStartedAt,
         };
-        const task = await fetch('/api/canvas-psd-tasks', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)}).then(async r => {
-            if(!r.ok) throw new Error((await r.text()).slice(0, 300));
-            return r.json();
-        });
-        if(!task?.ok || !task.task_id) throw new Error(task?.error || tr('smart.psd.submitFailed'));
-        submittedTaskId = task.task_id;
+        requestAttempted = true;
+        const response = await fetch('/api/canvas-psd-tasks', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+        if(!response.ok){
+            const status = Number(response.status) || 0;
+            // 明确的服务端参数/权限/冲突拒绝才可回滚；408/425/429/5xx 与网络错误都可能是未知受理。
+            requestRejected = status >= 400 && status < 500 && ![408, 425, 429].includes(status);
+            let detail = '';
+            try { detail = (await response.text()).slice(0, 300); } catch(_) {}
+            throw new Error(detail || tr('smart.psd.submitFailed'));
+        }
+        let task = null;
+        try { task = await response.json(); } catch(_) {}
+        if(task?.task_id) submittedTaskId = String(task.task_id);
+        if(!task?.ok || !task?.task_id){
+            throw new Error(task?.error || (submittedTaskId ? tr('smart.psd.submitFailed') : tr('smart.psd.submitUnknown')));
+        }
+        if(regionSubmission?.ok) rememberPsdRegionReview(task.task_id, submissionCanvasId, created.id, regionSubmission.region);
         // 后端已经受理但未绑定时仍可能产生费用，不能再伪装成可轮询的成功任务。
         if(task.canvas_bound !== true) throw new Error(tr('smart.psd.bindFailed'));
-        const live = liveSmartNode(created) || created;
-        live.pendingTasks = mergePsdPendingTask(smartPendingTasks(live), {
-            taskId:task.task_id, kind:'psd', model:'seedream-v5.5-layer-decomposition', serverManaged:true,
-        });
-        live.pending = smartPendingTasks(live).length;
-        live.running = false;
-        render();
-        scheduleSave();
-        startPsdTaskPoll(live.id, task.task_id);
+        // 响应到达时若已切画布或目标已不在当前画布：服务端继续按绑定收口，不能写当前画布或启动错上下文轮询。
+        const currentTarget = (canvasId === submissionCanvasId && canvas === submissionCanvas)
+            ? nodes.find(node => node.id === created.id)
+            : null;
+        if(currentTarget){
+            currentTarget.pendingTasks = mergePsdPendingTask(smartPendingTasks(currentTarget), {
+                taskId:task.task_id, kind:'psd', model:'seedream-v5.5-layer-decomposition', serverManaged:true,
+            });
+            currentTarget.pending = smartPendingTasks(currentTarget).length;
+            currentTarget.running = false;
+            delete currentTarget.lastRunError;
+            delete currentTarget.submissionUnknown;
+            render();
+            scheduleSave();
+            startPsdTaskPoll(currentTarget.id, task.task_id);
+        } else {
+            created.running = false;
+            created.pending = smartPendingTasks(created).length;
+        }
     } catch(e) {
-        const message = e?.message || tr('smart.psd.submitFailed');
+        const rawMessage = e?.message || tr('smart.psd.submitFailed');
+        const taskKnown = Boolean(submittedTaskId);
+        const unknownOutcome = requestAttempted && !taskKnown && !requestRejected;
+        const message = unknownOutcome ? tr('smart.psd.submitUnknown') : rawMessage;
         toast(message.slice(0, 180));
-        const live = liveSmartNode(created) || created;
+        const sameContext = canvasId === submissionCanvasId && canvas === submissionCanvas;
+        const liveInCurrent = sameContext ? nodes.find(node => node.id === created.id) : null;
+        const live = liveInCurrent || created;
         live.running = false;
-        if(submittedTaskId){
-            // 任务可能已在上游启动；保留可追踪标识，不删除占位，也不重复提交。
-            live.lastRunError = message;
+        if(taskKnown){
+            // 任务 ID 已拿到：保留可追踪标识，不删除占位/并行任务，也不重复提交或启动成功轮询。
+            live.lastRunError = rawMessage;
             live.pendingTasks = mergePsdPendingTask(smartPendingTasks(live), {
                 taskId:submittedTaskId, kind:'psd', model:'seedream-v5.5-layer-decomposition',
                 serverManaged:false, bindFailed:true,
             });
             live.pending = smartPendingTasks(live).length;
+            delete live.submissionUnknown;
+            if(liveInCurrent){
+                render();
+                scheduleSave();
+            }
+        } else if(unknownOutcome){
+            // 请求可能已经受理：保留占位及并行任务，只标记受理状态待确认，绝不自动清节点/重发。
+            live.lastRunError = message;
+            live.submissionUnknown = true;
+            live.pending = smartPendingTasks(live).length;
+            if(!live.pending && Array.isArray(live.pendingTasks) && !live.pendingTasks.length) delete live.pendingTasks;
+            if(liveInCurrent){
+                render();
+                scheduleSave();
+            }
         } else {
-            if(originalPendingTasks.length) live.pendingTasks = originalPendingTasks.map(task => ({...task}));
-            else delete live.pendingTasks;
-            live.pending = originalPendingTasks.length;
-            if(!reusedExisting && !live.psd && !(live.images || []).length){
+            // 尚未发请求或服务端明确拒绝：仅撤销本次尝试的占位；绝不用旧快照覆盖/删除并行任务。
+            live.pending = smartPendingTasks(live).length;
+            if(!live.pending && Array.isArray(live.pendingTasks) && !live.pendingTasks.length) delete live.pendingTasks;
+            if(liveInCurrent && !reusedExisting && !live.psd && !(live.images || []).length && !smartPendingTasks(live).length){
                 nodes = nodes.filter(node => node.id !== live.id);
                 if(canvas) canvas.connections = (canvas.connections || []).filter(conn => conn.from !== live.id && conn.to !== live.id);
             }
+            if(sameContext){
+                render();
+                scheduleSave();
+            }
         }
-        render();
-        scheduleSave();
     }
 }
 async function startPsdTaskPoll(nodeId, taskId){

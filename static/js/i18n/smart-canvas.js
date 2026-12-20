@@ -951,6 +951,7 @@
         ,"smart.psd.edit": { zh: "编辑图层", en: "Edit Layers" }
         ,"smart.psd.needSource": { zh: "请先选择一张可用的图片", en: "Select a usable image first" }
         ,"smart.psd.submitFailed": { zh: "图层拆分任务提交失败", en: "Failed to submit layer split task" }
+        ,"smart.psd.submitUnknown": { zh: "提交响应不完整，受理状态待确认；请勿重复提交", en: "The submission response was incomplete; acceptance is unconfirmed — do not resubmit" }
         ,"smart.psd.saveFailed": { zh: "画布保存失败，请稍后重试；本次未提交拆分任务", en: "Canvas save failed. Please retry; no split task was submitted" }
         ,"smart.psd.submitStateChanged": { zh: "画布或来源图片已变化，本次拆分已取消", en: "The canvas or source image changed; this split was cancelled" }
         ,"smart.psd.bindFailed": { zh: "任务已创建但未绑定到节点，请勿重复提交", en: "The task was created but could not be bound to the node. Do not submit again" }
@@ -999,6 +1000,9 @@
         ,"smart.psd.region.remove": { zh: "删除选区", en: "Remove region" }
         ,"smart.psd.region.stageLabel": { zh: "待拆分图片预览，框选模式", en: "Image to split, box selection mode" }
         ,"smart.psd.region.activeStageLabel": { zh: "选区 {n}，方向键移动，Shift 加速，Delete 删除", en: "Region {n}; arrow keys move, Shift accelerates, Delete removes" }
+        ,"smart.psd.reviewCandidates": { zh: "位置初核：{n} 个前景层中心在框内；仅作辅助，请核对文字、残影和底图", en: "Position check: {n} foreground layer center(s) inside the box; this is only a guide — verify text, halos and background" }
+        ,"smart.psd.reviewMixed": { zh: "位置初核：有前景层中心落在框外，请在图层面板核对", en: "Position check: some foreground layers are centered outside the box; verify in the layer panel" }
+        ,"smart.psd.reviewUnverified": { zh: "位置信息不足或有异常，请在图层面板核对", en: "Position check is inconclusive or anomalous; verify in the layer panel" }
         ,"smart.psd.describeRequired": { zh: "请填写拆分说明，或切换到智能拆分", en: "Enter split instructions or switch to Smart Split" }
         ,"smart.psd.promptTooLong": { zh: "拆分说明最多 2000 字", en: "Split instructions are limited to 2000 characters" }
         ,"smart.psd.settings": { zh: "输出设置", en: "Output settings" }
