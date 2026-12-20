@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark light">
+  <title>文字校样台 · P5-B 隔离原型</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./psd-text-prototype.css">
+  <script src="./psd-text-prototype.js" defer></script>
+</head>
+<body>
+  <main id="textPrototypeApp" class="prototype-shell" data-locale="zh" data-theme="dark" aria-labelledby="prototypeTitle">
+    <div class="prototype-topline">
+      <p class="prototype-eyebrow" data-i18n="eyebrow">P5-B · 隔离交互原型</p>
+      <p class="prototype-badge" data-i18n="badge">合成样例 · 不接服务</p>
+    </div>
+
+    <section class="proof-sheet" aria-labelledby="prototypeTitle">
+      <header class="proof-sheet__header">
+        <div class="prototype-heading">
+          <h1 id="prototypeTitle" class="prototype-title" data-i18n="title">文字校样台</h1>
+          <p class="prototype-subtitle" data-i18n="subtitle">合成识别条目的纯文本展示、逐条复制与失败回退</p>
+        </div>
+        <div class="prototype-controls" role="group" aria-label="原型控制">
+          <label class="control-field" for="prototypeDataset">
+            <span data-i18n="datasetLabel">样例状态</span>
+            <select id="prototypeDataset">
+              <option value="recognized" data-i18n="datasetPresent">有文字（5 条合成）</option>
+              <option value="empty" data-i18n="datasetEmpty">无可用文字（空态）</option>
+            </select>
+          </label>
+          <button id="prototypeLocale" type="button" aria-label="切换界面语言为英文" data-i18n="localeButton">EN</button>
+          <button id="prototypeTheme" type="button" aria-label="切换到浅色主题" data-i18n="themeToLight">浅色</button>
+        </div>
+      </header>
+
+      <p class="prototype-disclaimer" data-i18n="disclaimer">
+        隔离交互原型：本页为合成文字样例，仅用于验证展示、复制与回退，不代表真实识别结果；未接入生产弹窗或服务，位置均未确认。
+      </p>
+      <div class="proof-toolbar">
+        <p id="prototypeSummary" class="proof-summary"></p>
+        <button id="prototypeReset" class="quiet-button" type="button" data-i18n="reset" aria-label="清除全部复制状态与反馈" disabled>清除复制状态</button>
+      </div>
+      <div id="proofList" class="proof-list" role="list"></div>
+      <div id="proofEmpty" class="proof-empty" hidden>
+        <p class="proof-empty__title" data-i18n="emptyTitle">没有可展示的文字</p>
+        <p data-i18n="emptyBody">本次合成样例没有返回文字条目；原图片图层不受影响。</p>
+      </div>
+      <p id="copyLive" class="prototype-live" role="status" aria-live="polite" aria-atomic="true"></p>
+      <p class="prototype-footnote" data-i18n="footer">
+        隔离原型说明：仅验证合成文字的纯文本展示、复制失败回退、键盘和窄屏布局；未接入真实识别字段，不开放生产入口，不代表真实正文、字体样式或可编辑 PSD。
+      </p>
+    </section>
+  </main>
+</body>
+</html>
