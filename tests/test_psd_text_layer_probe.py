@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 from tools import psd_text_layer_probe as probe  # noqa: E402
 
 
-def build_tysh(text: str) -> bytes:
+def build_tysh(text: str = "JACKPOT") -> bytes:
     """按 Photoshop 26 的实际布局拼一个最小 TySh：描述符 TEXT + EngineData /Text。"""
     encoded = text.encode("utf-16-be")
     blob = bytearray()
@@ -36,7 +36,10 @@ def build_tysh(text: str) -> bytes:
         b"\t\t/DocumentResources\n\t\t<<\n\t\t\t/StyleSheet\n\t\t\t<<\n\t\t\t\t/StyleSheetData\n\t\t\t\t<<\n"
         b"\t\t\t\t\t/FillColor\n\t\t\t\t\t<<\n\t\t\t\t\t\t/Type 1\n"
         b"\t\t\t\t\t\t/Values [ 1.0 0.0 0.0 0.0 ]\n\t\t\t\t\t>>\n"
-        b"\t\t\t\t>>\n\t\t\t>>\n\t\t>>\n\t>>\n>>"
+        b"\t\t\t\t/FontSet\n\t\t\t\t[\n\t\t\t\t\t<<\n\t\t\t\t\t\t/Name (" + b"\xfe\xff" + "ArialMT".encode("utf-16-be") + b")\n\t\t\t\t\t\t/Script 0\n\t\t\t\t\t\t/FontType 1\n\t\t\t\t\t>>\n\t\t\t\t]\n"
+        b"\t\t\t\t>>\n\t\t\t>>\n\t\t>>\n"
+        b"\t\t/FontSet\n\t\t[\n\t\t\t<<\n\t\t\t\t/Name (" + b"\xfe\xff" + "ArialMT".encode("utf-16-be") + b")\n\t\t\t\t/Script 0\n\t\t\t\t/FontType 1\n\t\t\t>>\n\t\t]\n"
+        b"\t>>\n>>"
     )
     blob += "EngineData".encode("utf-16-be") + b"tdta" + struct.pack(">I", len(engine)) + engine
     return bytes(blob)
@@ -256,6 +259,24 @@ class RenderChannelTest(unittest.TestCase):
         finally:
             dst.unlink(missing_ok=True)
             Path("rh-output/p5c-render-in.psd").unlink(missing_ok=True)
+
+
+class FontFamilyTest(unittest.TestCase):
+    def test_renames_every_fontset_entry_pair(self):
+        blob = build_tysh()
+        out, _ = probe.apply_text_spec(blob, old_text="JACKPOT", new_text="中文标题", font_name="MicrosoftYaHei")
+        self.assertEqual(out.count("MicrosoftYaHei".encode("utf-16-be")), 2)
+        self.assertNotIn("ArialMT".encode("utf-16-be"), out)
+
+    def test_without_font_name_keeps_template_font(self):
+        blob = build_tysh()
+        out, _ = probe.apply_text_spec(blob, old_text="JACKPOT", new_text="X")
+        self.assertEqual(out.count("ArialMT".encode("utf-16-be")), 2)
+
+    def test_font_rename_keeps_even_length(self):
+        blob = build_tysh()
+        out, _ = probe.apply_text_spec(blob, old_text="JACKPOT", new_text="X", font_name="MicrosoftYaHei")
+        self.assertEqual(len(out) % 2, 0)
 
 
 if __name__ == "__main__":

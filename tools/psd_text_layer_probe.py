@@ -264,8 +264,9 @@ def apply_text_spec(
     size: Optional[float] = None,
     rgb: Optional[Tuple[int, int, int]] = None,
     position: Optional[Tuple[float, float]] = None,
+    font_name: Optional[str] = None,
 ) -> Tuple[bytes, int]:
-    """按本机 Photoshop 26.10 实测规则改一份 TySh：文本 / 字号 / 颜色 / 位置。
+    """按本机 Photoshop 26.10 实测规则改一份 TySh：文本 / 字号 / 颜色 / 位置 / 字体名。
 
     规则（缺一不可，均为实测结论）：
       1. 文本存在描述符 TEXT 与 EngineData 两处，长度前缀同步；
@@ -300,6 +301,27 @@ def apply_text_spec(
         while engine[end:end + 1] in b"0123456789.":
             end += 1
         engine = engine[:size_at] + f"{float(size):.1f}".encode() + engine[end:]
+    if font_name is not None:
+        # EngineData 里有两份 /FontSet（文档资源与样式运行），两份首项都要改名
+        marker = b"/FontSet"
+        cursor = 0
+        renamed = 0
+        while True:
+            set_at = engine.find(marker, cursor)
+            if set_at < 0:
+                break
+            name_at = engine.find(b"/Name (", set_at)
+            if name_at < 0:
+                break
+            body_at = name_at + len(b"/Name (")
+            close = engine.find(b")", body_at)
+            inner = engine[body_at:close]
+            bom = b"\xfe\xff" if inner.startswith(b"\xfe\xff") else b""
+            engine = engine[:body_at] + bom + str(font_name).encode("utf-16-be") + engine[close:]
+            renamed += 1
+            cursor = body_at + len(bom) + len(str(font_name).encode("utf-16-be"))
+        if not renamed:
+            raise RuntimeError("FontSet missing")
     if rgb is not None:
         r, g, b = (max(0.0, min(1.0, float(v) / 255.0)) for v in rgb)
         segment = f" 1.0 {r:.4f} {g:.4f} {b:.4f}"
@@ -324,6 +346,7 @@ def rewrite_file_spec(
     size: Optional[float] = None,
     rgb: Optional[Tuple[int, int, int]] = None,
     position: Optional[Tuple[float, float]] = None,
+    font_name: Optional[str] = None,
 ) -> int:
     """按参数写出一份新 PSD（删除 Txt2 缓存）。"""
     parsed = parse_psd(src)
@@ -333,7 +356,7 @@ def rewrite_file_spec(
             if info["key"] == b"TySh":
                 info["data"], hits = apply_text_spec(
                     info["data"], old_text=old_text, new_text=new_text,
-                    size=size, rgb=rgb, position=position,
+                    size=size, rgb=rgb, position=position, font_name=font_name,
                 )
                 hits_total += hits
     data, _ = rebuild_with_text(parsed, "\u0000noop\u0000", "\u0000noop\u0000")
@@ -406,6 +429,7 @@ def build_text_psd(
     rgb: Tuple[int, int, int],
     position: Tuple[float, float],
     font_path: str | Path,
+    font_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     """文字对象与像素一起写出：TySh 参数化 + 图层通道重新渲染。"""
     parsed = parse_psd(template)
@@ -415,7 +439,7 @@ def build_text_psd(
             if info["key"] == b"TySh":
                 info["data"], hits = apply_text_spec(
                     info["data"], old_text=old_text, new_text=new_text,
-                    size=size, rgb=rgb, position=position,
+                    size=size, rgb=rgb, position=position, font_name=font_name,
                 )
     image = render_text_layer(
         new_text, font_path=font_path, size_px=size, rgb=rgb,
