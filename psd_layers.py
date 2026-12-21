@@ -14,8 +14,9 @@
 - 底图 zindex=0、通常无 name、bbox 为 null、background=opaque，size 为整画布尺寸。
 """
 
+import math
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 LAYER_DECOMPOSE_MODEL = "seedream-v5.5-layer-decomposition"
 LAYER_DECOMPOSE_PATH = "seedream-v5.5/layer-decomposition"
@@ -45,6 +46,7 @@ def build_layer_body(
     resolution: str = "auto",
     max_images: int = LAYER_DEFAULT_MAX_IMAGES,
     safety_identifier: str = "",
+    text_recognition: bool = False,
 ) -> Dict[str, Any]:
     """拼装 layer-decomposition 提交 body；绝不包含 apiKey 字段（Bearer-only 鉴权）。"""
     url = str(image_url or "").strip()
@@ -58,7 +60,8 @@ def build_layer_body(
         "watermark": "false",
         "optimizePromptMode": "standard",
         "maxImages": _clamp_int(max_images, LAYER_DEFAULT_MAX_IMAGES, LAYER_MIN_MAX_IMAGES, LAYER_MAX_MAX_IMAGES),
-        "textRecognition": "false",
+        # 默认关闭：老请求与现在逐字节一致；只有显式开启才发 "true"。
+        "textRecognition": "true" if text_recognition else "false",
     }
     text = str(prompt or "").strip()
     if text:
@@ -281,3 +284,140 @@ def normalize_psd_layers(node_psd: Any) -> Dict[str, Any]:
     node_psd = dict(node_psd)
     node_psd["layers"] = layers
     return node_psd
+
+# ---------------------------------------------------------------------------
+# 识别文字（textRecognition）：真实字段位于 results[i].textRecognition，
+# 顶层 text 可能为 null，description/name 只是描述，不能当正文。
+# 结构见 tasks/p5/f2-real-results.md；这里只做提取与清洗，不决定是否落库。
+TEXT_RECOGNITION_VERSION = 1
+TEXT_MAX_CHARS = 2000
+TEXT_MAX_ENTRIES = 50
+_TEXT_STYLE_KEYS = (
+    "similar_font_family", "foreground_color", "bold", "italic",
+    "underline", "strikethrough", "shadow", "translucent",
+    "font_size", "letter_spacing",
+)
+
+
+def _text_num(value: Any) -> Optional[float]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+    elif isinstance(value, str):
+        try:
+            number = float(value.strip())
+        except ValueError:
+            return None
+    else:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _text_box(raw: Any) -> Optional[Tuple[float, float, float, float]]:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 4:
+        return None
+    values = [_text_num(item) for item in raw]
+    if any(value is None for value in values):
+        return None
+    x0, y0, x1, y1 = values  # type: ignore[misc]
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return (float(x0), float(y0), float(x1), float(y1))
+
+
+def _text_style(raw: Any) -> Dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {}
+    clean: Dict[str, Any] = {}
+    for key in _TEXT_STYLE_KEYS:
+        if key not in raw:
+            continue
+        value = raw[key]
+        if isinstance(value, bool):
+            clean[key] = value
+        elif key in ("font_size", "letter_spacing"):
+            number = _text_num(value)
+            if number is not None and (key != "font_size" or number > 0):
+                clean[key] = round(number, 2)
+        elif isinstance(value, str):
+            text = value.strip()
+            if text and len(text) <= 64:
+                clean[key] = text
+    return clean
+
+
+def _text_lines(recognition: Dict[str, Any]) -> List[Dict[str, Any]]:
+    raw_lines = recognition.get("lines")
+    if not isinstance(raw_lines, list):
+        return []
+    lines: List[Dict[str, Any]] = []
+    for raw_line in raw_lines:
+        if not isinstance(raw_line, dict):
+            continue
+        runs = raw_line.get("runs")
+        texts: List[str] = []
+        style: Dict[str, Any] = {}
+        if isinstance(runs, list):
+            for run in runs:
+                if not isinstance(run, dict):
+                    continue
+                value = run.get("text")
+                if isinstance(value, str) and value:
+                    texts.append(value)
+                if not style:
+                    style = _text_style(run.get("style"))
+        line_text = "".join(texts)
+        if not line_text:
+            continue
+        raw_box = raw_line.get("bounding_box")
+        box = _text_box(raw_box.get("absolute")) if isinstance(raw_box, dict) else None
+        lines.append({
+            "text": line_text,
+            "box": box,
+            "rotation_angle": _text_num(raw_line.get("rotation_angle")),
+            "style": style,
+        })
+    return lines
+
+
+def extract_text_entries(items: Any) -> List[Dict[str, Any]]:
+    """从 results[] 提取可复制文字；坐标空间标记为 output_pixels（上游输出画布）。"""
+    if not isinstance(items, (list, tuple)):
+        return []
+    entries: List[Dict[str, Any]] = []
+    seen = set()
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        recognition = item.get("textRecognition")
+        if not isinstance(recognition, dict):
+            continue
+        text = recognition.get("text")
+        text = text.strip() if isinstance(text, str) else ""
+        lines = _text_lines(recognition)
+        if not text and lines:
+            text = "\n".join(line["text"] for line in lines).strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        entries.append({
+            "id": f"text-{len(entries) + 1}",
+            "sourceIndex": index,
+            "text": text[:TEXT_MAX_CHARS],
+            "lines": lines,
+            "box": lines[0]["box"] if lines and lines[0].get("box") else None,
+            "space": "output_pixels" if lines and lines[0].get("box") else "unknown",
+        })
+        if len(entries) >= TEXT_MAX_ENTRIES:
+            break
+    return entries
+
+
+def parse_text_recognition(payload: Any) -> Optional[Dict[str, Any]]:
+    """整包 → node.psd.textRecognition 结构；没有可复制正文时返回 None。"""
+    items = _extract_items(payload)
+    entries = extract_text_entries(items)
+    if not entries:
+        return None
+    return {"version": TEXT_RECOGNITION_VERSION, "entries": entries}

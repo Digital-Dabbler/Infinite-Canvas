@@ -196,3 +196,59 @@ class NormalizePsdLayersTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TextRecognitionTest(unittest.TestCase):
+    def _raw(self, text="JACKPOT", coords=("566", "100", "730", "148")):
+        return {"results": [
+            {"url": "/a/base.png", "size": "1295x810", "background": "opaque", "zindex": 0},
+            {"url": "/a/layer.png", "size": "1084x967", "text": None,
+             "description": "描述不是正文", "name": "名称也不是正文",
+             "boundingBox": {"absolute": [530, 18, 762, 225], "normalized": [409, 22, 588, 278]},
+             "textRecognition": {"text": text, "lines": [{
+                 "runs": [{"text": text, "style": {"similar_font_family": "Cal Sans",
+                                                   "font_size": "39.9", "bold": False}}],
+                 "bounding_box": {"absolute": list(coords)},
+                 "rotation_angle": "0"}]},
+             "zindex": 1},
+        ]}
+
+    def test_default_request_keeps_text_recognition_off(self):
+        body = psd_layers.build_layer_body("/a.png", prompt="p", resolution="1k", max_images=2)
+        self.assertEqual(body["textRecognition"], "false")
+
+    def test_explicit_switch_sends_true_without_other_changes(self):
+        off = psd_layers.build_layer_body("/a.png", prompt="p", resolution="1k", max_images=2)
+        on = psd_layers.build_layer_body("/a.png", prompt="p", resolution="1k", max_images=2, text_recognition=True)
+        self.assertEqual(on["textRecognition"], "true")
+        self.assertEqual({k: v for k, v in on.items() if k != "textRecognition"},
+                         {k: v for k, v in off.items() if k != "textRecognition"})
+
+    def test_parse_reads_nested_text_not_description(self):
+        parsed = psd_layers.parse_text_recognition(self._raw())
+        self.assertEqual(parsed["version"], psd_layers.TEXT_RECOGNITION_VERSION)
+        entry = parsed["entries"][0]
+        self.assertEqual(entry["text"], "JACKPOT")
+        self.assertNotIn("描述", entry["text"])
+        self.assertEqual(entry["sourceIndex"], 1)
+        self.assertEqual(entry["box"], (566.0, 100.0, 730.0, 148.0))
+        self.assertEqual(entry["space"], "output_pixels")
+
+    def test_parse_returns_none_without_text(self):
+        raw = self._raw()
+        raw["results"][1]["textRecognition"] = {"text": None, "lines": []}
+        self.assertIsNone(psd_layers.parse_text_recognition(raw))
+        self.assertIsNone(psd_layers.parse_text_recognition({"results": [{"url": "/a"}]}))
+        self.assertIsNone(psd_layers.parse_text_recognition(None))
+
+    def test_parse_rejects_bad_box_but_keeps_text(self):
+        parsed = psd_layers.parse_text_recognition(self._raw(coords=("730", "100", "566", "148")))
+        entry = parsed["entries"][0]
+        self.assertEqual(entry["text"], "JACKPOT")
+        self.assertIsNone(entry["box"])
+        self.assertEqual(entry["space"], "unknown")
+
+    def test_parse_style_is_whitelisted(self):
+        style = psd_layers.parse_text_recognition(self._raw())["entries"][0]["lines"][0]["style"]
+        self.assertEqual(style["similar_font_family"], "Cal Sans")
+        self.assertEqual(style["font_size"], 39.9)
+        self.assertNotIn("url", style)

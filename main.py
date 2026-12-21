@@ -4986,6 +4986,8 @@ class CanvasPsdRequest(BaseModel):
     prompt: str = ""
     resolution: str = "auto"
     max_images: int = RUNNINGHUB_LAYER_DEFAULT_MAX_IMAGES
+    # 识别文字开关：默认关闭，关闭时请求体与历史完全一致（不产生额外行为）。
+    text_recognition: bool = False
     log_run: Dict[str, Any] = Field(default_factory=dict)
     log_started_at: int = 0
 
@@ -23876,6 +23878,7 @@ async def run_canvas_psd_task(task_id: str, payload: CanvasPsdRequest, event=Non
                 prompt=payload.prompt,
                 resolution=payload.resolution,
                 max_images=payload.max_images,
+                text_recognition=bool(getattr(payload, "text_recognition", False)),
             )
             submit_url = runninghub_openapi_url(provider, RUNNINGHUB_LAYER_DECOMPOSE_PATH)
             response = await client.post(submit_url, headers=runninghub_json_headers(provider), json=body)
@@ -23908,6 +23911,7 @@ async def run_canvas_psd_task(task_id: str, payload: CanvasPsdRequest, event=Non
                 "natural_w": int(layer.get("width") or 0),
                 "natural_h": int(layer.get("height") or 0),
             })
+        text_recognition = psd_layers.parse_text_recognition(result_raw)
         psd_field = {
             # source 恒为用户原图（原图对照用）；size/图层坐标在上游画布像素空间，
             # 该空间基于预处理后的提交图（小图已被等比放大，可能再被上游重绘放大）。
@@ -23928,6 +23932,9 @@ async def run_canvas_psd_task(task_id: str, payload: CanvasPsdRequest, event=Non
             "strategy": parsed.get("strategy") or "",
             "createdAt": now_ms(),
         }
+        if text_recognition:
+            # 仅当上游真的返回可复制正文时才写入；旧节点缺该字段行为不变。
+            psd_field["textRecognition"] = text_recognition
         result = {
             "psd": psd_field,
             "media_items": media_items,
