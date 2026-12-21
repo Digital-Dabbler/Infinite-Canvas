@@ -399,15 +399,21 @@ def extract_text_entries(items: Any) -> List[Dict[str, Any]]:
         lines = _text_lines(recognition)
         if not text and lines:
             text = "\n".join(line["text"] for line in lines).strip()
-        if not text or text in seen:
+        if not text:
             continue
-        seen.add(text)
+        # 去重按「正文 + 位置」：多框里不同位置出现同样的字（如两个框各有一个 "10"）
+        # 是两条独立文字，不能只因为内容相同就被吞掉；同位置重复才合并。
+        box = lines[0]["box"] if lines and lines[0].get("box") else None
+        dedupe_key = (text, tuple(box) if box else None)
+        if dedupe_key in seen:
+            continue
+        seen.add(dedupe_key)
         entries.append({
             "id": f"text-{len(entries) + 1}",
             "sourceIndex": index,
             "text": text[:TEXT_MAX_CHARS],
             "lines": lines,
-            "box": lines[0]["box"] if lines and lines[0].get("box") else None,
+            "box": box,
             "space": "output_pixels" if lines and lines[0].get("box") else "unknown",
         })
         if len(entries) >= TEXT_MAX_ENTRIES:

@@ -65,6 +65,17 @@ def main(argv=None) -> int:
 
     main.broadcast_bound_canvas_node = _noop_broadcast
 
+    # 上游 usage 只在上游任务回包里，任务函数不往外传；这里包一层把它留下来，
+    # 以便核对实扣金额（前两次实验就是因为没留而只能估算）。
+    original_wait = main.wait_for_runninghub_openapi_task
+
+    async def wait_and_capture(client, provider, task_id):
+        raw = await original_wait(client, provider, task_id)
+        captured["raw_usage"] = (raw or {}).get("usage") if isinstance(raw, dict) else None
+        return raw
+
+    main.wait_for_runninghub_openapi_task = wait_and_capture
+
     payload = main.CanvasPsdRequest(
         source_url=args.image,
         prompt=prompt,
@@ -101,7 +112,7 @@ def main(argv=None) -> int:
         "max_images": args.max_images,
         "layer_count": len(layers),
         "layers": layers,
-        "usage": captured.get("usage"),
+        "usage": captured.get("usage") or captured.get("raw_usage"),
         "source_size": [psd.get("source", {}).get("width"), psd.get("source", {}).get("height")],
         "model": psd.get("model"),
         "saved_layers": saved,

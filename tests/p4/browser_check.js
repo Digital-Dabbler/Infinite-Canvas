@@ -692,6 +692,54 @@ async function main() {
     check('M7 多框场景全程无网络请求', (await evalJs('window.__P4Prototype.networkCalls().length')) === 0);
     await screenshot('p4-multi-01-three-regions.png');
 
+    // ---------- 四框：画满 4 个、第 5 个被拒、编号连续 ----------
+    await navigate('?lang=zh&theme=dark&maxRegions=4');
+    await waitFor("window.__P4Prototype.controller.getState() && document.getElementById('psdCreateImage').naturalWidth === 1600");
+    await evalJs('window.__P4Prototype.startTracking()');
+    const boxes4 = [
+      [120, 120, 320, 300],
+      [520, 120, 720, 300],
+      [120, 520, 320, 700],
+      [520, 520, 720, 700],
+    ];
+    for (const [x0, y0, x1, y1] of boxes4) {
+      const i4 = await imageInfo();
+      await drag(srcPoint(i4, x0, y0), srcPoint(i4, x1, y1), 8);
+      await sleep(60);
+    }
+    await waitFor("window.__P4Prototype.controller.getState().regions.length === 4");
+    const four = await evalJs(`(() => {
+      const s = window.__P4Prototype.controller.getState();
+      return {n:s.regions.length, ordinals:s.regions.map(r=>r.ordinal),
+        boxes:document.querySelectorAll('#psdCreateRegionLayer .psd-region-box').length,
+        thumbs:document.querySelectorAll('#psdCreateRegionThumbnails .psd-region-thumb').length,
+        handles:document.querySelectorAll('#psdCreateRegionLayer .psd-region-handle').length};
+    })()`);
+    check('M8 四个框并存、编号①②③④、缩略图与叠框一致',
+      four.n === 4 && four.ordinals.join(',') === '1,2,3,4' && four.boxes === 4
+      && four.thumbs === 4 && four.handles === 4, JSON.stringify(four));
+
+    // 第 5 个框落在空白处，应提示到上限且不改变数量
+    const i5 = await imageInfo();
+    await drag(srcPoint(i5, 900, 520), srcPoint(i5, 1050, 640), 8);
+    await sleep(120);
+    const fifth = await evalJs(`(() => {
+      const s = window.__P4Prototype.controller.getState();
+      return {n:s.regions.length, rejection:s.rejection,
+        warning:document.getElementById('psdCreateRegionWarning').textContent};
+    })()`);
+    check('M8 第 5 个框被拒绝且原四框不动',
+      fifth.n === 4 && fifth.rejection === 'limit', JSON.stringify(fifth));
+
+    const fourComposed = await evalJs(`(() => {
+      const meta = window.PsdRegions.composeMultiPrompt(window.__P4Prototype.controller.getState());
+      return {ok:meta.ok, regions:meta.regionCount, length:meta.length, prompt:meta.prompt};
+    })()`);
+    check('M8 四框合成一条说明、长度在 2000 内',
+      fourComposed.ok && fourComposed.regions === 4 && fourComposed.length <= 2000,
+      `${fourComposed.regions}/${fourComposed.length}`);
+    await screenshot('p4-multi-04-four-regions.png');
+
     const userAgent = await evalJs('navigator.userAgent');
     fs.writeFileSync(path.join(OUT_DIR, 'report.json'), JSON.stringify({
       testedAt: new Date().toISOString(), userAgent, viewportsTested, geometryErrors, networkCallsObserved: 0, results,

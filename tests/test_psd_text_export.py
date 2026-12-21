@@ -248,3 +248,32 @@ class StatsTest(unittest.TestCase):
         self.assertEqual(stats["built"], 0)
         self.assertEqual(stats["noCanvasBox"], 0)
         self.assertEqual(stats["noFont"], 1)
+
+class MultiBoxSameTextTest(unittest.TestCase):
+    def test_same_text_at_different_places_kept_separately(self):
+        payload = {"results": [
+            {"size": "1295x810", "zindex": 0},
+            {"size": "1295x810", "zindex": 1, "textRecognition": {"text": "10", "lines": [
+                {"runs": [{"text": "10", "style": {"font_size": "40"}}],
+                 "bounding_box": {"absolute": ["200", "300", "260", "360"]}}]}},
+            {"size": "1084x967", "zindex": 2, "textRecognition": {"text": "10", "lines": [
+                {"runs": [{"text": "10", "style": {"font_size": "40"}}],
+                 "bounding_box": {"absolute": ["900", "300", "960", "360"]}}]}},
+        ]}
+        parsed = psd_layers.parse_text_recognition(payload, 1600, 1000)
+        self.assertEqual(len(parsed["entries"]), 2)
+        self.assertEqual(len({tuple(e["boxCanvas"]) for e in parsed["entries"]}), 2)
+        specs = psd_layers.build_text_layer_specs({"textRecognition": parsed}, 1600, 1000)
+        self.assertEqual([s["text_spec"]["text"] for s in specs], ["10", "10"])
+        self.assertNotEqual(specs[0]["text_spec"]["x"], specs[1]["text_spec"]["x"])
+
+    def test_same_text_same_place_still_deduped(self):
+        line = {"runs": [{"text": "10", "style": {"font_size": "40"}}],
+                "bounding_box": {"absolute": ["200", "300", "260", "360"]}}
+        payload = {"results": [
+            {"size": "1295x810"},
+            {"size": "1295x810", "textRecognition": {"text": "10", "lines": [line]}},
+            {"size": "1295x810", "textRecognition": {"text": "10", "lines": [line]}},
+        ]}
+        parsed = psd_layers.parse_text_recognition(payload, 1600, 1000)
+        self.assertEqual(len(parsed["entries"]), 1)
