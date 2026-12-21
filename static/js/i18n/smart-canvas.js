@@ -1039,7 +1039,8 @@
 ,"smart.psd.region.rejected.limit": { zh: "已达到选区上限，请先删除一个选区再画新的。", en: "Selection limit reached. Remove one before drawing another." }
 ,"smart.psd.region.rejected.overlap": { zh: "该选区与已有选区重叠，已保留原选区。", en: "This selection overlaps an existing one; the original was kept." }
 ,"smart.psd.region.rejected.contained": { zh: "该选区与已有选区互相包含，已保留原选区。", en: "This selection contains or is inside an existing one; the original was kept." }
-,"smart.psd.region.rejected.duplicate": { zh: "该区域已存在选区，无需重复添加。", en: "A selection already covers this area." },"smart.psd.editSub": { zh: "拖动图层调整位置，双击名称重命名；坐标始终为原图像素", en: "Drag layers to move, double-click names to rename; coordinates stay in source pixels" }
+,"smart.psd.region.rejected.duplicate": { zh: "该区域已存在选区，无需重复添加。", en: "A selection already covers this area." }
+,"smart.psd.reviewMulti": { zh: "位置初核：{total} 个选区中 {ok} 个发现前景层", en: "Position check: {ok} of {total} selections have foreground layers" },"smart.psd.editSub": { zh: "拖动图层调整位置，双击名称重命名；坐标始终为原图像素", en: "Drag layers to move, double-click names to rename; coordinates stay in source pixels" }
         ,"smart.psd.compare": { zh: "原图对照", en: "Compare Original" }
 ,"smart.psd.undo": { zh: "撤销", en: "Undo" }
         ,"smart.psd.export": { zh: "导出 PSD", en: "Export PSD" }

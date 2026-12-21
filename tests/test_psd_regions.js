@@ -507,3 +507,68 @@ test('M3 多框：任一框说明超长时不截断并报长度', () => {
   assert.equal(composed.errorKey, 'smart.psd.region.promptTooLong');
   assert.ok(composed.overflow > 0);
 });
+
+test('M5 多框：提交校验要求张数覆盖每框目标', () => {
+  const api = regionApi();
+  let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 4 });
+  const draw = (x0, x1) => {
+    state = api.beginDraw(state, { x: x0, y: 100 });
+    state = api.updateGesture(state, { x: x1, y: 300 });
+    state = api.commitGesture(state);
+  };
+  draw(100, 300);
+  draw(900, 1200);
+  // 两框各 1 个目标 + 底图 = 至少 3 张
+  const tight = api.validateMultiSubmission(state, { maxImages: 2 });
+  assert.equal(tight.ok, false);
+  assert.ok(tight.requiredMax >= 3);
+  const ok = api.validateMultiSubmission(state, { maxImages: 3 });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.requiredTargets, 2);
+});
+
+test('M6 多框位置初核：逐框统计且不合并同名层', () => {
+  const api = regionApi();
+  const regions = [
+    { id: 'region-1', ordinal: 1, rect: [100, 100, 300, 300], description: '', format: 'free',
+      imageWidth: 1600, imageHeight: 1000 },
+    { id: 'region-2', ordinal: 2, rect: [900, 100, 1200, 400], description: '', format: 'free',
+      imageWidth: 1600, imageHeight: 1000 },
+  ];
+  const sourceSize = { width: 1600, height: 1000 };
+  const psd = {
+    size: sourceSize,
+    layers: [
+      { id: 'base', isBase: true, x: 0, y: 0, width: 1600, height: 1000 },
+      { id: 'a', x: 150, y: 150, width: 100, height: 100 },
+      { id: 'b', x: 950, y: 150, width: 100, height: 100 },
+      { id: 'c', x: 1000, y: 150, width: 100, height: 100 },
+    ],
+  };
+  const review = api.reviewMultiResult(psd, regions);
+  assert.equal(review.multi, true);
+  assert.equal(review.total, 2);
+  assert.equal(review.withCandidates, 2);
+  assert.equal(review.items[0].insideCount, 1);
+  assert.equal(review.items[1].insideCount, 2);
+  assert.equal(review.state, 'candidates');
+});
+
+test('M6 多框位置初核：只有一框命中时标混合', () => {
+  const api = regionApi();
+  const regions = [
+    { id: 'region-1', ordinal: 1, rect: [100, 100, 300, 300], imageWidth: 1600, imageHeight: 1000 },
+    { id: 'region-2', ordinal: 2, rect: [900, 100, 1200, 400], imageWidth: 1600, imageHeight: 1000 },
+  ];
+  const psd = {
+    size: { width: 1600, height: 1000 },
+    layers: [
+      { id: 'base', isBase: true, x: 0, y: 0, width: 1600, height: 1000 },
+      { id: 'a', x: 150, y: 150, width: 100, height: 100 },
+    ],
+  };
+  const review = api.reviewMultiResult(psd, regions);
+  assert.equal(review.withCandidates, 1);
+  assert.equal(review.state, 'mixed');
+  assert.equal(review.items[1].insideCount, 0);
+});

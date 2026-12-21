@@ -13162,17 +13162,28 @@ function psdCardBarHtml(){
     </div>`;
 }
 function rememberPsdRegionReview(taskId, canvasIdValue, nodeId, region){
-    if(!taskId || !nodeId || !region || !Array.isArray(region.rect)) return;
-    if(!(Number(region.imageWidth) > 0) || !(Number(region.imageHeight) > 0)) return;
+    const list = Array.isArray(region?.regions) && region.regions.length
+        ? region.regions
+        : (region ? [region] : []);
+    if(!taskId || !nodeId || !list.length) return;
+    if(!list.every(item => item && Array.isArray(item.rect)
+        && Number(item.imageWidth) > 0 && Number(item.imageHeight) > 0)) return;
     // 只保存位置复核所需的百分比几何，不复制描述文本、缩略图或任何签名地址。
     psdResultReviewRecords.set(String(taskId), {
         canvasId: String(canvasIdValue || ''),
         nodeId: String(nodeId),
+        regions: list.map(item => ({
+            rect: item.rect.slice(0, 4),
+            ordinal: Number(item.ordinal) || 1,
+            imageWidth: Number(item.imageWidth),
+            imageHeight: Number(item.imageHeight),
+        })),
+        // 兼容既有读取方：region 仍指第一个选区。
         region: {
-            rect: region.rect.slice(0, 4),
-            ordinal: Number(region.ordinal) || 1,
-            imageWidth: Number(region.imageWidth),
-            imageHeight: Number(region.imageHeight),
+            rect: list[0].rect.slice(0, 4),
+            ordinal: Number(list[0].ordinal) || 1,
+            imageWidth: Number(list[0].imageWidth),
+            imageHeight: Number(list[0].imageHeight),
         },
         review: null,
     });
@@ -13187,19 +13198,32 @@ function psdRegionReviewForNode(node){
     const record = psdResultReviewRecords.get(taskId);
     if(!record || record.canvasId !== String(canvasId || '') || record.nodeId !== String(node.id || '')) return null;
     if(record.review) return record.review;
-    if(!record.region || typeof PsdRegions === 'undefined' || typeof PsdRegions.reviewPsdResult !== 'function') return null;
+    if(typeof PsdRegions === 'undefined') return null;
+    const list = record.regions || (record.region ? [record.region] : []);
+    if(!list.length) return null;
     // 首次结果到达时判读一次；后续用户拖动/重命名/显隐不重算，也不修改原始图层。
-    record.review = PsdRegions.reviewPsdResult(node.psd, record.region);
+    record.review = list.length > 1 && typeof PsdRegions.reviewMultiResult === 'function'
+        ? PsdRegions.reviewMultiResult(node.psd, list)
+        : PsdRegions.reviewPsdResult(node.psd, list[0]);
+    record.regions = null;
     record.region = null;
     return record.review;
 }
 function psdRegionReviewHtml(node){
     const review = psdRegionReviewForNode(node);
     if(!review) return '';
-    const key = review.state === 'candidates'
-        ? 'smart.psd.reviewCandidates'
-        : (review.state === 'mixed' ? 'smart.psd.reviewMixed' : 'smart.psd.reviewUnverified');
-    const text = trf(key, { n: review.insideCount, total: review.foregroundCount });
+    let text;
+    if(review.multi){
+        const detail = review.items
+            .map(item => `${item.ordinal}:${item.insideCount}`)
+            .join(' · ');
+        text = `${trf('smart.psd.reviewMulti', { ok: review.withCandidates, total: review.total })}（${detail}）`;
+    } else {
+        const key = review.state === 'candidates'
+            ? 'smart.psd.reviewCandidates'
+            : (review.state === 'mixed' ? 'smart.psd.reviewMixed' : 'smart.psd.reviewUnverified');
+        text = trf(key, { n: review.insideCount, total: review.foregroundCount });
+    }
     return `<div class="psd-review-hint" role="status" data-psd-review-state="${escapeAttr(review.state)}">${escapeHtml(text)}</div>`;
 }
 function smartPsdBodyHtml(node, layout){
@@ -15196,6 +15220,32 @@ function psdCaptureRegionSubmission(controller, maxImages){
         activeId:region.id,
         nextOrdinal:Number(state.nextOrdinal) || (region.ordinal + 1),
     };
+    // 多框：一次提交带上全部选区，合成一条说明；单框仍走原来的单一 region 结构。
+    const allRegions = (state.regions || []).map(item => ({
+        id:String(item.id || ''),
+        ordinal:Number(item.ordinal) || 1,
+        rect:Array.isArray(item.rect) ? item.rect.slice(0, 4) : null,
+        description:String(item.description ?? ''),
+        format:item.format === 'list' ? 'list' : 'free',
+    })).filter(item => item.id && item.rect);
+    if(allRegions.length > 1){
+        const multiState = {
+            imageWidth, imageHeight, maxRegions:allRegions.length,
+            regions:allRegions.map(item => ({...item, rect:item.rect.slice()})),
+            activeId:allRegions[0].id,
+            nextOrdinal:Number(state.nextOrdinal) || (allRegions.length + 1),
+        };
+        const meta = PsdRegions.validateMultiSubmission(multiState, {maxImages});
+        if(!meta.ok) return {...meta, ok:false};
+        const captured = allRegions.map(item => ({...item, rect:item.rect.slice(), imageWidth, imageHeight}));
+        return {
+            ok:true,
+            prompt:meta.prompt,
+            regions:captured,
+            region:{...captured[0]},
+            warningKey:meta.warningKey || null,
+        };
+    }
     const meta = PsdRegions.composePrompt({state:capturedState, text:region.description, format:region.format});
     if(!meta.ok) return {...meta, ok:false};
     const limit = PsdRegions.validateMaxImages(meta, maxImages);

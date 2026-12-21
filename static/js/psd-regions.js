@@ -795,9 +795,12 @@
         const items = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
         if (!items.length) return { ...invalid, errorKey: 'smart.psd.region.listRequired', failedRegionId: region.id };
         required += items.length;
+      } else if (!text) {
+        // 空描述＝中心主体 1 个，数量可知（与单框同口径）
+        required += 1;
       } else {
         required += 1;
-        if (!text) countKnown = false;
+        countKnown = false;  // 自由描述不按标点猜数量
       }
       const headline = `区域${region.ordinal}：横向 ${pct.left}%–${pct.right}%，纵向 ${pct.top}%–${pct.bottom}%。`;
       blocks.push(headline + (text ? text : '提取该区域中心的完整主体。'));
@@ -823,6 +826,40 @@
       requiredTargets: required,
       countKnown,
       regionCount: regions.length,
+    };
+  }
+
+  // 多框提交校验：合成提示词 + 张数下限（含底图）。与单框 validateSubmission 同口径。
+  function validateMultiSubmission(state, options) {
+    const meta = composeMultiPrompt(state);
+    if (!meta.ok) return meta;
+    const limit = validateMaxImages(meta, options && options.maxImages);
+    if (!limit.ok) {
+      return { ...meta, ...limit, ok: false, prompt: meta.prompt };
+    }
+    return { ...meta, ...limit, ok: true };
+  }
+
+  // 多框位置初核：每个选区各自判一次，聚合后交给界面。不改图层、不猜归属。
+  function reviewMultiResult(psd, regions) {
+    const list = (regions || []).filter(region => region && Array.isArray(region.rect));
+    if (!list.length) return null;
+    const items = list.map(region => {
+      const review = reviewPsdResult(psd, region);
+      return {
+        ordinal: Number(region.ordinal) || 1,
+        state: review.state,
+        insideCount: review.insideCount,
+        foregroundCount: review.foregroundCount,
+      };
+    });
+    const withCandidates = items.filter(item => item.insideCount > 0).length;
+    return {
+      multi: true,
+      total: items.length,
+      withCandidates,
+      items,
+      state: withCandidates === items.length ? 'candidates' : (withCandidates > 0 ? 'mixed' : 'unverified'),
     };
   }
 
@@ -869,6 +906,8 @@
     nudgeActive,
     composePrompt,
     composeMultiPrompt,
+    validateMultiSubmission,
+    reviewMultiResult,
     regionConflict,
     canAddRegion,
     clearRejection,
