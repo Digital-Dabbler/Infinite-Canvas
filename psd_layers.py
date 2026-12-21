@@ -486,6 +486,31 @@ PSD_TEXT_FONT_LATIN = os.getenv("PSD_TEXT_FONT_LATIN", r"C:\Windows\Fonts\arial.
 PSD_TEXT_FONT_CJK = os.getenv("PSD_TEXT_FONT_CJK", r"C:\Windows\Fonts\msyh.ttc")
 
 
+def _fit_text_size(font_path, text, size, max_width, max_height):
+    """字号先受框高约束，再按实际字宽收缩到框内（只缩不放）。
+
+    识别给出的 font_size 是近似值；长文字放进窄框会溢出，溢出后文字层即便隐藏也
+    很难看。测量失败时原样返回，绝不让导出因此失败。
+    """
+    if size <= 0:
+        return size
+    if max_height > 0:
+        size = min(size, max_height * 1.05)
+    if max_width <= 0:
+        return max(4.0, size)
+    try:
+        from PIL import ImageFont
+        font = ImageFont.truetype(str(font_path), int(round(size)))
+        width = float(font.getlength(str(text)))
+        if width > max_width > 0:
+            # 字体按整数像素加载、字号又保留两位小数，直接按比例会差出 1–2px；
+            # 留 2% 余量保证落进框内。
+            size = size * (max_width / width) * 0.98
+    except Exception:
+        return max(4.0, size)
+    return max(4.0, size)
+
+
 def build_text_layer_specs(psd, width, height):
     """识别文字 → 可编辑文字层规格（默认隐藏，追加在来源层上方）。
 
@@ -523,6 +548,7 @@ def build_text_layer_specs(psd, width, height):
             size *= scale_y
         if not (size > 0):
             size = max(6.0, (y1 - y0) * 0.8)
+        size = _fit_text_size(font_path, text, size, max(1.0, x1 - x0), max(1.0, y1 - y0))
         size = max(4.0, min(400.0, size))
         rgb = (255, 255, 255)
         color = str((style or {}).get("foreground_color") or "").strip().lstrip("#")

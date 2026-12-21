@@ -141,3 +141,29 @@ class WriteTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class FitTest(unittest.TestCase):
+    @unittest.skipUnless(FONT_LATIN.is_file(), "Arial 不可用")
+    def test_long_text_shrinks_to_fit_box_width(self):
+        # 窄框 + 长文字：字号必须被压到框宽内
+        line = {"runs": [{"text": "WIDE TEXT SAMPLE", "style": {"font_size": "80"}}],
+                "bounding_box": {"absolute": ["100", "100", "200", "180"]}}
+        parsed = psd_layers.parse_text_recognition(
+            recognition_payload(text="WIDE TEXT SAMPLE", lines=[line]), 1600, 1000)
+        spec = psd_layers.build_text_layer_specs({"textRecognition": parsed}, 1600, 1000)[0]
+        from PIL import ImageFont
+        box = parsed["entries"][0]["lines"][0]["boxCanvas"]
+        max_width = box[2] - box[0]
+        font = ImageFont.truetype(str(FONT_LATIN), int(round(spec["text_spec"]["size"])))
+        self.assertLessEqual(font.getlength("WIDE TEXT SAMPLE"), max_width + 2)
+        # 相对原字号确实被压缩了（80 输出像素 × 1000/810 ≈ 98.8）
+        self.assertLess(spec["text_spec"]["size"], 98.7)
+
+    def test_short_text_keeps_recognized_size(self):
+        line = {"runs": [{"text": "15", "style": {"font_size": "40"}}],
+                "bounding_box": {"absolute": ["200", "300", "320", "360"]}}
+        parsed = psd_layers.parse_text_recognition(
+            recognition_payload(text="15", lines=[line]), 1600, 1000)
+        spec = psd_layers.build_text_layer_specs({"textRecognition": parsed}, 1600, 1000)[0]
+        # 40 输出像素 × (1000/810) ≈ 49.4，框高足够，不应被压缩
+        self.assertAlmostEqual(spec["text_spec"]["size"], 49.38, places=1)
