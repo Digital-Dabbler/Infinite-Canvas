@@ -37,8 +37,10 @@ class TemplateConstantTest(unittest.TestCase):
 
 class BuildDocumentTest(unittest.TestCase):
     def _build(self, **kwargs):
-        temp = Path(tempfile.mkdtemp(prefix="p5c-writer-"))
-        out = temp / "doc.psd"
+        # 用 TemporaryDirectory 托管，避免在仓库根目录留下临时产物
+        temp = tempfile.TemporaryDirectory(prefix="p5c-writer-")
+        self.addCleanup(temp.cleanup)
+        out = Path(temp.name) / "doc.psd"
         info = writer.build_text_layer_psd(out, 800, 500, layers=kwargs["layers"])
         return out, info
 
@@ -89,7 +91,7 @@ class BuildDocumentTest(unittest.TestCase):
         try:
             writer.TEMPLATE_TYSH = b"not a template"
             with self.assertRaises((RuntimeError, struct.error)):
-                writer.build_text_layer_psd(Path(tempfile.mkdtemp()) / "x.psd", 100, 100, layers=[
+                writer.build_text_layer_psd(Path(tempfile.gettempdir()) / "p5c-invalid.psd", 100, 100, layers=[
                     {"kind": "text", "text": "A", "size": 20, "rgb": (255, 255, 255),
                      "position": (10, 20), "font_path": "C:/Windows/Fonts/arial.ttf"},
                 ])
