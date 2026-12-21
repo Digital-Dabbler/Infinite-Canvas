@@ -338,6 +338,8 @@ def apply_text_spec(
     rgb: Optional[Tuple[int, int, int]] = None,
     position: Optional[Tuple[float, float]] = None,
     font_name: Optional[str] = None,
+    bold: Optional[bool] = None,
+    italic: Optional[bool] = None,
 ) -> Tuple[bytes, int]:
     """按本机 Photoshop 26.10 实测规则改一份 TySh：文本 / 字号 / 颜色 / 位置 / 字体名。
 
@@ -395,6 +397,14 @@ def apply_text_spec(
             cursor = body_at + len(bom) + len(str(font_name).encode("utf-16-be"))
         if not renamed:
             raise RuntimeError("FontSet missing")
+    if bold is not None:
+        engine = engine.replace(b"/FauxBold false", b"/FauxBold true" if bold else b"/FauxBold false")
+        if not bold:
+            engine = engine.replace(b"/FauxBold true", b"/FauxBold false")
+    if italic is not None:
+        engine = engine.replace(b"/FauxItalic false", b"/FauxItalic true" if italic else b"/FauxItalic false")
+        if not italic:
+            engine = engine.replace(b"/FauxItalic true", b"/FauxItalic false")
     if rgb is not None:
         r, g, b = (max(0.0, min(1.0, float(v) / 255.0)) for v in rgb)
         segment = f" 1.0 {r:.4f} {g:.4f} {b:.4f}"
@@ -437,6 +447,29 @@ def rewrite_file_spec(
     return hits_total
 
 
+_FONT_VARIANTS = {
+    # 常规字体 → (粗体, 斜体, 粗斜体)；缺哪个就退回常规，代之以 PSD 的 faux 标志
+    "arial.ttf": ("arialbd.ttf", "ariali.ttf", "arialbi.ttf"),
+    "msyh.ttc": ("msyhbd.ttc", None, None),
+    "simhei.ttf": (None, None, None),
+}
+
+
+def _variant_font(font_path, bold, italic):
+    base = Path(font_path)
+    table = _FONT_VARIANTS.get(base.name.lower())
+    if not table:
+        return None
+    index = 3 if (bold and italic) else (0 if bold else (1 if italic else None))
+    if index is None or index >= len(table):
+        return None
+    name = table[index]
+    if not name:
+        return None
+    candidate = base.with_name(name)
+    return candidate if candidate.is_file() else None
+
+
 def render_text_layer(
     text: str,
     *,
@@ -445,21 +478,32 @@ def render_text_layer(
     rgb: Tuple[int, int, int],
     baseline: Tuple[float, float],
     canvas: Tuple[int, int],
+    bold: bool = False,
+    italic: bool = False,
 ) -> "object":
     """用 Pillow 把单行/多行文字渲染成整幅 RGBA 图，供写入文字层通道。
 
     只依赖 Pillow；字体缺失或不支持某些字符时由调用方决定是否降级为像素层。
+    bold/italic 优先换同族字形文件，没有就靠 PSD 的 faux 标志；中文斜体额外做轻微错切。
     """
     from PIL import Image, ImageDraw, ImageFont
 
     width, height = int(canvas[0]), int(canvas[1])
     image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    font = ImageFont.truetype(str(font_path), int(round(float(size_px))))
+    chosen = _variant_font(font_path, bold, italic) or Path(font_path)
+    font = ImageFont.truetype(str(chosen), int(round(float(size_px))))
     draw = ImageDraw.Draw(image)
     x, y = float(baseline[0]), float(baseline[1])
     fill = (int(rgb[0]), int(rgb[1]), int(rgb[2]), 255)
     for index, line in enumerate(str(text).replace("\r\n", "\r").replace("\n", "\r").split("\r")):
         draw.text((x, y + index * float(size_px) * 1.2), line, font=font, fill=fill, anchor="ls")
+    if italic and _variant_font(font_path, bold, italic) is None:
+        # 中文字体没有斜体文件：轻微错切，避免"PS 里斜体、预览却是正体"
+        image = image.transform(
+            image.size, Image.AFFINE,
+            (1, 0.22, -0.22 * height * 0.5, 0, 1, 0),
+            resample=Image.BICUBIC,
+        )
     return image
 
 

@@ -173,3 +173,50 @@ class FitTest(unittest.TestCase):
         spec = psd_layers.build_text_layer_specs({"textRecognition": parsed}, 1600, 1000)[0]
         # 40 输出像素 × (1000/810) ≈ 49.4，框高足够，不应被压缩
         self.assertAlmostEqual(spec["text_spec"]["size"], 49.38, places=1)
+
+class StyleTest(unittest.TestCase):
+    @unittest.skipUnless(FONT_LATIN.is_file(), "Arial 不可用")
+    def test_bold_flag_reaches_tysh(self):
+        from tools.psd_text_layer_writer import apply_spec_to_template
+        plain = apply_spec_to_template("X", size=40, bold=None)
+        bold = apply_spec_to_template("X", size=40, bold=True)
+        self.assertIn(b"/FauxBold false", plain)
+        self.assertIn(b"/FauxBold true", bold)
+        italic = apply_spec_to_template("X", size=40, italic=True)
+        self.assertIn(b"/FauxItalic true", italic)
+
+    @unittest.skipUnless(FONT_LATIN.is_file(), "Arial 不可用")
+    def test_bold_render_uses_bold_face(self):
+        from tools.psd_text_layer_probe import render_text_layer
+        regular = render_text_layer("BOLD", font_path=FONT_LATIN, size_px=40, rgb=(255, 255, 255),
+                                    baseline=(20, 80), canvas=(400, 120))
+        bold = render_text_layer("BOLD", font_path=FONT_LATIN, size_px=40, rgb=(255, 255, 255),
+                                 baseline=(20, 80), canvas=(400, 120), bold=True)
+        r_bbox, b_bbox = regular.getchannel("A").getbbox(), bold.getchannel("A").getbbox()
+        self.assertNotEqual(r_bbox, b_bbox)  # 换成粗体字形后墨迹范围会变
+
+    @unittest.skipUnless(FONT_LATIN.is_file(), "Arial 不可用")
+    def test_italic_render_is_sheared(self):
+        from tools.psd_text_layer_probe import render_text_layer
+        regular = render_text_layer("I", font_path=FONT_LATIN, size_px=60, rgb=(255, 255, 255),
+                                    baseline=(60, 90), canvas=(400, 160))
+        italic = render_text_layer("I", font_path=FONT_LATIN, size_px=60, rgb=(255, 255, 255),
+                                   baseline=(60, 90), canvas=(400, 160), italic=True)
+        self.assertNotEqual(regular.getchannel("A").getbbox(), italic.getchannel("A").getbbox())
+
+    def test_style_flags_flow_into_spec(self):
+        line = {"runs": [{"text": "X", "style": {"font_size": "40", "bold": True, "italic": True}}],
+                "bounding_box": {"absolute": ["200", "300", "320", "360"]}}
+        parsed = psd_layers.parse_text_recognition(
+            recognition_payload(text="X", lines=[line]), 1600, 1000)
+        spec = psd_layers.build_text_layer_specs({"textRecognition": parsed}, 1600, 1000)[0]
+        self.assertIs(spec["text_spec"]["bold"], True)
+        self.assertIs(spec["text_spec"]["italic"], True)
+
+    def test_style_false_is_not_forced(self):
+        line = {"runs": [{"text": "X", "style": {"font_size": "40", "bold": False}}],
+                "bounding_box": {"absolute": ["200", "300", "320", "360"]}}
+        parsed = psd_layers.parse_text_recognition(
+            recognition_payload(text="X", lines=[line]), 1600, 1000)
+        spec = psd_layers.build_text_layer_specs({"textRecognition": parsed}, 1600, 1000)[0]
+        self.assertIsNone(spec["text_spec"]["bold"])

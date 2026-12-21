@@ -568,6 +568,9 @@ def build_text_layer_specs(psd, width, height):
                 "y": round(y1, 1),   # TySh 位置是基线，取该行框底部
                 "font_path": font_path,
                 "font_name": font_name,
+                # 上游 bold/italic 实测不稳定（粗体字也可能报 false），只在明确为真时启用
+                "bold": True if (style or {}).get("bold") is True else None,
+                "italic": True if (style or {}).get("italic") is True else None,
             },
             "name": "文字：" + label,
             "visible": False,

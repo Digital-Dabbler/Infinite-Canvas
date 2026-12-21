@@ -125,3 +125,15 @@
 ### 8.4 测试
 
 `test_psd_*.py` **129/129**。新增/调整：压缩标志=1、解码后长度仍为 w×h、合并预览先 counts 后 data、隐藏位 &2、体积上限改为"小于未压缩体积"。
+
+## 9. 粗体 / 斜体（2026-12-21）
+
+之前文字层一律常规体。现在：
+
+- `apply_text_spec` 支持 `bold` / `italic`，改写 EngineData 样式运行里的 `/FauxBold`、`/FauxItalic`（模板本来就有这三个键，只改 true/false）。
+- Pillow 渲染同步换同族字形文件：`arial.ttf → arialbd.ttf / ariali.ttf / arialbi.ttf`，`msyh.ttc → msyhbd.ttc`；中文没有斜体文件时对整幅渲染图做 12° 轻微错切。
+- 识别结果的 `style.bold / style.italic` 只在**明确为 true** 时生效（上游实测不可靠：粗体字也可能报 false），所以默认不覆盖。
+
+Photoshop 26.10 实测：`fauxBold=true / fauxItalic=true` 回读正确，导出的像素也是粗体与斜体（此前只有标志、像素仍是常规体）。
+
+测试：新增 5 项（标志写入 TySh、粗体字形改变墨迹范围、斜体错切改变轮廓、样式流入规格、false 不强制）；`test_psd_text_export.py` **16/16**、PSD 离线 **134/134**、任务侧 25/25。

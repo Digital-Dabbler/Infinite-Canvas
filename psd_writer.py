@@ -258,6 +258,8 @@ def _expand_text_layers(layers, width: int, height: int) -> list:
                 rgb=tuple(spec.get("rgb") or (255, 255, 255)),
                 baseline=(float(spec.get("x") or 0), float(spec.get("y") or 0)),
                 canvas=(width, height),
+                bold=bool(spec.get("bold")),
+                italic=bool(spec.get("italic")),
             )
             tysh = apply_spec_to_template(
                 str(spec.get("text") or ""),
@@ -265,6 +267,8 @@ def _expand_text_layers(layers, width: int, height: int) -> list:
                 rgb=tuple(spec.get("rgb") or (255, 255, 255)),
                 position=(float(spec.get("x") or 0), float(spec.get("y") or 0)),
                 font_name=spec.get("font_name"),
+                bold=spec.get("bold"),
+                italic=spec.get("italic"),
             )
         except Exception:
             continue
