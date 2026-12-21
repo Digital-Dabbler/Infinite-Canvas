@@ -10,7 +10,7 @@
   'use strict';
 
   const PROMPT_LIMIT = 2000;
-  const MAX_REGIONS = 1;
+  const MAX_REGIONS = 4;
   // 多框开发期的上限；生产默认仍为 1，是否放开由 createState 传入并受此上限约束。
   const MAX_REGIONS_CEILING = 4;
   const HISTORY_LIMIT = 30;

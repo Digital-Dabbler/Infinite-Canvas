@@ -147,7 +147,7 @@
     previewOnly: true,
     maxRegions: (() => {
       const raw = Number(new URLSearchParams(window.location.search).get('maxRegions'));
-      return Number.isInteger(raw) && raw > 0 ? raw : undefined;
+      return Number.isInteger(raw) && raw > 0 ? raw : 1;
     })(),
     translate: key => tr(key, key),
     getMaxImages,

@@ -334,9 +334,9 @@ test('Q17 最大输出张数含底图：清单强校验，自由文本与默认�
   assert.equal(api.validateSubmission(state, { maxImages: null }).errorKey, 'smart.psd.region.maxImagesInvalid');
 });
 
-test('Q31 单框原型没有追加第二轮请求或多框操作', () => {
+test('Q31 生产上限为 4；显式传 1 时仍是单框替换语义', () => {
   const api = regionApi();
-  assert.equal(api.MAX_REGIONS, 1);
+  assert.equal(api.MAX_REGIONS, 4);
   assert.equal(typeof api.addRegion, 'undefined');
   let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 1 });
   state = api.beginDraw(state, { x: 200, y: 220 });
