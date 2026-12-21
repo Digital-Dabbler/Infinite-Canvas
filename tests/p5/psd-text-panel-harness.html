@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>识别文字面板 · 视觉验收</title>
+<link rel="stylesheet" href="/static/css/studio-theme-tokens.css">
+<script src="/static/vendor/js/lucide.js"></script>
+<link rel="stylesheet" href="/static/css/smart-canvas.css">
+<style>
+  body{margin:0;padding:24px;background:var(--canvas-bg,#eef1f6);font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+  .psd-edit-body{display:flex;gap:12px;padding:14px 16px;background:var(--panel,#fff);border-radius:12px;border:1px solid var(--line,#cbd5e1);max-width:900px}
+  .psd-layer-panel{width:240px;flex:0 0 auto;display:flex;flex-direction:column;border:1px solid var(--line,#cbd5e1);border-radius:10px;background:var(--soft,#f8fafc);overflow:hidden;max-height:520px}
+  .psd-layer-list{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding:8px}
+  .fake-row{display:flex;align-items:center;gap:6px;padding:6px 8px;border:1px solid var(--line,#cbd5e1);border-radius:8px;background:var(--card,#f8fafc);font-size:calc(12px * var(--canvas-font-scale,1))}
+  #status{font:12px/1.5 ui-monospace,monospace;color:#475569;margin-top:10px;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<div class="psd-edit-body">
+  <aside class="psd-layer-panel">
+    <div id="psdLayerList" class="psd-layer-list" role="list" aria-label="图层列表">
+      <div class="fake-row">顶部绿色横幅中央的白色英文标题“JACKPOT”</div>
+      <div class="fake-row">背景</div>
+    </div>
+    <!--PSD_TEXT_PANEL_PLACEHOLDER-->
+  </aside>
+</div>
+<div id="status"></div>
+<script>
+// 从真实页面抓面板结构、从真实脚本抽渲染函数，避免验收用的是「另写一份」的假实现。
+async function boot(){
+  const theme = new URLSearchParams(location.search).get('theme') || 'light';
+  document.documentElement.setAttribute('data-theme', theme);
+  document.documentElement.classList.toggle('studio-theme-dark', theme === 'dark');
+  document.body.classList.toggle('studio-theme-dark', theme === 'dark');
+  const status = document.getElementById('status');
+  const logs = [];
+  try{
+    const html = await (await fetch('/static/smart-canvas.html')).text();
+    const start = html.indexOf('<section id="psdTextPanel"');
+    const end = html.indexOf('</section>', start) + '</section>'.length;
+    if(start < 0 || end <= start) throw new Error('panel markup not found');
+    const markup = html.slice(start, end);
+    document.querySelector('.psd-layer-panel').insertAdjacentHTML('beforeend', markup);
+
+    const source = await (await fetch('/static/js/smart-canvas.js')).text();
+    const fStart = source.indexOf('function psdTextEntries(node){');
+    const fEnd = source.indexOf('function renderPsdEditor(){');
+    if(fStart < 0 || fEnd <= fStart) throw new Error('panel functions not found');
+
+    const sandbox = {
+      psdTextPanelEl: document.getElementById('psdTextPanel'),
+      psdTextListEl: document.getElementById('psdTextList'),
+      psdTextCountEl: document.getElementById('psdTextCount'),
+      escapeHtml: v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'),
+      escapeAttr: v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'),
+      tr: k => ({'smart.psd.textCopy':'复制文字','smart.psd.textNoPosition':'位置未确认'}[k] || k),
+      trf: (k,p) => p.n + ' 条',
+      document,
+    };
+    // eslint-disable-next-line no-new-func
+    new Function(...Object.keys(sandbox), source.slice(fStart, fEnd) + '\nreturn {renderPsdTextPanel};')
+      .apply(null, Object.values(sandbox)).renderPsdTextPanel(window.__FIXTURE__);
+
+    if(window.lucide?.createIcons) window.lucide.createIcons();
+    const rowEls = [...document.querySelectorAll('.psd-text-row')];
+    const heights = rowEls.map(el => Math.round(el.getBoundingClientRect().height));
+    const rows = rowEls.length;
+    const listEl = document.getElementById('psdTextList');
+    const listClipped = listEl.scrollHeight > listEl.clientHeight + 2;
+    const listBox = listEl.getBoundingClientRect();
+    const lastRow = rowEls[rowEls.length - 1].getBoundingClientRect();
+    const lastRowVisible = lastRow.bottom <= listBox.bottom + 2;
+    const badges = document.querySelectorAll('.psd-text-badge').length;
+    const count = document.getElementById('psdTextCount').textContent.trim();
+    const hidden = document.getElementById('psdTextPanel').hidden;
+    const panelEl = document.getElementById('psdTextPanel');
+    const asideEl = document.querySelector('.psd-layer-panel');
+    logs.push(`sizes=aside:${Math.round(asideEl.getBoundingClientRect().height)}/panel:${Math.round(panelEl.getBoundingClientRect().height)}/list:${listEl.clientHeight}/${listEl.scrollHeight}`);
+    logs.push(`heights=${heights.join('/')}`, `clipped=${listClipped}`, `lastVisible=${lastRowVisible}`, `rows=${rows}`, `badges=${badges}`, `count=${count}`, `hidden=${hidden}`,
+              `width=${document.documentElement.clientWidth}`);
+    window.__PANEL_OK__ = rows === 2 && hidden === false && count === '2 条' && heights.every(h => h > 12) && !listClipped && lastRowVisible;
+    document.title = (window.__PANEL_OK__ ? 'PANEL_OK ' : 'PANEL_BAD ') + logs.join(' ');
+    status.textContent = logs.join(' ');
+  }catch(e){
+    status.textContent = 'ERROR ' + (e && e.message ? e.message : e);
+    window.__PANEL_OK__ = false;
+    document.title = 'PANEL_BAD ' + (e && e.message ? e.message : e);
+  }
+}
+window.__FIXTURE__ = { psd: { textRecognition: { version: 1, entries: [
+  { id:'text-1', text:'JACKPOT', box:[565,100,730,150], space:'output_pixels' },
+  { id:'text-2', text:'第二行示例\n支持换行与较长的一句说明文字，用于检查窄屏换行表现。', box:null, space:'unknown' },
+] } } };
+boot();
+</script>
+</body>
+</html>
