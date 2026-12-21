@@ -1033,7 +1033,9 @@
 ,"smart.psd.textCopied": { zh: "已复制", en: "Copied" }
 ,"smart.psd.textCopyFailed": { zh: "复制失败，请手动选择文字", en: "Copy failed, select the text manually" }
 ,"smart.psd.textNoPosition": { zh: "位置未确认", en: "Position unconfirmed" }
-,"smart.psd.editSub": { zh: "拖动图层调整位置，双击名称重命名；坐标始终为原图像素", en: "Drag layers to move, double-click names to rename; coordinates stay in source pixels" }
+
+,"smart.psd.textRecognitionToggle": { zh: "识别文字", en: "Recognize text" }
+,"smart.psd.textRecognitionHint": { zh: "读取图层里的文字，可在图层编辑里逐条复制；会随画布保存，能看这个画布的人也能看到。", en: "Reads text from the layers for copying in the layer editor; it is saved with the canvas and visible to anyone who can read it." },"smart.psd.editSub": { zh: "拖动图层调整位置，双击名称重命名；坐标始终为原图像素", en: "Drag layers to move, double-click names to rename; coordinates stay in source pixels" }
         ,"smart.psd.compare": { zh: "原图对照", en: "Compare Original" }
 ,"smart.psd.undo": { zh: "撤销", en: "Undo" }
         ,"smart.psd.export": { zh: "导出 PSD", en: "Export PSD" }

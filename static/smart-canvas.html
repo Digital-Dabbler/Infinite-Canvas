@@ -313,6 +313,11 @@
                                             <input id="psdCreateMaxImagesInput" type="text" inputmode="numeric" autocomplete="off" min="2" max="100">
                                         </label>
                                         <p class="psd-settings-hint" data-i18n="smart.psd.maxImagesHint">包含背景，实际输出可能更少。上限越高，可能占用更多额度。</p>
+                                        <label class="psd-check-field">
+                                            <input id="psdCreateTextRecognition" type="checkbox">
+                                            <span data-i18n="smart.psd.textRecognitionToggle">识别文字</span>
+                                        </label>
+                                        <p class="psd-settings-hint psd-text-recognition-hint" data-i18n="smart.psd.textRecognitionHint">读取图层里的文字，可在图层编辑里逐条复制；会随画布保存，能看这个画布的人也能看到。</p>
                                     </div>
                                 </div>
                                 <button id="psdCreateRun" class="image-edit-btn primary" type="button"><i data-lucide="layers-3"></i><span data-i18n="smart.psd.start">开始拆分</span></button>

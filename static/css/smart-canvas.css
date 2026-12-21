@@ -2625,6 +2625,9 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
 .psd-mode-btn:hover:not(.active){color:var(--text,#172033);background:color-mix(in srgb,var(--text) 8%,transparent)}
 .psd-mode-btn:focus-visible{outline:2px solid var(--rh-brand,#315f9d);outline-offset:2px}
 .psd-field{display:flex;flex-direction:column;gap:6px;font-size:calc(12px * var(--canvas-font-scale,1));color:var(--text,#172033)}.psd-field textarea{width:100%;box-sizing:border-box;border:1px solid var(--line,#cbd5e1);border-radius:9px;padding:8px 10px;background:var(--soft,#f8fafc);color:var(--text,#172033);font:inherit;resize:vertical;min-height:64px}.psd-field select{border:1px solid var(--line,#cbd5e1);border-radius:9px;padding:7px 9px;background:var(--soft,#f8fafc);color:var(--text,#172033);font:inherit}.psd-field textarea:focus,.psd-field select:focus{outline:none;border-color:var(--strong,#315f9d)}
+.psd-check-field{display:flex;align-items:center;gap:8px;font-size:calc(12px * var(--canvas-font-scale,1));color:var(--text,#172033);cursor:pointer}
+.psd-check-field input{width:15px;height:15px;accent-color:var(--rh-brand,#315f9d);cursor:pointer}
+.psd-settings-hint.psd-text-recognition-hint{margin:0;line-height:1.45}
 .psd-actions{display:flex;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--line,#cbd5e1)}
 .psd-edit-body{display:flex;gap:12px;padding:14px 16px;flex:1;min-height:0}
 .psd-layer-panel{width:240px;flex:0 0 auto;min-height:0;display:flex;flex-direction:column;border:1px solid var(--line,#cbd5e1);border-radius:10px;background:var(--soft,#f8fafc);overflow:hidden}

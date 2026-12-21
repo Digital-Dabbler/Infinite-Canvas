@@ -124,3 +124,27 @@ test('多行文本按 pre-wrap 展示（样式存在）', () => {
     assert.match(css, /\.psd-text-value\{[^}]*white-space:pre-wrap/);
     assert.match(css, /\.psd-text-panel\[hidden\]\{display:none\}/);
 });
+
+test('创建面板提供识别文字开关，默认关闭', () => {
+    const html = fs.readFileSync(path.join(ROOT, 'static', 'smart-canvas.html'), 'utf8');
+    const match = html.match(/<input id="psdCreateTextRecognition"[^>]*>/);
+    assert.ok(match, '识别文字开关未找到');
+    assert.ok(!/\schecked(\s|>|\/)/.test(match[0]), '开关默认必须是关闭');
+    assert.match(html, /data-i18n="smart\.psd\.textRecognitionHint"/, '缺少说明文案');
+});
+
+test('提交请求按勾选状态携带 text_recognition', () => {
+    const start = SOURCE.indexOf("document.getElementById?.('psdCreateTextRecognition')?.checked === true");
+    assert.ok(start > 0, '未读取开关状态');
+    const body = SOURCE.slice(start, start + 900);
+    assert.match(body, /text_recognition:true/, '勾选时应发送 text_recognition');
+    assert.match(body, /created\.textRecognitionRequested = textRecognition/, '应把选择记到节点上');
+});
+
+test('未勾选时不发送 text_recognition（服务端保持默认关闭）', () => {
+    const start = SOURCE.indexOf('...(textRecognition ? {text_recognition:true} : {}),');
+    assert.ok(start > 0, '开关未接入 payload');
+    // 只有真值才展开该字段，说明关闭时请求体与历史一致。
+    const idx = SOURCE.indexOf('text_recognition', start);
+    assert.ok(idx > 0);
+});

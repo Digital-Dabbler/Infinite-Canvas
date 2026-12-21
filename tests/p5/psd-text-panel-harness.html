@@ -43,6 +43,18 @@ async function boot(){
     const markup = html.slice(start, end);
     document.querySelector('.psd-layer-panel').insertAdjacentHTML('beforeend', markup);
 
+    // 顺带把「输出设置」浮层搬进来，验收新增的识别文字开关。
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const popover = doc.getElementById('psdCreateSettingsPopover');
+    if(popover){
+      popover.hidden = false;
+      const holder = document.createElement('div');
+      holder.className = 'psd-settings-control harness-popover';
+      holder.style.marginTop = '18px';
+      holder.appendChild(document.adoptNode(popover));
+      document.body.appendChild(holder);
+    }
+
     const source = await (await fetch('/static/js/smart-canvas.js')).text();
     const fStart = source.indexOf('function psdTextEntries(node){');
     const fEnd = source.indexOf('function renderPsdEditor(){');

@@ -15293,6 +15293,11 @@ async function submitPsdDecompose(){
         })) throw new Error(tr('smart.psd.submitStateChanged'));
         // 对齐后端 CanvasPsdRequest 契约：batch 字段与服务端登记 pendingTasks/生成日志所需元数据。
         const settings = maxImages === undefined ? {resolution} : {resolution, max_images:maxImages};
+        // 识别文字默认关闭：只有用户显式勾选才请求，且结果会随画布保存给可读成员。
+        // 开关按需查询，避免提交函数依赖模块级缓存（离线测试会把函数单独提取执行）。
+        const textRecognition = typeof document !== 'undefined'
+            && document.getElementById?.('psdCreateTextRecognition')?.checked === true;
+        created.textRecognitionRequested = textRecognition;
         const payload = {
             canvas_id:submissionCanvasId,
             node_id:created.id,
@@ -15302,6 +15307,7 @@ async function submitPsdDecompose(){
             prompt,
             resolution,
             ...(maxImages === undefined ? {} : {max_images:maxImages}),
+            ...(textRecognition ? {text_recognition:true} : {}),
             log_run:{nodeType:'smart-psd', prompt, settings, refs:[]},
             log_started_at:created.runStartedAt,
         };
