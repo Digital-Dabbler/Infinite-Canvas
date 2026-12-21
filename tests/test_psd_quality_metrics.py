@@ -166,3 +166,48 @@ class PartColorTest(unittest.TestCase):
             report = qm.evaluate(source, [{"name": "left", "path": str(holed), "rect": wh(LEFT)}], OBJECTS)
             eye = next(o for o in report["objects"] if o["name"] == "eye")
             self.assertLess(eye["recall"], 0.1)
+
+class PatchMetricTest(unittest.TestCase):
+    """补丁检测：干净底图应接近 0，明显的矩形补丁必须被测出来。"""
+
+    BOX = {"name": "hole", "rect": [200, 200, 200, 200]}
+
+    def _base(self, temp: Path, patch: bool = False, delta: int = 0) -> Path:
+        image = Image.new("RGB", (800, 800), (26, 24, 48))
+        if patch:
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((200, 200, 400, 400),
+                           fill=(26 + delta, 24 + delta, 48 + delta))
+        path = temp / ("patched.png" if patch else "clean.png")
+        image.save(path)
+        return path
+
+    def test_clean_base_has_no_seam(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = self._base(Path(temp))
+            row = qm.patch_metrics(base, [self.BOX])[0]
+            self.assertLessEqual(row["step"], 2)
+            self.assertLessEqual(row["boundary_step"], 2)
+
+    def test_obvious_patch_is_detected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = self._base(Path(temp), patch=True, delta=-14)
+            row = qm.patch_metrics(base, [self.BOX], edge_band=3)[0]
+            self.assertGreaterEqual(row["step"], 8)
+            self.assertGreaterEqual(row["boundary_step"], 6)
+
+    def test_blurred_patch_lowers_texture(self):
+        with tempfile.TemporaryDirectory() as temp:
+            image = Image.new("RGB", (800, 800), (26, 24, 48))
+            draw = ImageDraw.Draw(image)
+            for x in range(150, 450, 6):
+                draw.line((x, 150, x + 3, 450), fill=(60, 70, 110))
+            patch = image.copy()
+            from PIL import ImageFilter as _F
+            blurred = patch.crop((200, 200, 400, 400)).filter(_F.GaussianBlur(6))
+            patch.paste(blurred, (200, 200))
+            path = Path(temp) / "blurred.png"
+            patch.save(path)
+            row = qm.patch_metrics(path, [self.BOX])[0]
+            self.assertIsNotNone(row["texture_ratio"])
+            self.assertLess(row["texture_ratio"], 0.7)

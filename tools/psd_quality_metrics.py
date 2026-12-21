@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Sequence, Tuple
 
-from PIL import Image, ImageChops, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 
 def _mask_from_channel(channel: Image.Image, tolerance: int) -> Image.Image:
@@ -195,6 +195,99 @@ def residual_check(image_path: str | Path, base_path: str | Path,
                                                       obj.get("tolerance", 24), obj.get("box")), gt))
         out.append({"name": obj.get("name"), "gt_pixels": count,
                     "residual_pixels": still, "residual": round(still / count, 4)})
+    return out
+
+
+def _mean_edge_energy(region: Image.Image) -> float:
+    gray = region.convert("L").filter(ImageFilter.FIND_EDGES)
+    hist = gray.histogram()
+    total = sum(hist)
+    if not total:
+        return 0.0
+    return sum(index * count for index, count in enumerate(hist)) / total
+
+
+def patch_metrics(base_path: str | Path, boxes: Iterable[Dict[str, Any]],
+                  ring: int = 10, edge_band: int = 3) -> List[Dict[str, Any]]:
+    """补全补丁检测：查被移除区域的「边界阶跃」与「纹理差」，用来抓矩形补丁。
+
+    step           区域内外中位色差（补丁整体偏色会大）
+    boundary_step  沿框边界的逐点色差（补丁直边会大）
+    texture_ratio  区域内边缘能量 / 外围边缘能量（补丁被糊平会明显 < 1）
+    """
+    base = Image.open(base_path).convert("RGB")
+    width, height = base.size
+    pixels = base.load()
+    out: List[Dict[str, Any]] = []
+    for item in boxes or []:
+        rect = item.get("rect") or [0, 0, 0, 0]
+        x, y, w, h = (float(rect[i]) for i in range(4))
+        x0, y0 = int(round(x)), int(round(y))
+        x1, y1 = int(round(x + w)), int(round(y + h))
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            continue
+        pad = max(ring, edge_band + 1)
+        x0, y0 = max(pad, x0), max(pad, y0)
+        x1, y1 = min(width - pad - 1, x1), min(height - pad - 1, y1)
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            continue
+        inner = base.crop((x0, y0, x1, y1))
+        outer_box = (max(0, x0 - ring), max(0, y0 - ring), min(width, x1 + ring), min(height, y1 + ring))
+        outer = base.crop(outer_box)
+
+        # 中位数要在「区域内部」和「区域外围（排除区域本身）」分别统计，
+        # 否则外围包含被检区域本身，补丁一大会把外围中位数也带偏成补丁色。
+        inner_samples = [[], [], []]
+        for yy in range(y0, y1, 2):
+            for xx in range(x0, x1, 2):
+                pixel = pixels[xx, yy]
+                for channel in range(3):
+                    inner_samples[channel].append(pixel[channel])
+        outer_samples = [[], [], []]
+        for yy in range(outer_box[1], outer_box[3], 2):
+            for xx in range(outer_box[0], outer_box[2], 2):
+                if x0 <= xx < x1 and y0 <= yy < y1:
+                    continue
+                pixel = pixels[xx, yy]
+                for channel in range(3):
+                    outer_samples[channel].append(pixel[channel])
+        inner_median = [sorted(values)[len(values) // 2] if values else 0 for values in inner_samples]
+        outer_median = [sorted(values)[len(values) // 2] if values else 0 for values in outer_samples]
+        step = max(abs(inner_median[c] - outer_median[c]) for c in range(3))
+
+        diffs = []
+        for offset in range(1, edge_band + 1):
+            for yy in range(y0, y1, 2):
+                inside = pixels[x0 + offset - 1, yy]
+                outside = pixels[x0 - offset, yy]
+                diffs.append(max(abs(inside[c] - outside[c]) for c in range(3)))
+                inside = pixels[x1 - offset, yy]
+                outside = pixels[x1 + offset - 1, yy]
+                diffs.append(max(abs(inside[c] - outside[c]) for c in range(3)))
+            for xx in range(x0, x1, 2):
+                inside = pixels[xx, y0 + offset - 1]
+                outside = pixels[xx, y0 - offset]
+                diffs.append(max(abs(inside[c] - outside[c]) for c in range(3)))
+                inside = pixels[xx, y1 - offset]
+                outside = pixels[xx, y1 + offset - 1]
+                diffs.append(max(abs(inside[c] - outside[c]) for c in range(3)))
+        diffs.sort()
+        boundary = diffs[len(diffs) // 2] if diffs else 0
+
+        inside_energy = _mean_edge_energy(inner)
+        ring_region = outer.copy()
+        draw = ImageDraw.Draw(ring_region)
+        draw.rectangle((x0 - outer_box[0], y0 - outer_box[1], x1 - outer_box[0] - 1, y1 - outer_box[1] - 1),
+                       fill=(0, 0, 0))
+        outer_energy = _mean_edge_energy(ring_region)
+        ratio = round(inside_energy / outer_energy, 3) if outer_energy > 0.5 else None
+
+        out.append({
+            "name": item.get("name"),
+            "step": int(step),
+            "boundary_step": int(boundary),
+            "texture_ratio": ratio,
+        })
     return out
 
 
