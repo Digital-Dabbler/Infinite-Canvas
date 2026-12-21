@@ -77,6 +77,9 @@ let psdCreateMaxImagesMode = 'default';
 const psdEditModal = document.getElementById('psdEditModal');
 const psdEditCloseButton = document.getElementById('psdEditClose');
 const psdLayerListEl = document.getElementById('psdLayerList');
+const psdTextPanelEl = document.getElementById('psdTextPanel');
+const psdTextListEl = document.getElementById('psdTextList');
+const psdTextCountEl = document.getElementById('psdTextCount');
 const psdStageWrap = document.getElementById('psdStageWrap');
 const psdCompareToggle = document.getElementById('psdCompareToggle');
 const psdExportButton = document.getElementById('psdExportBtn');
@@ -15435,6 +15438,34 @@ function closePsdEditor(){
     psdEditorSelectedLayerId = '';
     psdDragState = null;
 }
+// 识别文字面板：只读列表 + 逐条复制。数据来自 node.psd.textRecognition（服务端解析），
+// 开关默认关闭，旧节点没有该字段时整块面板隐藏，不影响原有图层编辑。
+function psdTextEntries(node){
+    const entries = node?.psd?.textRecognition?.entries;
+    if(!Array.isArray(entries)) return [];
+    return entries.filter(entry => entry && typeof entry.text === 'string' && entry.text);
+}
+function psdTextRowHtml(entry, index){
+    const confirmed = Array.isArray(entry?.box) && entry.box.length === 4;
+    const copyLabel = escapeAttr(tr('smart.psd.textCopy'));
+    return `<div class="psd-text-row" role="listitem">
+        <span class="psd-text-value">${escapeHtml(String(entry.text || ''))}</span>
+        ${confirmed ? '' : `<span class="psd-text-badge">${escapeHtml(tr('smart.psd.textNoPosition'))}</span>`}
+        <button type="button" class="psd-text-copy" data-psd-text-copy="${index}" title="${copyLabel}" aria-label="${copyLabel}"><i data-lucide="copy"></i></button>
+    </div>`;
+}
+function renderPsdTextPanel(node){
+    if(!psdTextPanelEl) return;
+    const entries = psdTextEntries(node);
+    psdTextPanelEl.hidden = entries.length === 0;
+    if(!entries.length){
+        if(psdTextListEl) psdTextListEl.innerHTML = '';
+        if(psdTextCountEl) psdTextCountEl.textContent = '';
+        return;
+    }
+    if(psdTextCountEl) psdTextCountEl.textContent = trf('smart.psd.textCount', {n: entries.length});
+    if(psdTextListEl) psdTextListEl.innerHTML = entries.map(psdTextRowHtml).join('');
+}
 function renderPsdEditor(){
     const node = psdEditorNode();
     if(!node?.psd) return;
@@ -15454,6 +15485,7 @@ function renderPsdEditor(){
             </div>`;
         }).join('');
     }
+    renderPsdTextPanel(node);
     const stage = document.getElementById('psdStage');
     if(stage){
         // 用 outerHTML 重建可交互图层栈（委托事件绑在静态外层 #psdStageWrap 上，重建不打断监听）。
@@ -15654,6 +15686,17 @@ psdLayerListEl?.addEventListener('click', event => {
             layers.splice(index - 1, 0, layer);
         });
     }
+});
+// 识别文字：逐条复制（只读，不写画布）。
+psdTextListEl?.addEventListener('click', async event => {
+    const button = event.target.closest?.('[data-psd-text-copy]');
+    if(!button) return;
+    event.preventDefault();
+    const entry = psdTextEntries(psdEditorNode())[Number(button.dataset.psdTextCopy)];
+    if(!entry) return;
+    const ok = await copyTextToClipboard(entry.text);
+    toast(ok ? tr('smart.psd.textCopied') : tr('smart.psd.textCopyFailed'));
+    button.classList.toggle('copied', Boolean(ok));
 });
 // 双击图层名改名为行内输入框；Enter/失焦提交，Esc 放弃。
 psdLayerListEl?.addEventListener('dblclick', event => {

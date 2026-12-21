@@ -2634,6 +2634,21 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
 .psd-layer-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .psd-layer-order{display:flex;gap:2px}.psd-layer-order button{border:1px solid var(--line,#cbd5e1);background:transparent;border-radius:6px;cursor:pointer;padding:2px;display:inline-flex;color:var(--text,#172033)}.psd-layer-order button:hover:not(:disabled){border-color:var(--rh-brand,#315f9d);color:var(--rh-brand,#315f9d)}.psd-layer-order button:disabled{opacity:.35;cursor:default}.psd-layer-order i{width:13px;height:13px}
 .psd-rename-input{flex:1;min-width:0;border:1px solid var(--rh-brand,#315f9d);border-radius:6px;padding:3px 6px;font:inherit;color:var(--text,#172033);background:var(--card,#fff)}
+/* 识别文字面板：只读列表，跟在图层列表下方；没有识别结果时整块 hidden，不占空间。*/
+.psd-text-panel{flex:0 0 auto;max-height:42%;display:flex;flex-direction:column;gap:6px;padding:8px;border-top:1px solid var(--line,#cbd5e1);min-height:0}
+.psd-text-panel[hidden]{display:none}
+.psd-text-head{display:flex;align-items:center;gap:6px;font-size:calc(12px * var(--canvas-font-scale,1));color:var(--text,#172033)}
+.psd-text-count{color:var(--muted,#64748b);font-size:calc(11px * var(--canvas-font-scale,1))}
+.psd-text-list{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:6px}
+.psd-text-row{display:flex;align-items:flex-start;gap:6px;padding:6px 8px;border:1px solid var(--line,#cbd5e1);border-radius:8px;background:var(--card,#fff);color:var(--text,#172033);font-size:calc(12px * var(--canvas-font-scale,1))}
+.psd-text-value{flex:1;min-width:0;white-space:pre-wrap;word-break:break-word;line-height:1.45;max-height:5.8em;overflow-y:auto}
+.psd-text-badge{flex:0 0 auto;align-self:flex-start;padding:1px 6px;border-radius:999px;border:1px solid rgba(251,191,36,.5);background:rgba(251,191,36,.14);color:#8a5a00;font-size:calc(10px * var(--canvas-font-scale,1));white-space:nowrap}
+.psd-text-copy{flex:0 0 auto;border:1px solid var(--line,#cbd5e1);background:transparent;border-radius:6px;padding:3px;display:inline-flex;cursor:pointer;color:var(--text,#172033)}
+.psd-text-copy:hover{border-color:var(--rh-brand,#315f9d);color:var(--rh-brand,#315f9d)}
+.psd-text-copy:focus-visible{outline:2px solid var(--rh-brand,#315f9d);outline-offset:2px}
+.psd-text-copy.copied{border-color:#16a34a;color:#16a34a}
+.psd-text-copy i{width:13px;height:13px}
+.psd-text-note{margin:0;color:var(--muted,#64748b);font-size:calc(10.5px * var(--canvas-font-scale,1));line-height:1.4}
 .psd-stage-area{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px;min-height:0}
 /* 舞台盒：flex:1 + min-height:0 + overflow:hidden——编辑卡片已定高（.psd-edit-panel height），
    wrap 尺寸只由弹窗决定，栈内容 px 不回推 wrap/弹窗，打断「测量→重渲染→越点越大」的反馈环。*/

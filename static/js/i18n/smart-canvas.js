@@ -1025,7 +1025,15 @@
         ,"smart.psd.cancel": { zh: "取消", en: "Cancel" }
         ,"smart.psd.start": { zh: "开始拆分", en: "Start Split" }
         ,"smart.psd.editTitle": { zh: "图层编辑", en: "Layer Editing" }
-        ,"smart.psd.editSub": { zh: "拖动图层调整位置，双击名称重命名；坐标始终为原图像素", en: "Drag layers to move, double-click names to rename; coordinates stay in source pixels" }
+
+,"smart.psd.textTitle": { zh: "识别文字", en: "Recognized text" }
+,"smart.psd.textCount": { zh: "{n} 条", en: "{n} item(s)" }
+,"smart.psd.textNote": { zh: "文字由图片识别得出，可能与图层内容不完全一致；画布可读成员可见。", en: "Text is recognized from the image and may differ slightly from the layer; canvas readers can see it." }
+,"smart.psd.textCopy": { zh: "复制文字", en: "Copy text" }
+,"smart.psd.textCopied": { zh: "已复制", en: "Copied" }
+,"smart.psd.textCopyFailed": { zh: "复制失败，请手动选择文字", en: "Copy failed, select the text manually" }
+,"smart.psd.textNoPosition": { zh: "位置未确认", en: "Position unconfirmed" }
+,"smart.psd.editSub": { zh: "拖动图层调整位置，双击名称重命名；坐标始终为原图像素", en: "Drag layers to move, double-click names to rename; coordinates stay in source pixels" }
         ,"smart.psd.compare": { zh: "原图对照", en: "Compare Original" }
 ,"smart.psd.undo": { zh: "撤销", en: "Undo" }
         ,"smart.psd.export": { zh: "导出 PSD", en: "Export PSD" }

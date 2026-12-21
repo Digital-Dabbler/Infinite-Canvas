@@ -361,6 +361,14 @@
                 <div class="psd-edit-body">
                     <aside class="psd-layer-panel">
                         <div id="psdLayerList" class="psd-layer-list" role="list" aria-label="图层列表"></div>
+                        <section id="psdTextPanel" class="psd-text-panel" hidden aria-labelledby="psdTextTitle">
+                            <div class="psd-text-head">
+                                <strong id="psdTextTitle" data-i18n="smart.psd.textTitle">识别文字</strong>
+                                <span id="psdTextCount" class="psd-text-count"></span>
+                            </div>
+                            <div id="psdTextList" class="psd-text-list" role="list"></div>
+                            <p class="psd-text-note" data-i18n="smart.psd.textNote">文字由图片识别得出，可能与图层内容不完全一致；画布可读成员可见。</p>
+                        </section>
                     </aside>
                     <div class="psd-stage-area">
                         <div id="psdStageWrap" class="psd-stage-wrap">
