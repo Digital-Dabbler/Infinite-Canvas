@@ -298,15 +298,17 @@ def summarize_result_structure(
     payload: Any,
     *,
     text_keys: Sequence[str] = ("text",),
+    nested_text_keys: Sequence[str] = ("textRecognition",),
     url_keys: Sequence[str] = ("url", "fileUrl", "imageUrl"),
     description_keys: Sequence[str] = ("description",),
     max_depth: int = 16,
 ) -> Dict[str, Any]:
     """观察合成/脱敏结构，只输出已知容器路径和计数；未知键名与所有原值均不输出。"""
     text_key_set = {str(key) for key in text_keys}
+    nested_key_set = {str(key) for key in nested_text_keys}
     url_key_set = {str(key) for key in url_keys}
     desc_key_set = {str(key) for key in description_keys}
-    recognized = text_key_set | url_key_set | desc_key_set | _METADATA_KEYS
+    recognized = text_key_set | nested_key_set | url_key_set | desc_key_set | _METADATA_KEYS
     containers: List[Tuple[Tuple[str, ...], List[Any]]] = []
     other_fields_ignored = 0
     truncated = False
@@ -368,6 +370,13 @@ def summarize_result_structure(
             entries_seen += 1
             text_present = any(key in entry for key in text_key_set)
             text_values = [entry.get(key) for key in text_key_set if key in entry]
+            # 真实上游把识别结果放在 results[i].textRecognition.text 的嵌套结构里；
+            # 顶层 text 可能为 null。这里把嵌套结构里的 text 一并计入。
+            for key in nested_key_set:
+                nested = entry.get(key)
+                if isinstance(nested, dict) and "text" in nested:
+                    text_present = True
+                    text_values.append(nested.get("text"))
             nonempty_text = any(isinstance(value, str) and value.strip() for value in text_values)
             nonstring_text = any(value is not None and not isinstance(value, str) for value in text_values)
             url_present = any(isinstance(entry.get(key), str) and entry.get(key).strip() for key in url_key_set)

@@ -298,5 +298,44 @@ class StructureAndPrivacyTest(unittest.TestCase):
             self.assertNotIn(forbidden, source, forbidden)
 
 
+class RealShapeTest(unittest.TestCase):
+    """按 F2 真实回包结构（已脱敏）验证摘要器能看见嵌套识别文本。"""
+
+    def _payload(self, text="JACKPOT"):
+        return {
+            "results": [
+                {"url": "/assets/base.png", "outputType": "png", "text": None, "size": "1295x810", "background": "opaque", "zindex": 0},
+                {"url": "/assets/layer.png", "outputType": "png", "text": None, "size": "1084x967",
+                 "boundingBox": {"absolute": [530, 18, 762, 225], "normalized": [409, 22, 588, 278]},
+                 "textRecognition": {"text": text, "lines": [{"runs": [{"text": text, "style": {"font_size": 39.9}}],
+                                                              "bounding_box": {"absolute": ["566", "100", "730", "148"]}}]},
+                 "zindex": 1},
+            ]
+        }
+
+    def test_nested_text_recognition_counts_as_text(self):
+        summary = probe.summarize_result_structure(self._payload())
+        self.assertEqual(summary["container_state"], "seen_text_present")
+        self.assertEqual(summary["entries_with_nonempty_text"], 1)
+        self.assertEqual(summary["entries_with_text_and_url"], 1)
+
+    def test_top_level_null_text_alone_is_still_empty(self):
+        payload = self._payload()
+        del payload["results"][1]["textRecognition"]
+        summary = probe.summarize_result_structure(payload)
+        self.assertEqual(summary["container_state"], "seen_text_empty")
+        self.assertEqual(summary["entries_with_nonempty_text"], 0)
+
+    def test_string_coordinates_are_accepted_by_judge(self):
+        payload = self._payload()
+        line = payload["results"][1]["textRecognition"]["lines"][0]
+        result = probe.judge_text_observation(
+            [{"text": line["runs"][0]["text"], "box": [float(v) for v in line["bounding_box"]["absolute"]],
+              "space": "output_pixels", "kind": "text"}],
+            output_size=(1295, 810),
+        )
+        self.assertTrue(result["targeted_extraction_pass"])
+
+
 if __name__ == "__main__":
     unittest.main()
