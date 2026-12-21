@@ -372,11 +372,12 @@
       state = R.createState({
         imageWidth: image.naturalWidth,
         imageHeight: image.naturalHeight,
-        maxRegions: R.MAX_REGIONS,
+        maxRegions: options && options.maxRegions ? options.maxRegions : R.MAX_REGIONS,
       });
       if (isActive) fitPreview();
       else viewHasTransform = false;
       refreshAll({ syncText: true });
+      if (state && state.rejection) fail(`smart.psd.region.rejected.${state.rejection}`);
       if (isActive) stage.focus({ preventScroll: true });
     }
 
@@ -427,7 +428,42 @@
     function renderOverlay() {
       clearChildren(overlay);
       if (!isActive || !state || destroyed) return;
-      const region = active();
+      const activeRegion = active();
+      // 多框：先画所有非活动框（只显示编号与轮廓，可点击切换），再画当前框（带手柄）。
+      if (state.maxRegions > 1) {
+        for (const region of state.regions) {
+          if (activeRegion && region.id === activeRegion.id) continue;
+          const outline = projectActiveToOverlay(region.rect);
+          if (!outline) continue;
+          const box = doc.createElement('div');
+          box.className = 'psd-region-box is-inactive';
+          box.dataset.regionId = region.id;
+          box.style.left = `${outline.left}px`;
+          box.style.top = `${outline.top}px`;
+          box.style.width = `${Math.max(1, outline.right - outline.left)}px`;
+          box.style.height = `${Math.max(1, outline.bottom - outline.top)}px`;
+          const outlineBadge = doc.createElement('span');
+          outlineBadge.className = 'psd-region-badge';
+          outlineBadge.textContent = ordinalText(region);
+          if (outline.top < 24) {
+            outlineBadge.classList.add('is-inside-top');
+            outlineBadge.style.left = '4px';
+            outlineBadge.style.top = '4px';
+          } else {
+            outlineBadge.style.left = '0px';
+            outlineBadge.style.top = '-24px';
+          }
+          box.appendChild(outlineBadge);
+          box.addEventListener('pointerdown', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            state = R.selectRegion(state, region.id);
+            refreshAll({ syncText: true });
+          });
+          overlay.appendChild(box);
+        }
+      }
+      const region = activeRegion;
       let rect = null;
       let showHandles = false;
       if (state.gesture) {
