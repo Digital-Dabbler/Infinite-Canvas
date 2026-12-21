@@ -80,7 +80,7 @@ def _image_layer(spec: Dict[str, Any], canvas: Tuple[int, int]) -> Tuple[bytes, 
 
 
 def _text_layer(spec: Dict[str, Any], canvas: Tuple[int, int]) -> Tuple[bytes, bytes, Image.Image]:
-    image = render_text_layer(
+    full = render_text_layer(
         str(spec.get("text") or ""),
         font_path=spec["font_path"], size_px=float(spec.get("size", 48)),
         rgb=tuple(spec.get("rgb", (255, 255, 255))),
@@ -96,9 +96,22 @@ def _text_layer(spec: Dict[str, Any], canvas: Tuple[int, int]) -> Tuple[bytes, b
     info = b"8BIMTySh" + struct.pack(">I", len(tysh)) + tysh
     if len(tysh) % 2:
         info += b"\x00"
-    chans, blobs = _channels(image)
-    record = _layer_record((0, 0, canvas[1], canvas[0]), chans, str(spec.get("name") or "文字"), bool(spec.get("visible", True)), info)
-    return record, b"".join(blobs), image
+
+    # 裁到字形包围盒：图层矩形贴合文字，通道数据只存这块区域
+    bbox = full.getchannel("A").getbbox()
+    if not bbox:
+        x0, y0 = 0, 0
+        cropped = Image.new("RGBA", (1, 1), (0, 0, 0, 0))
+        rect = (0, 0, 1, 1)
+    else:
+        x0, y0, x1, y1 = bbox
+        cropped = full.crop(bbox)
+        rect = (y0, x0, y1, x1)
+    chans, blobs = _channels(cropped)
+    record = _layer_record(rect, chans, str(spec.get("name") or "文字"), bool(spec.get("visible", True)), info)
+    if x0 or y0:
+        full = full.copy()
+    return record, b"".join(blobs), full
 
 
 def build_text_layer_psd(

@@ -99,5 +99,34 @@ class BuildDocumentTest(unittest.TestCase):
             writer.TEMPLATE_TYSH = original
 
 
+class CropTest(unittest.TestCase):
+    def _build_text_only(self):
+        temp = tempfile.TemporaryDirectory(prefix="p5c-crop-")
+        self.addCleanup(temp.cleanup)
+        out = Path(temp.name) / "text.psd"
+        writer.build_text_layer_psd(out, 400, 300, layers=[
+            {"kind": "text", "text": "HI", "size": 60, "rgb": (255, 255, 255),
+             "position": (40, 180), "font_path": "C:/Windows/Fonts/arial.ttf",
+             "font_name": "ArialMT", "name": "文字"},
+        ])
+        return out
+
+    def test_text_layer_rect_matches_glyph_bounds(self):
+        out = self._build_text_only()
+        parsed = probe.parse_psd(out)
+        layer = parsed["layers"][0]
+        top, left, bottom, right = layer["rect"]
+        self.assertLess(right - left, 400)
+        self.assertLess(bottom - top, 300)
+        self.assertGreater(right - left, 0)
+        for cid, length in layer["chans"]:
+            self.assertEqual(length, 2 + (right - left) * (bottom - top))
+
+    def test_cropped_document_is_smaller(self):
+        out = self._build_text_only()
+        cropped = out.stat().st_size
+        self.assertLess(cropped, 400 * 300 * 4 + 200000)
+
+
 if __name__ == "__main__":
     unittest.main()
