@@ -603,6 +603,38 @@ def build_text_layer_specs(psd, width, height):
     return out
 
 
+def text_spec_stats(psd, width, height):
+    """返回文字层生成情况：{(生成层数, 因缺坐标跳过, 因字体缺失跳过)}。
+
+    字体文件缺失（换机器、精简系统）时原来会静默少几层，用户只看到"文字层不见了"；
+    这里把原因分类统计出来，交给界面提示。
+    """
+    recognition = (psd or {}).get("textRecognition") if isinstance(psd, dict) else None
+    entries = (recognition or {}).get("entries") if isinstance(recognition, dict) else None
+    if not isinstance(entries, list) or not entries:
+        return {"built": 0, "noCanvasBox": 0, "noFont": 0}
+    built = len(build_text_layer_specs(psd, width, height))
+    no_box = count_unmapped_text_entries(psd)
+    # 只对"有坐标、本该成层"的行计数字体缺失，避免把缺坐标的条目重复计入
+    ready_lines = 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if not str(entry.get("text") or "").strip():
+            continue
+        line_boxes = [
+            line for line in (entry.get("lines") or [])
+            if isinstance(line, dict) and str(line.get("text") or "").strip()
+            and isinstance(line.get("boxCanvas"), list)
+        ]
+        if line_boxes:
+            ready_lines += len(line_boxes)
+        elif isinstance(entry.get("boxCanvas"), list):
+            ready_lines += 1
+    missing_font = max(0, ready_lines - built)
+    return {"built": built, "noCanvasBox": no_box, "noFont": missing_font}
+
+
 def merge_text_layer_specs(specs, text_layers):
     """把文字层插到对应来源层的上方；匹配不到来源层就放到最顶层。"""
     if not text_layers:

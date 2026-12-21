@@ -220,3 +220,31 @@ class StyleTest(unittest.TestCase):
             recognition_payload(text="X", lines=[line]), 1600, 1000)
         spec = psd_layers.build_text_layer_specs({"textRecognition": parsed}, 1600, 1000)[0]
         self.assertIsNone(spec["text_spec"]["bold"])
+
+class StatsTest(unittest.TestCase):
+    def test_counts_built_and_skipped(self):
+        parsed = psd_layers.parse_text_recognition(recognition_payload(), 1600, 1000)
+        stats = psd_layers.text_spec_stats({"textRecognition": parsed}, 1600, 1000)
+        self.assertEqual(stats["built"], 1)
+        self.assertEqual(stats["noCanvasBox"], 0)
+        self.assertEqual(stats["noFont"], 0)
+
+    def test_legacy_entry_counts_as_no_canvas_box(self):
+        parsed = psd_layers.parse_text_recognition(recognition_payload(), 0, 0)
+        self.assertNotIn("boxCanvas", parsed["entries"][0])
+        stats = psd_layers.text_spec_stats({"textRecognition": parsed}, 1600, 1000)
+        self.assertEqual(stats["built"], 0)
+        self.assertEqual(stats["noCanvasBox"], 1)
+        self.assertEqual(stats["noFont"], 0)
+
+    def test_missing_font_is_counted_separately(self):
+        parsed = psd_layers.parse_text_recognition(recognition_payload(), 1600, 1000)
+        original = psd_layers.PSD_TEXT_FONT_LATIN
+        try:
+            psd_layers.PSD_TEXT_FONT_LATIN = "C:/definitely/not/here.ttf"
+            stats = psd_layers.text_spec_stats({"textRecognition": parsed}, 1600, 1000)
+        finally:
+            psd_layers.PSD_TEXT_FONT_LATIN = original
+        self.assertEqual(stats["built"], 0)
+        self.assertEqual(stats["noCanvasBox"], 0)
+        self.assertEqual(stats["noFont"], 1)

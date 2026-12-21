@@ -15625,9 +15625,10 @@ async function exportPsdFromEditor(){
             // exportedFile 由服务端写入节点并经窄操作广播回来；这里只更新弹窗信息行。
             if(psdExportInfoEl) psdExportInfoEl.textContent = `${data.name || 'layers.psd'}${formatPsdSize(bytes) ? ` · ${formatPsdSize(bytes)}` : ''}`;
             // 旧结果没有画布坐标，文字层会被跳过；说清楚原因，避免被当成导出失败。
-            if(Number(data.textLayersSkipped) > 0 && !(Number(data.textLayers) > 0)){
-                toast(tr('smart.psd.textLayersSkipped'));
-            }
+            const skippedNoFont = Number(data.textLayersSkippedNoFont) || 0;
+            const skippedNoBox = Number(data.textLayersSkippedNoBox) || 0;
+            if(skippedNoFont > 0) toast(tr('smart.psd.textLayersNoFont'));
+            else if(skippedNoBox > 0 && !(Number(data.textLayers) > 0)) toast(tr('smart.psd.textLayersSkipped'));
         }
     } catch(e) {
         if(psdExportInfoEl) psdExportInfoEl.textContent = '';

@@ -24174,6 +24174,7 @@ def build_canvas_psd_file(canvas_id, node_id, persist=True):
     import psd_writer  # 延迟导入：导出器是独立纯模块，只在真正导出时要求就位。
     # 识别文字 → 追加默认隐藏的可编辑文字层；没有识别结果时行为与原来完全一致。
     text_layers = canvas_psd_text_layer_specs(normalized, width, height)
+    stats = psd_layers.text_spec_stats(normalized, width, height)
     specs = canvas_psd_merge_text_layers(specs, text_layers)
     data = psd_writer.build_psd(width, height, specs)
     stamp = time.strftime("%Y%m%d%H%M%S", time.localtime())
@@ -24188,8 +24189,10 @@ def build_canvas_psd_file(canvas_id, node_id, persist=True):
         "sizeBytes": len(data),
         "layerCount": len(specs),
         "textLayers": len(text_layers),
-        # 旧结果（升级前产生）没有画布坐标，导出时无法生成文字层；数字给界面提示用。
-        "textLayersSkipped": psd_layers.count_unmapped_text_entries(normalized),
+        # 跳过原因分类：旧结果缺画布坐标 / 缺字体文件；数字给界面提示用。
+        "textLayersSkipped": stats["noCanvasBox"] + stats["noFont"],
+        "textLayersSkippedNoBox": stats["noCanvasBox"],
+        "textLayersSkippedNoFont": stats["noFont"],
         "exportedAt": now_ms(),
     }
     if not persist:
