@@ -31,6 +31,18 @@ AAE/8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/8AAAAAAAAEBywAAAAAAAQGkAAAAAAAAAMgAAABAAAAAB
 """.strip())
 
 
+def apply_spec_to_template(text, *, size=None, rgb=None, position=None, font_name=None) -> bytes:
+    """把内置 TySh 模板改成本次文字的参数（供生产导出复用）。"""
+    tysh, hits = apply_text_spec(
+        TEMPLATE_TYSH, old_text="JACKPOT", new_text=str(text or ""),
+        size=size, rgb=tuple(rgb) if rgb else None,
+        position=tuple(position) if position else None, font_name=font_name,
+    )
+    if hits != 2:
+        raise RuntimeError("TySh template mismatch")
+    return tysh
+
+
 def _pascal(name: str) -> bytes:
     raw = name.encode("macroman", "replace")[:255]
     return bytes([len(raw)]) + raw + b"\x00" * ((4 - ((1 + len(raw)) % 4)) % 4)

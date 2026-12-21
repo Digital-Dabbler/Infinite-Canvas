@@ -1,0 +1,143 @@
+# -*- coding: utf-8 -*-
+"""导出侧可编辑文字层：规格生成 + 写入 PSD（离线，不联网、不涉及计费）。"""
+from __future__ import annotations
+
+import io
+import sys
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import psd_layers  # noqa: E402
+import psd_writer  # noqa: E402
+from tools import psd_text_layer_probe as probe  # noqa: E402
+
+FONT_LATIN = Path("C:/Windows/Fonts/arial.ttf")
+FONT_CJK = Path("C:/Windows/Fonts/msyh.ttc")
+
+
+def recognition_payload(text="15", lines=None, box=("200", "300", "320", "360")):
+    layer = {
+        "size": "1295x810",
+        "textRecognition": {
+            "text": text,
+            "lines": lines if lines is not None else [{
+                "runs": [{"text": text, "style": {"font_size": "40", "foreground_color": "#FFF2DC"}}],
+                "bounding_box": {"absolute": list(box)},
+            }],
+        },
+        "zindex": 1,
+    }
+    return {"results": [{"size": "1295x810", "zindex": 0}, layer]}
+
+
+def pixel_layer(color=(20, 30, 50, 255), size=(400, 300)):
+    buffer = io.BytesIO()
+    Image.new("RGBA", size, color).save(buffer, format="PNG")
+    return {"png_bytes": buffer.getvalue(), "x": 0, "y": 0,
+            "w": size[0], "h": size[1], "name": "背景", "visible": True}
+
+
+class SpecTest(unittest.TestCase):
+    def test_boxes_are_scaled_to_canvas_space(self):
+        parsed = psd_layers.parse_text_recognition(recognition_payload(), 1600, 1000)
+        entry = parsed["entries"][0]
+        # 输出画布 1295x810 → 画布 1600x1000：按比例换算
+        self.assertAlmostEqual(entry["boxCanvas"][0], 200 * 1600 / 1295, places=1)
+        self.assertAlmostEqual(entry["boxCanvas"][1], 300 * 1000 / 810, places=1)
+        self.assertEqual(parsed["outputSize"], [1295.0, 810.0])
+        self.assertEqual(parsed["canvasSize"], [1600.0, 1000.0])
+
+    def test_each_line_becomes_its_own_layer(self):
+        lines = [
+            {"runs": [{"text": "15", "style": {"font_size": "40"}}],
+             "bounding_box": {"absolute": ["200", "300", "320", "360"]}},
+            {"runs": [{"text": "12", "style": {"font_size": "40"}}],
+             "bounding_box": {"absolute": ["200", "400", "320", "460"]}},
+        ]
+        parsed = psd_layers.parse_text_recognition(recognition_payload(text="15\n12", lines=lines), 1600, 1000)
+        specs = psd_layers.build_text_layer_specs({"textRecognition": parsed}, 1600, 1000)
+        self.assertEqual(len(specs), 2)
+        self.assertEqual([s["text_spec"]["text"] for s in specs], ["15", "12"])
+        self.assertTrue(all(s["visible"] is False for s in specs))
+        self.assertTrue(specs[0]["text_spec"]["y"] < specs[1]["text_spec"]["y"])
+
+    def test_missing_box_canvas_is_skipped_not_guessed(self):
+        parsed = psd_layers.parse_text_recognition(recognition_payload(), 0, 0)
+        self.assertNotIn("boxCanvas", parsed["entries"][0])
+        self.assertEqual(psd_layers.build_text_layer_specs({"textRecognition": parsed}, 1600, 1000), [])
+
+    def test_cjk_text_uses_yahei_font(self):
+        if not FONT_CJK.is_file():
+            self.skipTest("微软雅黑不可用")
+        parsed = psd_layers.parse_text_recognition(recognition_payload(text="标题"), 1600, 1000)
+        spec = psd_layers.build_text_layer_specs({"textRecognition": parsed}, 1600, 1000)[0]
+        self.assertEqual(spec["text_spec"]["font_name"], "MicrosoftYaHei")
+        self.assertEqual(spec["name"][:3], "文字：")
+
+    def test_merge_places_text_above_matching_layer(self):
+        specs = [{"text": "0"}, {"text": "1"}, {"text": "2"}]
+        text_layers = [{"sourceIndex": 1, "name": "文字：x"}]
+        merged = psd_layers.merge_text_layer_specs(specs, text_layers)
+        self.assertEqual([s.get("text") or s.get("name") for s in merged], ["0", "1", "文字：x", "2"])
+        self.assertNotIn("sourceIndex", merged[2])
+
+    def test_merge_appends_when_source_missing(self):
+        merged = psd_layers.merge_text_layer_specs([{"text": "0"}],
+                                                   [{"sourceIndex": 99, "name": "文字：x"}])
+        self.assertEqual([s.get("name") for s in merged], [None, "文字：x"])
+
+
+class WriteTest(unittest.TestCase):
+    @unittest.skipUnless(FONT_LATIN.is_file(), "Arial 不可用")
+    def test_psd_contains_hidden_editable_text_layer(self):
+        specs = [pixel_layer(), {
+            "name": "文字：15", "visible": False,
+            "text_spec": {"text": "15", "size": 40, "rgb": (255, 242, 220),
+                          "x": 60, "y": 220, "font_path": str(FONT_LATIN),
+                          "font_name": "ArialMT"},
+        }]
+        data = psd_writer.build_psd(400, 300, specs)
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "out.psd"
+            path.write_bytes(data)
+            parsed = probe.parse_psd(path)
+        self.assertEqual(len(parsed["layers"]), 2)
+        text_layer = parsed["layers"][1]
+        keys = [info["key"] for info in text_layer["infos"]]
+        self.assertIn(b"TySh", keys)
+        tysh = next(info["data"] for info in text_layer["infos"] if info["key"] == b"TySh")
+        self.assertIn("15".encode("utf-16-be"), tysh)
+        self.assertEqual(len(tysh) % 2, 0)
+        # bit0 = 隐藏
+        self.assertEqual(text_layer["blend"][10] & 1, 1)
+
+    def test_preview_ignores_hidden_text_layer(self):
+        base = pixel_layer()
+        texty = {
+            "name": "文字", "visible": False,
+            "text_spec": {"text": "X", "size": 30, "rgb": (255, 0, 0),
+                          "x": 20, "y": 120, "font_path": str(FONT_LATIN),
+                          "font_name": "ArialMT"},
+        }
+        with_text = psd_writer.build_psd(400, 300, [base, dict(texty)])
+        without = psd_writer.build_psd(400, 300, [base])
+        # 隐藏文字层不进合并预览：尾部 ImageData 应逐字节一致
+        self.assertEqual(with_text[-400 * 300 * 4:], without[-400 * 300 * 4:])
+
+    def test_missing_font_skips_text_layer_instead_of_failing(self):
+        specs = [pixel_layer(), {
+            "name": "文字", "visible": False,
+            "text_spec": {"text": "X", "size": 30, "rgb": (255, 255, 255),
+                          "x": 10, "y": 100, "font_path": "C:/nope/missing.ttf"},
+        }]
+        data = psd_writer.build_psd(400, 300, specs)
+        self.assertGreater(len(data), 1000)
+
+
+if __name__ == "__main__":
+    unittest.main()

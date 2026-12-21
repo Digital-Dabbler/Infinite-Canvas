@@ -15,6 +15,7 @@
 """
 
 import math
+import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -414,10 +415,180 @@ def extract_text_entries(items: Any) -> List[Dict[str, Any]]:
     return entries
 
 
-def parse_text_recognition(payload: Any) -> Optional[Dict[str, Any]]:
-    """整包 → node.psd.textRecognition 结构；没有可复制正文时返回 None。"""
+def _results_output_size(items: Any) -> Optional[Tuple[float, float]]:
+    """上游输出画布尺寸：results[0].size 形如 "1295x810"。"""
+    if not isinstance(items, (list, tuple)):
+        return None
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        raw = str(item.get("size") or "").strip().lower()
+        if "x" not in raw:
+            continue
+        left, right = raw.split("x", 1)
+        try:
+            width, height = float(left), float(right)
+        except ValueError:
+            continue
+        if width > 0 and height > 0:
+            return (width, height)
+    return None
+
+
+def parse_text_recognition(
+    payload: Any,
+    canvas_width: float = 0,
+    canvas_height: float = 0,
+) -> Optional[Dict[str, Any]]:
+    """整包 → node.psd.textRecognition 结构；没有可复制正文时返回 None。
+
+    识别框是「上游输出画布像素」，而画布/PSD 用的是原图像素。给了画布尺寸时
+    同步换算一份 ``boxCanvas`` 并记录 ``outputSize``，导出可编辑文字层直接用；
+    换算失败只丢位置、不丢正文。
+    """
     items = _extract_items(payload)
     entries = extract_text_entries(items)
     if not entries:
         return None
-    return {"version": TEXT_RECOGNITION_VERSION, "entries": entries}
+    output_size = _results_output_size(items)
+    out_w, out_h = output_size or (0.0, 0.0)
+    scale_x = (float(canvas_width) / out_w) if (canvas_width and out_w) else 0.0
+    scale_y = (float(canvas_height) / out_h) if (canvas_height and out_h) else 0.0
+    def _to_canvas(box):
+        if not (isinstance(box, (list, tuple)) and len(box) == 4 and scale_x and scale_y):
+            return None
+        try:
+            return [
+                round(float(box[0]) * scale_x, 1), round(float(box[1]) * scale_y, 1),
+                round(float(box[2]) * scale_x, 1), round(float(box[3]) * scale_y, 1),
+            ]
+        except (TypeError, ValueError):
+            return None
+
+    for entry in entries:
+        converted = _to_canvas(entry.get("box"))
+        if converted:
+            entry["boxCanvas"] = converted
+        for line in entry.get("lines") or []:
+            if not isinstance(line, dict):
+                continue
+            line_converted = _to_canvas(line.get("box"))
+            if line_converted:
+                line["boxCanvas"] = line_converted
+    result: Dict[str, Any] = {"version": TEXT_RECOGNITION_VERSION, "entries": entries}
+    if output_size:
+        result["outputSize"] = [round(out_w, 1), round(out_h, 1)]
+    if canvas_width and canvas_height:
+        result["canvasSize"] = [round(float(canvas_width), 1), round(float(canvas_height), 1)]
+    return result
+
+PSD_TEXT_FONT_LATIN = os.getenv("PSD_TEXT_FONT_LATIN", r"C:\Windows\Fonts\arial.ttf")
+PSD_TEXT_FONT_CJK = os.getenv("PSD_TEXT_FONT_CJK", r"C:\Windows\Fonts\msyh.ttc")
+
+
+def build_text_layer_specs(psd, width, height):
+    """识别文字 → 可编辑文字层规格（默认隐藏，追加在来源层上方）。
+
+    逐行生成：识别结果里的每一行都有自己的框，按行拆层位置才对得上；没有行框时
+    退回整条文字。坐标只认解析阶段换算好的 ``boxCanvas``（原图像素），缺它说明是
+    旧数据或换算失败——这类条目直接跳过，不猜位置。
+    """
+    recognition = (psd or {}).get("textRecognition")
+    entries = (recognition or {}).get("entries") if isinstance(recognition, dict) else None
+    if not isinstance(entries, list) or not entries:
+        return []
+    output_size = (recognition or {}).get("outputSize") or []
+    scale_y = 0.0
+    if isinstance(output_size, list) and len(output_size) == 2 and float(output_size[1] or 0) > 0:
+        scale_y = float(height) / float(output_size[1])
+
+    def _spec_for(text, box, style, source_index):
+        try:
+            x0, y0, x1, y1 = (float(v) for v in box)
+        except (TypeError, ValueError):
+            return None
+        if x1 <= x0 or y1 <= y0:
+            return None
+        cjk = any("\u4e00" <= ch <= "\u9fff" for ch in text)
+        font_path = PSD_TEXT_FONT_CJK if cjk else PSD_TEXT_FONT_LATIN
+        font_name = "MicrosoftYaHei" if cjk else "ArialMT"
+        if not os.path.isfile(font_path):
+            return None
+        size = 0.0
+        try:
+            size = float((style or {}).get("font_size") or 0.0)
+        except (TypeError, ValueError):
+            size = 0.0
+        if size > 0 and scale_y:
+            size *= scale_y
+        if not (size > 0):
+            size = max(6.0, (y1 - y0) * 0.8)
+        size = max(4.0, min(400.0, size))
+        rgb = (255, 255, 255)
+        color = str((style or {}).get("foreground_color") or "").strip().lstrip("#")
+        if len(color) == 6:
+            try:
+                rgb = (int(color[0:2], 16), int(color[2:4], 16), int(color[4:6], 16))
+            except ValueError:
+                pass
+        label = " ".join(text.split())[:12] or "文字"
+        return {
+            "sourceIndex": source_index,
+            "text_spec": {
+                "text": text,
+                "size": round(size, 2),
+                "rgb": rgb,
+                "x": round(x0, 1),
+                "y": round(y1, 1),   # TySh 位置是基线，取该行框底部
+                "font_path": font_path,
+                "font_name": font_name,
+            },
+            "name": "文字：" + label,
+            "visible": False,
+        }
+
+    out = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        whole_text = str(entry.get("text") or "").strip()
+        source_index = entry.get("sourceIndex")
+        lines = entry.get("lines") if isinstance(entry.get("lines"), list) else []
+        line_specs = []
+        for line in lines:
+            if not isinstance(line, dict):
+                continue
+            line_text = str(line.get("text") or "").strip()
+            box = line.get("boxCanvas")
+            if not line_text or not box:
+                continue
+            spec = _spec_for(line_text, box, line.get("style") or {}, source_index)
+            if spec:
+                line_specs.append(spec)
+        if line_specs:
+            out.extend(line_specs)
+            continue
+        spec = _spec_for(whole_text, entry.get("boxCanvas"), {}, source_index)
+        if spec:
+            out.append(spec)
+    return out
+
+
+def merge_text_layer_specs(specs, text_layers):
+    """把文字层插到对应来源层的上方；匹配不到来源层就放到最顶层。"""
+    if not text_layers:
+        return list(specs)
+    ordered = [dict(item) for item in specs]
+    pending = list(text_layers)
+    for z in range(len(ordered) - 1, -1, -1):
+        matched = [lay for lay in pending if lay.get("sourceIndex") == z]
+        if not matched:
+            continue
+        insert_at = z + 1
+        ordered[insert_at:insert_at] = [{k: v for k, v in lay.items() if k != "sourceIndex"} for lay in matched]
+        pending = [lay for lay in pending if lay.get("sourceIndex") != z]
+    if pending:
+        ordered.extend({k: v for k, v in lay.items() if k != "sourceIndex"} for lay in pending)
+    return ordered
+
+

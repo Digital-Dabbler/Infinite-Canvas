@@ -23911,7 +23911,7 @@ async def run_canvas_psd_task(task_id: str, payload: CanvasPsdRequest, event=Non
                 "natural_w": int(layer.get("width") or 0),
                 "natural_h": int(layer.get("height") or 0),
             })
-        text_recognition = psd_layers.parse_text_recognition(result_raw)
+        text_recognition = psd_layers.parse_text_recognition(result_raw, base_w, base_h)
         psd_field = {
             # source 恒为用户原图（原图对照用）；size/图层坐标在上游画布像素空间，
             # 该空间基于预处理后的提交图（小图已被等比放大，可能再被上游重绘放大）。
@@ -24152,6 +24152,15 @@ def canvas_psd_source_stem(psd, fallback="图层"):
     return stem or fallback
 
 
+def canvas_psd_text_layer_specs(psd, width, height):
+    """识别文字 → 可编辑文字层规格（纯函数在 psd_layers 里，便于离线测试）。"""
+    return psd_layers.build_text_layer_specs(psd, width, height)
+
+
+def canvas_psd_merge_text_layers(specs, text_layers):
+    return psd_layers.merge_text_layer_specs(specs, text_layers)
+
+
 def build_canvas_psd_file(canvas_id, node_id, persist=True):
     """PSD 组装的同步段（调用方必须持 CANVAS_LOCK）：读图层 PNG、写文件、回写 exportedFile。
 
@@ -24163,6 +24172,9 @@ def build_canvas_psd_file(canvas_id, node_id, persist=True):
     node = canvas_psd_node_or_404(canvas, node_id)
     normalized, width, height, specs = canvas_psd_export_specs(node, "导出 PSD")
     import psd_writer  # 延迟导入：导出器是独立纯模块，只在真正导出时要求就位。
+    # 识别文字 → 追加默认隐藏的可编辑文字层；没有识别结果时行为与原来完全一致。
+    text_layers = canvas_psd_text_layer_specs(normalized, width, height)
+    specs = canvas_psd_merge_text_layers(specs, text_layers)
     data = psd_writer.build_psd(width, height, specs)
     stamp = time.strftime("%Y%m%d%H%M%S", time.localtime())
     safe_canvas = re.sub(r"[^a-z0-9_-]", "", str(canvas_id or "").lower())[:12]

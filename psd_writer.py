@@ -129,6 +129,14 @@ def _layer_record(layer: dict, img: Image.Image) -> bytes:
     # （两个长度字段都是 4 字节，写成 u16 会让 Photoshop 错位解析后续全部崩坏）
     name = str(layer.get("name", ""))
     extra = struct.pack(">II", 0, 0) + _pascal_name(name) + _luni_block(name)
+    # 可编辑文字层：把 TySh 附加块原样带上（含文本/字号/颜色/位置/字体名），
+    # 块长度必须为偶数，否则 Photoshop 直接拒绝打开该文件。
+    tysh = layer.get("tysh")
+    if isinstance(tysh, (bytes, bytearray)) and tysh:
+        block = struct.pack(">I", len(tysh)) + bytes(tysh)
+        if len(tysh) % 2:
+            block += b"\x00"
+        extra += b"8BIMTySh" + block
     extra += b"\x00" * ((-len(extra)) % 4)  # 补零到 4 倍数，保证下一条记录对齐
     out.append(struct.pack(">I", len(extra)))
     out.append(extra)
@@ -143,20 +151,29 @@ def _merge_image(width: int, height: int, layers: list, images: list) -> Image.I
     """
     canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     for layer, img in zip(layers, images):
+        if layer.get("skipInPreview"):
+            # 默认隐藏的可编辑文字层不参与合并预览，导出视觉与原来一致。
+            continue
         overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         overlay.paste(img, (int(layer["x"]), int(layer["y"])))  # 越界部分自动裁剪
         canvas = Image.alpha_composite(canvas, overlay)
     return canvas
 
 
-def _decode_all_layers(layers) -> list:
-    return [
-        _decode_layer_png(
+def _decode_one(layer) -> Image.Image:
+    """解码单层：普通层来自 png_bytes，文字层直接携带已渲染的 RGBA 图。"""
+    if isinstance(layer.get("image"), Image.Image):
+        img = layer["image"].copy()
+    else:
+        img = _decode_layer_png(
             layer["png_bytes"], int(layer["w"]), int(layer["h"]),
             *_layer_flip(layer),
         )
-        for layer in layers
-    ]
+    return img
+
+
+def _decode_all_layers(layers) -> list:
+    return [_decode_one(layer) for layer in layers]
 
 
 def compose_png(width: int, height: int, layers) -> bytes:
@@ -189,6 +206,53 @@ def layer_pngs(layers) -> list:
     return result
 
 
+def _expand_text_layers(layers, width: int, height: int) -> list:
+    """把带 text_spec 的层换成「已渲染 RGBA + 包围盒 + TySh」的普通层描述。
+
+    渲染由 tools/psd_text_layer_writer 的同一套实现完成（TySh 模板 + Pillow），
+    保证「看到的」与「可编辑的」来自同一组参数。找不到字体或无字形时整层跳过，
+    绝不让导出失败。
+    """
+    out = []
+    for layer in layers:
+        spec = layer.get("text_spec") if isinstance(layer, dict) else None
+        if not isinstance(spec, dict):
+            out.append(layer)
+            continue
+        try:
+            from tools.psd_text_layer_writer import render_text_layer, apply_spec_to_template
+            image = render_text_layer(
+                str(spec.get("text") or ""),
+                font_path=spec["font_path"],
+                size_px=float(spec.get("size") or 24),
+                rgb=tuple(spec.get("rgb") or (255, 255, 255)),
+                baseline=(float(spec.get("x") or 0), float(spec.get("y") or 0)),
+                canvas=(width, height),
+            )
+            tysh = apply_spec_to_template(
+                str(spec.get("text") or ""),
+                size=spec.get("size"),
+                rgb=tuple(spec.get("rgb") or (255, 255, 255)),
+                position=(float(spec.get("x") or 0), float(spec.get("y") or 0)),
+                font_name=spec.get("font_name"),
+            )
+        except Exception:
+            continue
+        bbox = image.getchannel("A").getbbox()
+        if not bbox:
+            continue
+        x0, y0, x1, y1 = bbox
+        out.append({
+            "image": image.crop(bbox),
+            "x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0,
+            "name": str(layer.get("name") or "文字"),
+            "visible": bool(layer.get("visible", False)),
+            "tysh": tysh,
+            "skipInPreview": True,
+        })
+    return out
+
+
 def build_psd(width: int, height: int, layers) -> bytes:
     """把图层列表打包为 Photoshop PSD（版本1，平面图层）。
 
@@ -210,6 +274,8 @@ def build_psd(width: int, height: int, layers) -> bytes:
         # PSD 版本 1 的 layerCount 是 u16，超出属规格外
         raise ValueError("图层数量超过 PSD 版本1 上限 %d" % _MAX_LAYERS)
 
+    # 文字层先变成普通层（渲染像素 + TySh），再统一解码
+    layers = _expand_text_layers(list(layers), width, height)
     # 先统一解码拉伸，合并预览与通道数据共用同一批 RGBA 图
     images = _decode_all_layers(layers)
 
