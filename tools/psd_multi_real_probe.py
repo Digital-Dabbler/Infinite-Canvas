@@ -28,6 +28,7 @@ def main(argv=None) -> int:
     parser.add_argument("--max-images", type=int, default=3)
     parser.add_argument("--out", required=True)
     parser.add_argument("--evidence-dir", default="")
+    parser.add_argument("--text-recognition", action="store_true")
     args = parser.parse_args(argv)
     if not args.confirm_spend or args.max_usd <= 0:
         print("REFUSED: 需要 --confirm-spend 且 --max-usd > 0")
@@ -81,7 +82,7 @@ def main(argv=None) -> int:
         prompt=prompt,
         resolution=args.resolution,
         max_images=args.max_images,
-        text_recognition=False,
+        text_recognition=bool(args.text_recognition),
     )
     asyncio.run(main.run_canvas_psd_task("m2-multi-task", payload, event=None,
                                         api_profile_id="legacy-shared"))
@@ -116,6 +117,12 @@ def main(argv=None) -> int:
         "source_size": [psd.get("source", {}).get("width"), psd.get("source", {}).get("height")],
         "model": psd.get("model"),
         "saved_layers": saved,
+        "text_entries": [
+            {"text": e.get("text"), "box": e.get("box"), "fontSize": e.get("fontSize"),
+             "space": e.get("space")}
+            for e in ((psd.get("textRecognition") or {}).get("entries") or [])
+        ],
+        "text_count": len(((psd.get("textRecognition") or {}).get("entries") or [])),
     }
     Path(args.out).write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
     print("RESULT_JSON:" + json.dumps({
