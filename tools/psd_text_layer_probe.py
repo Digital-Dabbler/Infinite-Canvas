@@ -100,6 +100,79 @@ def ensure_even_tysh(blob: bytes) -> bytes:
     return bytes(data)
 
 
+def decode_image_data(payload, width, height, channels=4):
+    """解码合并预览段：先所有通道的行长度表，再所有通道的压缩数据。"""
+    if len(payload) < 2:
+        return b""
+    compression = int.from_bytes(payload[:2], "big")
+    body = payload[2:]
+    size = int(width) * int(height)
+    if compression == 0:
+        return body[:size * channels]
+    if compression != 1:
+        raise ValueError("unsupported compression %r" % (compression,))
+    rows = int(height)
+    counts_start = 0
+    cursor = rows * 2 * channels
+    out = bytearray()
+    for ch in range(channels):
+        counts = [int.from_bytes(body[counts_start + (ch * rows + i) * 2:
+                                      counts_start + (ch * rows + i) * 2 + 2], "big")
+                  for i in range(rows)]
+        plane = bytearray()
+        for count in counts:
+            chunk = body[cursor:cursor + count]
+            cursor += count
+            i = 0
+            while i < len(chunk):
+                header = chunk[i]
+                i += 1
+                if header < 128:
+                    run = header + 1
+                    plane += chunk[i:i + run]
+                    i += run
+                elif header > 128:
+                    run = 257 - header
+                    if i < len(chunk):
+                        plane += bytes([chunk[i]]) * run
+                        i += 1
+        out += plane[:size]
+    return bytes(out)
+
+
+def decode_channel(blob, width, height):
+    """把图层通道块（含 2 字节压缩标志）解成原始字节，支持 Raw(0) 与 RLE(1)。"""
+    if len(blob) < 2:
+        raise ValueError("channel blob too short")
+    compression = int.from_bytes(blob[:2], "big")
+    body = blob[2:]
+    size = int(width) * int(height)
+    if compression == 0:
+        return body[:size]
+    if compression != 1:
+        raise ValueError("unsupported compression %r" % (compression,))
+    counts = [int.from_bytes(body[i * 2:i * 2 + 2], "big") for i in range(int(height))]
+    pos = int(height) * 2
+    out = bytearray()
+    for count in counts:
+        chunk = body[pos:pos + count]
+        pos += count
+        i = 0
+        while i < len(chunk):
+            header = chunk[i]
+            i += 1
+            if header < 128:
+                run = header + 1
+                out += chunk[i:i + run]
+                i += run
+            elif header > 128:
+                run = 257 - header
+                if i < len(chunk):
+                    out += bytes([chunk[i]]) * run
+                    i += 1
+    return bytes(out[:size])
+
+
 def parse_psd(path: str | Path) -> Dict[str, Any]:
     """解析出重建所需的分段；只覆盖本项目会用到的字段。"""
     b = Path(path).read_bytes()

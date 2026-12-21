@@ -83,7 +83,7 @@ class BuildDocumentTest(unittest.TestCase):
         parsed = probe.parse_psd(out)
         layer = parsed["layers"][0]
         flags = layer["blend"][10]  # 4s sig + 4s key + opacity + clip + flags
-        self.assertEqual(flags & 1, 1)
+        self.assertEqual(flags & 2, 2)
         out.unlink()
 
     def test_rejects_wrong_template_text(self):

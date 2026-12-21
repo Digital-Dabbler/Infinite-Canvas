@@ -25,6 +25,30 @@ def _png_bytes(size, color, mode="RGBA"):
     return buf.getvalue()
 
 
+def _unpackbits(payload: bytes, width: int, height: int) -> bytes:
+    """解码 PSD 的 PackBits(RLE) 通道负载：每行 u16 长度 + 各行压缩数据。"""
+    counts = [struct.unpack_from(">H", payload, i * 2)[0] for i in range(height)]
+    pos = height * 2
+    out = bytearray()
+    for count in counts:
+        chunk = payload[pos:pos + count]
+        pos += count
+        i = 0
+        while i < len(chunk):
+            header = chunk[i]
+            i += 1
+            if header < 128:
+                run = header + 1
+                out += chunk[i:i + run]
+                i += run
+            elif header > 128:
+                run = 257 - header
+                if i < len(chunk):
+                    out += bytes([chunk[i]]) * run
+                    i += 1
+    return bytes(out[:width * height])
+
+
 # ---------- 极简 PSD 解析器（仅覆盖本 writer 会产出的结构） ----------
 
 def _parse_psd(data: bytes) -> dict:
@@ -109,8 +133,12 @@ def _parse_psd(data: bytes) -> dict:
         for ctype, clen in rec["chans"]:
             (comp,) = struct.unpack_from(">h", data, q)
             q += 2
-            planes[ctype] = (comp, data[q:q + clen - 2])
+            body = data[q:q + clen - 2]
             q += clen - 2
+            if comp == 1:
+                top, left, bottom, right = rec["bounds"]
+                body = _unpackbits(body, right - left, bottom - top)
+            planes[ctype] = (comp, body)
         rec["data"] = planes
     # 严格自洽：记录+通道数据必须正好落在 layer_info 段尾的 0..3 字节补齐范围内，
     # 任何长度字段写错（如 mask/blending 用 u16）都会让 Photoshop 读出文件尾。
@@ -120,10 +148,40 @@ def _parse_psd(data: bytes) -> dict:
     off = lm_end
     (image_comp,) = struct.unpack_from(">H", data, off)
     off += 2
-    n = channels * width * height
     result["image_comp"] = image_comp
-    result["image_data"] = data[off:off + n]
-    result["trailing"] = data[off + n:]
+    if image_comp == 1:
+        # 规范顺序：所有通道的行长度表 → 所有通道的压缩数据
+        payload = data[off:]
+        rows = height
+        cursor = rows * 2 * channels
+        planes = []
+        for ch in range(channels):
+            counts = [struct.unpack_from(">H", payload, (ch * rows + i) * 2)[0]
+                      for i in range(rows)]
+            start = cursor
+            cursor += sum(counts)
+            chunk = payload[start:cursor]
+            plane = bytearray()
+            i = 0
+            while i < len(chunk):
+                header = chunk[i]
+                i += 1
+                if header < 128:
+                    run = header + 1
+                    plane += chunk[i:i + run]
+                    i += run
+                elif header > 128:
+                    run = 257 - header
+                    if i < len(chunk):
+                        plane += bytes([chunk[i]]) * run
+                        i += 1
+            planes.append(bytes(plane[:width * height]))
+        result["image_data"] = b"".join(planes)
+        result["trailing"] = data[off + cursor:]
+    else:
+        n = channels * width * height
+        result["image_data"] = data[off:off + n]
+        result["trailing"] = data[off + n:]
     return result
 
 
@@ -174,8 +232,9 @@ class PsdWriterTwoLayerTests(unittest.TestCase):
     def test_visible_flag_blend_and_opacity(self):
         parsed = _parse_psd(psd_writer.build_psd(4, 4, self._layers()))
         rec_base, rec_top = parsed["records"]
-        self.assertEqual(rec_top["flags"] & 1, 1)   # visible=False → bit0 置位（隐藏）
-        self.assertEqual(rec_base["flags"] & 1, 0)  # visible=True  → bit0 为 0
+        # bit1(0x02) = 隐藏；bit0 是透明度保护，写错会导致 PS 里"隐藏层仍然可见"
+        self.assertEqual(rec_top["flags"] & 2, 2)   # visible=False → bit1 置位
+        self.assertEqual(rec_base["flags"] & 2, 0)  # visible=True  → bit1 为 0
         self.assertEqual(rec_top["blend_sig"], b"8BIM")  # 规范：混合签名恒为 '8BIM'
         self.assertEqual(rec_top["blend"], b"norm")
         self.assertEqual(rec_top["opacity"], 255)
@@ -187,16 +246,17 @@ class PsdWriterTwoLayerTests(unittest.TestCase):
         for rec, (w, h) in zip(parsed["records"], [(4, 4), (2, 2)]):
             self.assertEqual([t for t, _ in rec["chans"]], [0, 1, 2, -1])
             for _ctype, clen in rec["chans"]:
-                self.assertEqual(clen, 2 + w * h)     # 长度含 2 字节压缩标志
+                # RLE：长度 = 2 字节压缩标志 + 行长度表 + 压缩数据，不再是 2 + w*h
+                self.assertGreater(clen, 2 + 2 * h)
             for ctype in (0, 1, 2, -1):
                 comp, raw = rec["data"][ctype]
-                self.assertEqual(comp, 0)             # Raw 无压缩
-                self.assertEqual(len(raw), w * h)     # 每通道裸数据 = w*h
+                self.assertEqual(comp, 1)             # RLE(PackBits)
+                self.assertEqual(len(raw), w * h)     # 解码后仍为 w*h
 
     def test_merged_preview_pixels(self):
         """合并预览：长度=width*height*4；蓝叠红像素按 alpha≈128 混色。"""
         parsed = _parse_psd(psd_writer.build_psd(4, 4, self._layers()))
-        self.assertEqual(parsed["image_comp"], 0)
+        self.assertEqual(parsed["image_comp"], 1)  # RLE(PackBits)
         planes = parsed["image_data"]
         self.assertEqual(len(planes), 4 * 4 * 4)
         r, g, b, a = (planes[i * 16:(i + 1) * 16] for i in range(4))
@@ -269,7 +329,7 @@ class PsdWriterEmptyLayersTests(unittest.TestCase):
         self.assertEqual(parsed["magic"], b"8BPS")
         self.assertEqual(parsed["layer_count"], 0)
         self.assertEqual(parsed["records"], [])
-        self.assertEqual(parsed["image_comp"], 0)
+        self.assertEqual(parsed["image_comp"], 1)  # RLE(PackBits)
         self.assertEqual(len(parsed["image_data"]), 2 * 2 * 4)
         self.assertEqual(parsed["image_data"], b"\x00" * 16)  # 全透明
 

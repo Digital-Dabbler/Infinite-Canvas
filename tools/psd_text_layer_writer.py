@@ -69,7 +69,7 @@ def _layer_record(rect: Tuple[int, int, int, int], chans, name: str, visible: bo
     out += struct.pack(">H", len(chans))
     for cid, length in chans:
         out += struct.pack(">hI", cid, length)
-    flags = 0 if visible else 1
+    flags = 0 if visible else 2  # bit1 = 隐藏（bit0 是透明度保护）
     out += struct.pack(">4s4sBBBB", b"8BIM", b"norm", 255, 0, flags, 0)
     info = _pascal(name) + _luni(name) + extra_info
     extra = struct.pack(">II", 0, 0) + info

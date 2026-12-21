@@ -109,7 +109,7 @@ if __name__ == "__main__":
         keys = [info["key"].decode() for info in layer["infos"]]
         layers.append({
             "keys": keys,
-            "hidden": bool(layer["blend"][10] & 1),
+            "hidden": bool(layer["blend"][10] & 2),
             "rect": list(layer["rect"]),
         })
     print("RESULT_JSON:" + json.dumps({

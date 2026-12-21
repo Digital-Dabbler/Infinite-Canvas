@@ -80,20 +80,48 @@ def _decode_layer_png(png_bytes: bytes, w: int, h: int,
     return img
 
 
-def _channel_data(img: Image.Image) -> bytes:
-    """把已拉伸到盒尺寸的 RGBA 图拆成 4 通道 Raw 数据。
+def _packbits_row(row: bytes) -> bytes:
+    """PackBits 编码单行（PSD 的 RLE 按行独立编码，行首不写长度）。"""
+    out = bytearray()
+    i, n = 0, len(row)
+    while i < n:
+        run = 1
+        while i + run < n and row[i + run] == row[i] and run < 128:
+            run += 1
+        if run >= 3:
+            out.append((257 - run) & 0xFF)  # 长度取负：1 - run
+            out.append(row[i])
+            i += run
+            continue
+        start = i
+        literal = 0
+        while i < n and literal < 128:
+            if i + 2 < n and row[i] == row[i + 1] == row[i + 2]:
+                break
+            i += 1
+            literal += 1
+        out.append(literal - 1)
+        out += row[start:start + literal]
+    return bytes(out)
 
-    每通道 = i16 压缩标志(0=Raw) + w*h 字节；通道顺序与记录里的通道信息表
-    一致：R、G、B、A。
-    """
-    parts = []
-    for plane in img.split():  # RGBA 拆分得到 4 个单通道 L 图
-        parts.append(struct.pack(">h", _RAW_COMPRESSION))
-        parts.append(plane.tobytes())
-    return b"".join(parts)
+
+def _plane_rle(plane: Image.Image) -> bytes:
+    """单通道 RLE 负载：每行 u16 长度表 + 各行压缩数据。"""
+    width, height = plane.size
+    raw = plane.tobytes()
+    rows = [raw[y * width:(y + 1) * width] for y in range(height)]
+    encoded = [_packbits_row(row) for row in rows]
+    counts = b"".join(struct.pack(">H", len(item)) for item in encoded)
+    return counts + b"".join(encoded)
 
 
-def _layer_record(layer: dict, img: Image.Image) -> bytes:
+def _channel_blocks(img: Image.Image) -> list:
+    """把 RGBA 图拆成 4 个通道块（每块 = i16 压缩标志 1 + 行长度表 + 数据）。"""
+    header = struct.pack(">h", 1)  # 1 = RLE(PackBits)
+    return [header + _plane_rle(plane) for plane in img.split()]
+
+
+def _layer_record(layer: dict, img: Image.Image, chan_lengths=None) -> bytes:
     """构造单个图层记录（不含通道图像数据，数据在所有记录之后统一写）。
 
     字段顺序：bounds(top,left,bottom,right i32) → u16 通道数 → 每通道
@@ -117,12 +145,14 @@ def _layer_record(layer: dict, img: Image.Image) -> bytes:
     out = [struct.pack(">iiii", top, left, bottom, right)]
     # 通道信息表：4 个通道（R=0,G=1,B=2,A=-1），每通道数据长度 = 2 + w*h
     out.append(struct.pack(">H", len(_CHANNEL_TYPES)))
-    chan_len = 2 + w * h
-    for ctype in _CHANNEL_TYPES:
-        out.append(struct.pack(">hI", ctype, chan_len))
+    lengths = list(chan_lengths) if chan_lengths else [2 + w * h] * len(_CHANNEL_TYPES)
+    for ctype, chan_len in zip(_CHANNEL_TYPES, lengths):
+        out.append(struct.pack(">hI", ctype, int(chan_len)))
     # 混合：签名必须是 '8BIM'（规范原文 "Always '8BIM'"，不是文件头的 '8BPS'）
     # + 模式 'norm' + 不透明/剪辑/标志/填充
-    flags = 0 if layer.get("visible", True) else 1  # bit0=1 表示隐藏
+    # PSD 图层标志位：bit0=透明度保护，bit1=隐藏（0x02）。早期写成 bit0 会导致
+    # 图层在 Photoshop 里仍然是可见的——实测踩过。
+    flags = 0 if layer.get("visible", True) else 2
     out.append(struct.pack(">4s4sBBBB", b"8BIM", b"norm", 255, 0, flags, 0))
 
     # 附加图层数据：mask 长 u32 0 + blending ranges 长 u32 0 + PASCAL 名 + luni 块
@@ -293,8 +323,12 @@ def build_psd(width: int, height: int, layers) -> bytes:
     # layers[0] 是底图，天然就是自底向上，直接按原顺序写。
     ordered = list(layers)
     ordered_imgs = list(images)
-    records = b"".join(_layer_record(l, im) for l, im in zip(ordered, ordered_imgs))
-    channel_blocks = b"".join(_channel_data(im) for im in ordered_imgs)
+    per_layer_blocks = [_channel_blocks(im) for im in ordered_imgs]
+    records = b"".join(
+        _layer_record(l, im, [len(block) for block in blocks])
+        for l, im, blocks in zip(ordered, ordered_imgs, per_layer_blocks)
+    )
+    channel_blocks = b"".join(b"".join(blocks) for blocks in per_layer_blocks)
 
     layer_info = struct.pack(">H", len(ordered)) + records + channel_blocks
     layer_info += b"\x00" * ((-len(layer_info)) % 4)  # 长度向上取整到 4 的倍数
@@ -307,8 +341,18 @@ def build_psd(width: int, height: int, layers) -> bytes:
 
     # ---- Image Data：u16 压缩=0(Raw) + 合并预览（R/G/B/A 四平面，行优先）----
     merged = _merge_image(width, height, layers, images)
-    chunks.append(struct.pack(">H", _RAW_COMPRESSION))
-    for plane in merged.split():
-        chunks.append(plane.tobytes())
+    chunks.append(struct.pack(">H", 1))  # 1 = RLE(PackBits)
+    # PSD 规范：先写**所有通道**的行长度表，再写**所有通道**的压缩数据；
+    # 按通道交错（counts,data,counts,data）Photoshop 会判定文件无效。
+    planes = merged.split()
+    counts_all, data_all = [], []
+    for plane in planes:
+        width, height = plane.size
+        raw = plane.tobytes()
+        encoded = [_packbits_row(raw[y * width:(y + 1) * width]) for y in range(height)]
+        counts_all.append(b"".join(struct.pack(">H", len(item)) for item in encoded))
+        data_all.append(b"".join(encoded))
+    chunks.extend(counts_all)
+    chunks.extend(data_all)
 
     return b"".join(chunks)

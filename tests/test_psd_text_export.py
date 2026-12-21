@@ -113,8 +113,8 @@ class WriteTest(unittest.TestCase):
         tysh = next(info["data"] for info in text_layer["infos"] if info["key"] == b"TySh")
         self.assertIn("15".encode("utf-16-be"), tysh)
         self.assertEqual(len(tysh) % 2, 0)
-        # bit0 = 隐藏
-        self.assertEqual(text_layer["blend"][10] & 1, 1)
+        # bit1(0x02) = 隐藏（bit0 是透明度保护，写错 PS 里仍可见）
+        self.assertEqual(text_layer["blend"][10] & 2, 2)
 
     def test_preview_ignores_hidden_text_layer(self):
         base = pixel_layer()
@@ -126,8 +126,14 @@ class WriteTest(unittest.TestCase):
         }
         with_text = psd_writer.build_psd(400, 300, [base, dict(texty)])
         without = psd_writer.build_psd(400, 300, [base])
-        # 隐藏文字层不进合并预览：尾部 ImageData 应逐字节一致
-        self.assertEqual(with_text[-400 * 300 * 4:], without[-400 * 300 * 4:])
+        # 隐藏文字层不进合并预览：解码后的合并像素应完全一致
+        import tempfile
+        from tools.psd_text_layer_probe import parse_psd
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / "a.psd", Path(tmp) / "b.psd"
+            a.write_bytes(with_text)
+            b.write_bytes(without)
+            self.assertEqual(parse_psd(a)["image_data"], parse_psd(b)["image_data"])
 
     def test_missing_font_skips_text_layer_instead_of_failing(self):
         specs = [pixel_layer(), {
