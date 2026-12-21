@@ -72,11 +72,21 @@ def _image_layer(spec: Dict[str, Any], canvas: Tuple[int, int]) -> Tuple[bytes, 
     w, h = int(spec.get("w", src.width)), int(spec.get("h", src.height))
     if (w, h) != src.size:
         src = src.resize((max(1, w), max(1, h)), Image.LANCZOS)
-    canvas_img = Image.new("RGBA", canvas, (0, 0, 0, 0))
-    canvas_img.paste(src, (x, y))
-    chans, blobs = _channels(canvas_img)
-    rect = (0, 0, canvas[1], canvas[0])
-    return _layer_record(rect, chans, str(spec.get("name") or "图层"), bool(spec.get("visible", True))), b"".join(blobs), canvas_img
+    full = Image.new("RGBA", canvas, (0, 0, 0, 0))
+    full.paste(src, (x, y))
+
+    # 与文字层一致：图层矩形贴合不透明内容，通道只存这块区域
+    bbox = full.getchannel("A").getbbox()
+    if not bbox:
+        cropped = Image.new("RGBA", (1, 1), (0, 0, 0, 0))
+        rect = (0, 0, 1, 1)
+    else:
+        x0, y0, x1, y1 = bbox
+        cropped = full.crop(bbox)
+        rect = (y0, x0, y1, x1)
+    chans, blobs = _channels(cropped)
+    record = _layer_record(rect, chans, str(spec.get("name") or "图层"), bool(spec.get("visible", True)))
+    return record, b"".join(blobs), full
 
 
 def _text_layer(spec: Dict[str, Any], canvas: Tuple[int, int]) -> Tuple[bytes, bytes, Image.Image]:

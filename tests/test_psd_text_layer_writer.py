@@ -128,5 +128,29 @@ class CropTest(unittest.TestCase):
         self.assertLess(cropped, 400 * 300 * 4 + 200000)
 
 
+class ImageCropTest(unittest.TestCase):
+    def test_image_layer_rect_matches_visible_content(self):
+        image = Image.new("RGBA", (800, 500), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle([100, 80, 180, 150], fill=(255, 0, 0, 255))
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+
+        temp = tempfile.TemporaryDirectory(prefix="p5c-imgcrop-")
+        self.addCleanup(temp.cleanup)
+        out = Path(temp.name) / "image.psd"
+        writer.build_text_layer_psd(out, 800, 500, layers=[
+            {"kind": "image", "png_bytes": buffer.getvalue(), "x": 0, "y": 0, "w": 800, "h": 500, "name": "内容"},
+        ])
+        parsed = probe.parse_psd(out)
+        layer = parsed["layers"][0]
+        top, left, bottom, right = layer["rect"]
+        self.assertEqual((left, top, right, bottom), (100, 80, 181, 151))
+        for _cid, length in layer["chans"]:
+            self.assertEqual(length, 2 + (right - left) * (bottom - top))
+        # 合并预览恒为整幅画布（800*500*4），图层数据已裁到内容范围
+        self.assertLess(out.stat().st_size, 800 * 500 * 4 + 100_000)
+
+
 if __name__ == "__main__":
     unittest.main()
