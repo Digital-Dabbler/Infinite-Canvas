@@ -11,6 +11,8 @@
 
   const PROMPT_LIMIT = 2000;
   const MAX_REGIONS = 1;
+  // 多框开发期的上限；生产默认仍为 1，是否放开由 createState 传入并受此上限约束。
+  const MAX_REGIONS_CEILING = 4;
   const HISTORY_LIMIT = 30;
   const HANDLES = ['nw', 'ne', 'sw', 'se'];
   const EPSILON = 1e-6;
@@ -228,6 +230,7 @@
       history: state.history.map(item => ({ regions: cloneRegions(item.regions), activeId: item.activeId })),
       gesture: state.gesture ? cloneGesture(state.gesture) : null,
       redrawArmed: Boolean(state.redrawArmed),
+      rejection: state.rejection || null,
     };
   }
 
@@ -252,7 +255,10 @@
     if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
       throw new RangeError('invalid_image_size');
     }
-    const maxRegions = MAX_REGIONS;
+    const requested = Number(options && options.maxRegions);
+    const maxRegions = Number.isInteger(requested) && requested > 0
+      ? Math.min(requested, MAX_REGIONS_CEILING)
+      : MAX_REGIONS;
     return {
       imageWidth: width,
       imageHeight: height,
@@ -263,6 +269,7 @@
       history: [],
       gesture: null,
       redrawArmed: false,
+      rejection: null,   // 'limit' | 'overlap' | 'duplicate' | 'contained' | null
     };
   }
 
@@ -304,11 +311,15 @@
     const clamped = clampPoint(point, size);
     if (!clamped) return state;
     const next = cloneState(state);
+    const redraw = Boolean(state.redrawArmed);
     next.redrawArmed = false;
+    next.rejection = null;
     next.gesture = {
       kind: 'draw',
       start: clamped,
       preview: null,
+      redraw,
+      targetId: redraw ? (state.activeId || null) : null,
     };
     return next;
   }
@@ -367,6 +378,62 @@
     return next;
   }
 
+  function rectArea(rect) {
+    return Math.max(0, rect[2] - rect[0]) * Math.max(0, rect[3] - rect[1]);
+  }
+
+  function rectOverlapArea(a, b) {
+    const width = Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
+    const height = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
+    return width > 0 && height > 0 ? width * height : 0;
+  }
+
+  function rectContains(outer, inner) {
+    return outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3];
+  }
+
+  // 与已有框的冲突：完全相同 → duplicate；包含 → contained；相交 → overlap。
+  // 仅边缘接触不算冲突。ignoreId 用于"重画/移动自己"时跳过自身。
+  function regionConflict(rect, regions, ignoreId) {
+    for (const region of regions || []) {
+      if (ignoreId && region.id === ignoreId) continue;
+      if (rectsEqual(region.rect, rect)) return 'duplicate';
+      if (rectContains(region.rect, rect) || rectContains(rect, region.rect)) return 'contained';
+      if (rectOverlapArea(region.rect, rect) > 0) return 'overlap';
+    }
+    return null;
+  }
+
+  function canAddRegion(state) {
+    if (!state) return false;
+    if (state.maxRegions <= 1) return !state.regions.length;
+    return state.regions.length < state.maxRegions;
+  }
+
+  function clearRejection(state) {
+    if (!state.rejection) return state;
+    const next = cloneState(state);
+    next.rejection = null;
+    return next;
+  }
+
+  function addDrawnRegion(state, preview) {
+    pushHistory(state);
+    const ordinal = state.nextOrdinal;
+    const region = {
+      id: `region-${ordinal}`,
+      ordinal,
+      rect: preview.slice(),
+      description: '',
+      format: 'free',
+    };
+    state.regions = state.regions.concat([region]);
+    state.activeId = region.id;
+    state.nextOrdinal = ordinal + 1;
+    state.rejection = null;
+    return state;
+  }
+
   function commitGesture(state) {
     if (!state.gesture) return state;
     const next = cloneState(state);
@@ -377,20 +444,28 @@
     if (!validRect(preview)) return next;
 
     if (gesture.kind === 'draw') {
-      if (next.regions.length === 0) {
-        pushHistory(next);
-        const ordinal = next.nextOrdinal;
-        const region = {
-          id: `region-${ordinal}`,
-          ordinal,
-          rect: preview.slice(),
-          description: '',
-          format: 'free',
-        };
-        next.regions = [region];
-        next.activeId = region.id;
-        next.nextOrdinal += 1;
-      } else {
+      // 重画模式：只替换当前框，保留编号与描述。
+      if (gesture.redraw === true) {
+        const target = next.regions.find(region => region.id === gesture.targetId) || activeRegion(next);
+        if (!target) return next;
+        const conflict = regionConflict(preview, next.regions, target.id);
+        if (conflict) {
+          next.rejection = conflict;
+          return next;
+        }
+        if (!rectsEqual(target.rect, preview)) {
+          pushHistory(next);
+          target.rect = preview.slice();
+        }
+        next.activeId = target.id;
+        next.rejection = null;
+        return next;
+      }
+      // 单框模式保持历史行为：再画一次＝重画当前框，只换位置不换编号。
+      if (next.maxRegions <= 1) {
+        if (next.regions.length === 0) {
+          return addDrawnRegion(next, preview);
+        }
         const existing = next.regions.find(region => region.id === next.activeId) || next.regions[0];
         if (!existing) return next;
         if (!rectsEqual(existing.rect, preview)) {
@@ -398,16 +473,36 @@
           existing.rect = preview.slice();
         }
         next.activeId = existing.id;
+        next.rejection = null;
+        return next;
       }
-      return next;
+      // 多框模式：空白处拖动＝新增；到上限或几何冲突时拒绝并保留原框。
+      const conflict = regionConflict(preview, next.regions, null);
+      if (conflict) {
+        next.rejection = conflict;
+        return next;
+      }
+      if (!canAddRegion(next)) {
+        next.rejection = 'limit';
+        return next;
+      }
+      return addDrawnRegion(next, preview);
     }
 
     const existing = activeRegion(next);
     if (!existing) return next;
+    if (next.maxRegions > 1) {
+      const conflict = regionConflict(preview, next.regions, existing.id);
+      if (conflict) {
+        next.rejection = conflict;
+        return next;
+      }
+    }
     if (!rectsEqual(existing.rect, preview)) {
       pushHistory(next);
       existing.rect = preview.slice();
     }
+    next.rejection = null;
     return next;
   }
 
@@ -675,6 +770,62 @@
     return { ...result, state: 'candidates', reason: 'centersInside' };
   }
 
+  // 多框合成：每个框一段，写明编号 + 百分比位置 + 该框说明，最后统一要求一次拆分。
+  function composeMultiPrompt(state) {
+    const size = { width: state.imageWidth, height: state.imageHeight };
+    const regions = (state.regions || []).slice().sort((a, b) => a.ordinal - b.ordinal);
+    const invalid = { ok: false, prompt: '', length: 0, overflow: 0, requiredTargets: 0, countKnown: false };
+    if (!regions.length) return { ...invalid, errorKey: 'smart.psd.region.required' };
+    const blocks = [];
+    let required = 0;
+    let countKnown = true;
+    for (const region of regions) {
+      let pct;
+      try {
+        pct = regionPercents(region.rect, size);
+      } catch (error) {
+        return {
+          ...invalid,
+          errorKey: error.code === 'REGION_TOO_SMALL' ? 'smart.psd.region.tooSmall' : 'smart.psd.region.invalidRect',
+          failedRegionId: region.id,
+        };
+      }
+      const text = String(region.description || '').trim();
+      if (region.format === 'list') {
+        const items = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+        if (!items.length) return { ...invalid, errorKey: 'smart.psd.region.listRequired', failedRegionId: region.id };
+        required += items.length;
+      } else {
+        required += 1;
+        if (!text) countKnown = false;
+      }
+      const headline = `区域${region.ordinal}：横向 ${pct.left}%–${pct.right}%，纵向 ${pct.top}%–${pct.bottom}%。`;
+      blocks.push(headline + (text ? text : '提取该区域中心的完整主体。'));
+    }
+    const prompt = [
+      '按照下列编号区域分别提取指定元素：',
+      ...blocks,
+      '各区域目标分别拆为独立透明图层，保留原位和边缘，补全移除处背景，其他未指定内容留在同一底图。',
+    ].join('\n');
+    const length = prompt.length;
+    if (length > PROMPT_LIMIT) {
+      return {
+        ok: false,
+        errorKey: 'smart.psd.region.promptTooLong',
+        prompt, length, overflow: length - PROMPT_LIMIT,
+        requiredTargets: required, countKnown,
+      };
+    }
+    return {
+      ok: true,
+      errorKey: '',
+      prompt, length, overflow: 0,
+      requiredTargets: required,
+      countKnown,
+      regionCount: regions.length,
+    };
+  }
+
   return {
     PROMPT_LIMIT,
     MAX_REGIONS,
@@ -717,6 +868,11 @@
     undo,
     nudgeActive,
     composePrompt,
+    composeMultiPrompt,
+    regionConflict,
+    canAddRegion,
+    clearRejection,
+    MAX_REGIONS_CEILING,
     validateMaxImages,
     validateSubmission,
     mapOutputLayerToSource,

@@ -354,3 +354,156 @@ test('离线视图不包含网络或生成入口', () => {
   const source = fs.readFileSync(viewPath, 'utf8');
   assert.doesNotMatch(source, /\bfetch\s*\(|XMLHttpRequest|WebSocket\s*\(|EventSource\s*\(/);
 });
+
+test('M3 多框：可达上限内可并存，超限拒绝且不丢原框', () => {
+  const api = regionApi();
+  let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 4 });
+  assert.equal(state.maxRegions, 4);
+  const draw = (x0, y0, x1, y1) => {
+    state = api.beginDraw(state, { x: x0, y: y0 });
+    state = api.updateGesture(state, { x: x1, y: y1 });
+    state = api.commitGesture(state);
+  };
+  draw(100, 100, 300, 300);
+  draw(1000, 100, 1300, 300);
+  draw(100, 600, 300, 800);
+  assert.equal(state.regions.length, 3);
+  assert.deepEqual(state.regions.map(r => r.ordinal), [1, 2, 3]);
+  draw(1000, 600, 1300, 800);
+  assert.equal(state.regions.length, 4);
+  draw(700, 400, 800, 500);
+  assert.equal(state.regions.length, 4, '超过上限不得新增');
+  assert.equal(state.rejection, 'limit');
+  assert.deepEqual(state.regions.map(r => r.ordinal), [1, 2, 3, 4]);
+});
+
+test('M3 多框：编号不因删除重排，新框接续下一个编号', () => {
+  const api = regionApi();
+  let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 4 });
+  const draw = (x0, x1) => {
+    state = api.beginDraw(state, { x: x0, y: 100 });
+    state = api.updateGesture(state, { x: x1, y: 300 });
+    state = api.commitGesture(state);
+  };
+  draw(100, 300);
+  draw(500, 700);
+  draw(900, 1200);
+  state = api.selectRegion(state, 'region-2');
+  state = api.deleteActive(state);
+  assert.deepEqual(state.regions.map(r => r.ordinal), [1, 3]);
+  draw(1300, 1500);
+  assert.deepEqual(state.regions.map(r => r.ordinal), [1, 3, 4]);
+});
+
+test('M3 多框：重叠 / 包含 / 重复被拒绝并保留原框', () => {
+  const api = regionApi();
+  let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 4 });
+  state = api.beginDraw(state, { x: 200, y: 200 });
+  state = api.updateGesture(state, { x: 600, y: 600 });
+  state = api.commitGesture(state);
+  const before = state.regions[0].rect.slice();
+
+  state = api.beginDraw(state, { x: 400, y: 400 });
+  state = api.updateGesture(state, { x: 800, y: 800 });
+  state = api.commitGesture(state);
+  assert.equal(state.regions.length, 1);
+  assert.equal(state.rejection, 'overlap');
+  assert.deepEqual(state.regions[0].rect, before);
+
+  state = api.beginDraw(state, { x: 250, y: 250 });
+  state = api.updateGesture(state, { x: 350, y: 350 });
+  state = api.commitGesture(state);
+  assert.equal(state.rejection, 'contained');
+
+  state = api.beginDraw(state, { x: 200, y: 200 });
+  state = api.updateGesture(state, { x: 600, y: 600 });
+  state = api.commitGesture(state);
+  assert.equal(state.rejection, 'duplicate');
+  assert.equal(state.regions.length, 1);
+});
+
+test('M3 多框：边缘接触不算冲突，可并存', () => {
+  const api = regionApi();
+  let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 4 });
+  state = api.beginDraw(state, { x: 100, y: 100 });
+  state = api.updateGesture(state, { x: 400, y: 400 });
+  state = api.commitGesture(state);
+  state = api.beginDraw(state, { x: 400, y: 100 });
+  state = api.updateGesture(state, { x: 700, y: 400 });
+  state = api.commitGesture(state);
+  assert.equal(state.regions.length, 2);
+  assert.equal(state.rejection, null);
+});
+
+test('M3 多框：重画只替换当前框，保留编号与描述', () => {
+  const api = regionApi();
+  let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 4 });
+  const draw = (x0, x1) => {
+    state = api.beginDraw(state, { x: x0, y: 100 });
+    state = api.updateGesture(state, { x: x1, y: 300 });
+    state = api.commitGesture(state);
+  };
+  draw(100, 300);
+  draw(500, 700);
+  state = api.selectRegion(state, 'region-2');
+  state = api.setDescription(state, '只拆数字');
+  state = api.armRedraw(state);
+  state = api.beginDraw(state, { x: 900, y: 500 });
+  state = api.updateGesture(state, { x: 1200, y: 800 });
+  state = api.commitGesture(state);
+  assert.equal(state.regions.length, 2);
+  const target = state.regions.find(r => r.id === 'region-2');
+  assert.equal(target.ordinal, 2);
+  assert.equal(target.description, '只拆数字');
+  assert.deepEqual(target.rect, [900, 500, 1200, 800]);
+});
+
+test('M3 多框：单框模式保持"再画即重画"的旧行为', () => {
+  const api = regionApi();
+  let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 1 });
+  state = api.beginDraw(state, { x: 100, y: 100 });
+  state = api.updateGesture(state, { x: 300, y: 300 });
+  state = api.commitGesture(state);
+  state = api.beginDraw(state, { x: 900, y: 100 });
+  state = api.updateGesture(state, { x: 1200, y: 400 });
+  state = api.commitGesture(state);
+  assert.equal(state.regions.length, 1);
+  assert.equal(state.regions[0].ordinal, 1);
+  assert.deepEqual(state.regions[0].rect, [900, 100, 1200, 400]);
+});
+
+test('M3 多框：合成提示词含编号位置且一次提交', () => {
+  const api = regionApi();
+  let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 4 });
+  const draw = (x0, x1) => {
+    state = api.beginDraw(state, { x: x0, y: 100 });
+    state = api.updateGesture(state, { x: x1, y: 300 });
+    state = api.commitGesture(state);
+  };
+  draw(100, 300);
+  state = api.setDescription(state, '提取木质标牌');
+  draw(900, 1200);
+  state = api.setDescription(state, '提取数字');
+  const composed = api.composeMultiPrompt(state);
+  assert.equal(composed.ok, true);
+  assert.equal(composed.regionCount, 2);
+  assert.match(composed.prompt, /区域1/);
+  assert.match(composed.prompt, /区域2/);
+  assert.match(composed.prompt, /提取木质标牌/);
+  assert.match(composed.prompt, /提取数字/);
+  assert.equal(composed.requiredTargets, 2);
+  assert.equal(api.composeMultiPrompt(state).prompt.split('按照下列编号区域').length, 2);
+});
+
+test('M3 多框：任一框说明超长时不截断并报长度', () => {
+  const api = regionApi();
+  let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 4 });
+  state = api.beginDraw(state, { x: 100, y: 100 });
+  state = api.updateGesture(state, { x: 300, y: 300 });
+  state = api.commitGesture(state);
+  state = api.setDescription(state, '甲'.repeat(api.PROMPT_LIMIT));
+  const composed = api.composeMultiPrompt(state);
+  assert.equal(composed.ok, false);
+  assert.equal(composed.errorKey, 'smart.psd.region.promptTooLong');
+  assert.ok(composed.overflow > 0);
+});
