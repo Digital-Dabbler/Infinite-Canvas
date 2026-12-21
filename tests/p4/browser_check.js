@@ -614,6 +614,84 @@ async function main() {
     check('Q06 坏图时禁用预览并显示可理解原因', badImage.disabled === true && badImage.warning.includes('暂时无法框选') && badImage.thumbs === 0, JSON.stringify(badImage));
     check('额外边界交互全程未发生网络请求', (await evalJs('window.__P4Prototype.networkCalls().length')) === 0, await evalJs('window.__P4Prototype.networkCalls().length'));
 
+    // ---------- M7 多框：新开页面（上限 4）验证并存、切换、独立描述、冲突与合成 ----------
+    await navigate('?lang=zh&theme=dark&maxRegions=4');
+    await waitFor("window.__P4Prototype.controller.getState() && document.getElementById('psdCreateImage').naturalWidth === 1600");
+    await evalJs('window.__P4Prototype.startTracking()');
+    check('M7 多框上限按参数生效且初始无选区',
+      await evalJs("window.__P4Prototype.controller.getState().maxRegions === 4 && window.__P4Prototype.controller.getState().regions.length === 0"));
+
+    info = await imageInfo();
+    await drag(srcPoint(info, 200, 220), srcPoint(info, 440, 420), 10);
+    await waitFor("window.__P4Prototype.controller.getState().regions.length === 1");
+    info = await imageInfo();
+    await drag(srcPoint(info, 900, 220), srcPoint(info, 1160, 420), 10);
+    await waitFor("window.__P4Prototype.controller.getState().regions.length === 2");
+
+    let multi = await evalJs(`(() => {
+      const s = window.__P4Prototype.controller.getState();
+      return {n:s.regions.length, ordinals:s.regions.map(r=>r.ordinal), activeId:s.activeId,
+        boxes:document.querySelectorAll('#psdCreateRegionLayer .psd-region-box').length,
+        thumbs:document.querySelectorAll('#psdCreateRegionThumbnails .psd-region-thumb').length,
+        badges:[...document.querySelectorAll('#psdCreateRegionLayer .psd-region-badge')].map(b=>b.textContent)};
+    })()`);
+    check('M7 两个框同时存在且编号①②',
+      multi.n === 2 && multi.ordinals.join(',') === '1,2' && multi.boxes === 2 && multi.thumbs === 2,
+      JSON.stringify(multi));
+    check('M7 叠框编号①②都渲染', multi.badges.includes('①') && multi.badges.includes('②'), JSON.stringify(multi.badges));
+
+    // 通过真实 DOM 操作：当前框（②）先写描述，再点缩略图①切换后写另一段描述。
+    await evalJs(`(() => {
+      const ta = document.getElementById('psdCreateRegionPrompt');
+      ta.value = '提取木质标牌';
+      ta.dispatchEvent(new Event('input', {bubbles: true}));
+    })()`);
+    await sleep(60);
+    await evalJs("document.querySelector('#psdCreateRegionThumbnails .psd-region-thumb .psd-region-thumb-select').click()");
+    await sleep(60);
+    await evalJs(`(() => {
+      const ta = document.getElementById('psdCreateRegionPrompt');
+      ta.value = '提取左侧标牌';
+      ta.dispatchEvent(new Event('input', {bubbles: true}));
+    })()`);
+    await sleep(80);
+    const switchBack = await evalJs(`(() => {
+      const s = window.__P4Prototype.controller.getState();
+      return {active:s.activeId, a:s.regions.find(r=>r.id==='region-1').description,
+        b:s.regions.find(r=>r.id==='region-2').description,
+        textarea:document.getElementById('psdCreateRegionPrompt').value};
+    })()`);
+    check('M7 各框描述独立保存且切换后回显',
+      switchBack.active === 'region-1' && switchBack.a === '提取左侧标牌'
+      && switchBack.b === '提取木质标牌' && switchBack.textarea === '提取左侧标牌',
+      JSON.stringify(switchBack));
+
+    info = await imageInfo();
+    await drag(srcPoint(info, 600, 300), srcPoint(info, 700, 400), 8);  // 与①无交集、与②无交集
+    await waitFor("window.__P4Prototype.controller.getState().regions.length === 3");
+    info = await imageInfo();
+    await drag(srcPoint(info, 250, 260), srcPoint(info, 350, 360), 8);  // 落在①内部 → 包含冲突
+    await sleep(120);
+    const conflict = await evalJs(`(() => {
+      const s = window.__P4Prototype.controller.getState();
+      return {n:s.regions.length, rejection:s.rejection,
+        warning:document.getElementById('psdCreateRegionWarning').textContent};
+    })()`);
+    check('M7 重叠/包含的框被拒绝且原框不丢',
+      conflict.n === 3 && conflict.rejection === 'contained', JSON.stringify(conflict));
+
+    const composed = await evalJs(`(() => {
+      const s = window.__P4Prototype.controller.getState();
+      const meta = window.PsdRegions.composeMultiPrompt(s);
+      return {ok:meta.ok, prompt:meta.prompt, required:meta.requiredTargets, regions:meta.regionCount};
+    })()`);
+    check('M7 合成提示词含三个编号区域与各自描述',
+      composed.ok && composed.regions === 3 && composed.prompt.includes('区域1')
+      && composed.prompt.includes('区域3') && composed.prompt.includes('提取左侧标牌'),
+      (composed.prompt || '').slice(0, 80));
+    check('M7 多框场景全程无网络请求', (await evalJs('window.__P4Prototype.networkCalls().length')) === 0);
+    await screenshot('p4-multi-01-three-regions.png');
+
     const userAgent = await evalJs('navigator.userAgent');
     fs.writeFileSync(path.join(OUT_DIR, 'report.json'), JSON.stringify({
       testedAt: new Date().toISOString(), userAgent, viewportsTested, geometryErrors, networkCallsObserved: 0, results,

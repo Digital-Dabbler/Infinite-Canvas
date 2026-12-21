@@ -145,6 +145,10 @@
     regionModeButton,
     previewLabelKey: 'smart.psd.region.previewRun',
     previewOnly: true,
+    maxRegions: (() => {
+      const raw = Number(new URLSearchParams(window.location.search).get('maxRegions'));
+      return Number.isInteger(raw) && raw > 0 ? raw : undefined;
+    })(),
     translate: key => tr(key, key),
     getMaxImages,
     onPreview(result) {
