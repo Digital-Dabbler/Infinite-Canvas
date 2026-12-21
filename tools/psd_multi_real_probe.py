@@ -27,6 +27,7 @@ def main(argv=None) -> int:
     parser.add_argument("--resolution", default="1k")
     parser.add_argument("--max-images", type=int, default=3)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--evidence-dir", default="")
     args = parser.parse_args(argv)
     if not args.confirm_spend or args.max_usd <= 0:
         print("REFUSED: 需要 --confirm-spend 且 --max-usd > 0")
@@ -75,6 +76,19 @@ def main(argv=None) -> int:
                                         api_profile_id="legacy-shared"))
 
     psd = captured.get("psd") or {}
+    # 保留图层图片，供人工核对边缘、残影与夹带；临时副本会被删除，必须先拷出来。
+    evidence = Path(args.evidence_dir) if args.evidence_dir else None
+    saved = []
+    if evidence:
+        evidence.mkdir(parents=True, exist_ok=True)
+        for index, layer in enumerate(psd.get("layers") or []):
+            url = str(layer.get("url") or "")
+            path = main.output_file_from_url(url) if url else ""
+            if not path or not Path(path).is_file():
+                continue
+            target = evidence / f"layer-{index:02d}{Path(path).suffix or '.png'}"
+            target.write_bytes(Path(path).read_bytes())
+            saved.append(target.name)
     layers = [
         {"name": str(l.get("name") or ""), "x": l.get("x"), "y": l.get("y"),
          "width": l.get("width"), "height": l.get("height"), "isBase": bool(l.get("isBase"))}
@@ -90,6 +104,7 @@ def main(argv=None) -> int:
         "usage": captured.get("usage"),
         "source_size": [psd.get("source", {}).get("width"), psd.get("source", {}).get("height")],
         "model": psd.get("model"),
+        "saved_layers": saved,
     }
     Path(args.out).write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
     print("RESULT_JSON:" + json.dumps({
