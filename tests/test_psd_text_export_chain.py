@@ -62,10 +62,9 @@ class ExportChainTest(unittest.TestCase):
 
     def test_export_stays_reasonable_size(self):
         result = self.run_probe()
-        # 600×400、四层：合并预览 960KB + 两个全画布层各 960KB + 两个裁剪后的文字层
-        # （当前未做 RLE 压缩，这是已知体积缺口的量化基线）
-        self.assertLess(result["bytes"], 600 * 400 * 4 * 4)
-        self.assertGreater(result["bytes"], 600 * 400 * 4)
+        # RLE 压缩后应远小于未压缩的 600×400×4×4 ≈ 3.84 MB
+        self.assertLess(result["bytes"], 600 * 400 * 4)
+        self.assertGreater(result["bytes"], 10_000)
 
 
     def test_legacy_entry_without_canvas_box_is_reported_skipped(self):
