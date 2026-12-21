@@ -24187,6 +24187,9 @@ def build_canvas_psd_file(canvas_id, node_id, persist=True):
         "name": filename,
         "sizeBytes": len(data),
         "layerCount": len(specs),
+        "textLayers": len(text_layers),
+        # 旧结果（升级前产生）没有画布坐标，导出时无法生成文字层；数字给界面提示用。
+        "textLayersSkipped": psd_layers.count_unmapped_text_entries(normalized),
         "exportedAt": now_ms(),
     }
     if not persist:

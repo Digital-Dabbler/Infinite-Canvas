@@ -591,4 +591,26 @@ def merge_text_layer_specs(specs, text_layers):
         ordered.extend({k: v for k, v in lay.items() if k != "sourceIndex"} for lay in pending)
     return ordered
 
+def count_unmapped_text_entries(psd: Any) -> int:
+    """统计「有正文、但没有画布坐标」的识别条目数。
 
+    这类条目来自升级前的旧结果：只有上游输出像素坐标，换算不到画布，导出时
+    会被跳过。数目交给界面提示用，不参与导出决策。
+    """
+    recognition = (psd or {}).get("textRecognition") if isinstance(psd, dict) else None
+    entries = (recognition or {}).get("entries") if isinstance(recognition, dict) else None
+    if not isinstance(entries, list):
+        return 0
+    count = 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if not str(entry.get("text") or "").strip():
+            continue
+        has_line_box = any(
+            isinstance(line, dict) and isinstance(line.get("boxCanvas"), list)
+            for line in (entry.get("lines") or [])
+        )
+        if not isinstance(entry.get("boxCanvas"), list) and not has_line_box:
+            count += 1
+    return count

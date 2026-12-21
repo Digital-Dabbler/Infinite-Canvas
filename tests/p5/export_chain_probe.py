@@ -9,6 +9,8 @@ import json
 import sys
 from pathlib import Path
 
+MODE = (sys.argv[1] if len(sys.argv) > 1 else "mapped").strip()
+
 HERE = Path.cwd()  # 在临时副本根目录执行
 if not (HERE / "main.py").is_file():
     raise SystemExit("需要含 main.py 的临时副本")
@@ -62,16 +64,20 @@ def build_fixture(canvas_dir: Path, output_dir: Path) -> None:
                     "entries": [{
                         "id": "text-1", "sourceIndex": 1, "text": "15\n12",
                         "box": [200.0, 300.0, 320.0, 360.0],
-                        "boxCanvas": [92.7, 148.1, 148.3, 177.8],
                         "space": "output_pixels",
-                        "lines": [
+                        **({"lines": [
+                            {"text": "15", "box": [200.0, 300.0, 320.0, 360.0],
+                             "style": {"font_size": 40.0, "foreground_color": "#FFF2DC"}},
+                            {"text": "12", "box": [200.0, 420.0, 320.0, 480.0],
+                             "style": {"font_size": 40.0, "foreground_color": "#FFF2DC"}},
+                        ]} if MODE == "legacy" else {"boxCanvas": [92.7, 148.1, 148.3, 177.8], "lines": [
                             {"text": "15", "box": [200.0, 300.0, 320.0, 360.0],
                              "boxCanvas": [92.7, 148.1, 148.3, 177.8],
                              "style": {"font_size": 40.0, "foreground_color": "#FFF2DC"}},
                             {"text": "12", "box": [200.0, 420.0, 320.0, 480.0],
                              "boxCanvas": [92.7, 207.4, 148.3, 237.0],
                              "style": {"font_size": 40.0, "foreground_color": "#FFF2DC"}},
-                        ],
+                        ]}),
                     }],
                 },
             },
@@ -113,4 +119,7 @@ if __name__ == "__main__":
         "ty_sh_layers": sum(1 for l in layers if "TySh" in l["keys"]),
         "hidden_layers": sum(1 for l in layers if l["hidden"]),
         "canvas": [parsed["width"], parsed["height"]],
+        "text_layers_reported": result["exported"].get("textLayers"),
+        "text_skipped_reported": result["exported"].get("textLayersSkipped"),
+        "mode": MODE,
     }, ensure_ascii=False, sort_keys=True))
