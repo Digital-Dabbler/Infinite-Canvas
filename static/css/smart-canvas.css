@@ -2651,6 +2651,7 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
 .psd-text-copy:focus-visible{outline:2px solid var(--rh-brand,#315f9d);outline-offset:2px}
 .psd-text-copy.copied{border-color:#16a34a;color:#16a34a}
 .psd-text-copy i{width:13px;height:13px}
+.psd-text-empty{padding:6px 8px;border:1px dashed var(--line,#cbd5e1);border-radius:8px;color:var(--muted,#64748b);font-size:calc(11.5px * var(--canvas-font-scale,1));line-height:1.45}
 .psd-text-note{margin:0;color:var(--muted,#64748b);font-size:calc(10.5px * var(--canvas-font-scale,1));line-height:1.4}
 .psd-stage-area{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px;min-height:0}
 /* 舞台盒：flex:1 + min-height:0 + overflow:hidden——编辑卡片已定高（.psd-edit-panel height），

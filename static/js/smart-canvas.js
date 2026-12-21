@@ -15463,10 +15463,17 @@ function psdTextRowHtml(entry, index){
 function renderPsdTextPanel(node){
     if(!psdTextPanelEl) return;
     const entries = psdTextEntries(node);
-    psdTextPanelEl.hidden = entries.length === 0;
+    // 用户显式勾选过识别、但这次没拿到文字时，要给一句原因，否则面板静默消失，
+    // 会被误当成功能失效。没勾选过的节点仍然整块隐藏，不占空间。
+    const requested = node?.textRecognitionRequested === true;
+    psdTextPanelEl.hidden = entries.length === 0 && !requested;
     if(!entries.length){
-        if(psdTextListEl) psdTextListEl.innerHTML = '';
         if(psdTextCountEl) psdTextCountEl.textContent = '';
+        if(psdTextListEl){
+            psdTextListEl.innerHTML = requested
+                ? `<div class="psd-text-empty" role="listitem">${escapeHtml(tr('smart.psd.textNone'))}</div>`
+                : '';
+        }
         return;
     }
     if(psdTextCountEl) psdTextCountEl.textContent = trf('smart.psd.textCount', {n: entries.length});

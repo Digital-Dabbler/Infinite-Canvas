@@ -66,7 +66,7 @@ async function boot(){
       psdTextCountEl: document.getElementById('psdTextCount'),
       escapeHtml: v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'),
       escapeAttr: v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'),
-      tr: k => ({'smart.psd.textCopy':'复制文字','smart.psd.textNoPosition':'位置未确认'}[k] || k),
+      tr: k => ({'smart.psd.textCopy':'复制文字','smart.psd.textNoPosition':'位置未确认','smart.psd.textNone':'本次没有识别到文字。可能是模型没把文字单独拆成图层，可以试试框选文字区域并在提示词里写明“提取文字”。'}[k] || k),
       trf: (k,p) => p.n + ' 条',
       document,
     };
@@ -81,8 +81,8 @@ async function boot(){
     const listEl = document.getElementById('psdTextList');
     const listClipped = listEl.scrollHeight > listEl.clientHeight + 2;
     const listBox = listEl.getBoundingClientRect();
-    const lastRow = rowEls[rowEls.length - 1].getBoundingClientRect();
-    const lastRowVisible = lastRow.bottom <= listBox.bottom + 2;
+    const lastRow = rowEls.length ? rowEls[rowEls.length - 1].getBoundingClientRect() : null;
+    const lastRowVisible = !lastRow || lastRow.bottom <= listBox.bottom + 2;
     const badges = document.querySelectorAll('.psd-text-badge').length;
     const count = document.getElementById('psdTextCount').textContent.trim();
     const hidden = document.getElementById('psdTextPanel').hidden;
@@ -91,7 +91,10 @@ async function boot(){
     logs.push(`sizes=aside:${Math.round(asideEl.getBoundingClientRect().height)}/panel:${Math.round(panelEl.getBoundingClientRect().height)}/list:${listEl.clientHeight}/${listEl.scrollHeight}`);
     logs.push(`heights=${heights.join('/')}`, `clipped=${listClipped}`, `lastVisible=${lastRowVisible}`, `rows=${rows}`, `badges=${badges}`, `count=${count}`, `hidden=${hidden}`,
               `width=${document.documentElement.clientWidth}`);
-    window.__PANEL_OK__ = rows === 2 && hidden === false && count === '2 条' && heights.every(h => h > 12) && !listClipped && lastRowVisible;
+    const expectedRows = STATE === 'empty' ? 0 : 2;
+    const emptyShown = STATE === 'empty' ? Boolean(document.querySelector('.psd-text-empty')) : true;
+    window.__PANEL_OK__ = rows === expectedRows && hidden === false && emptyShown
+        && (STATE === 'empty' || (count === '2 条' && heights.every(h => h > 12) && !listClipped && lastRowVisible));
     document.title = (window.__PANEL_OK__ ? 'PANEL_OK ' : 'PANEL_BAD ') + logs.join(' ');
     status.textContent = logs.join(' ');
   }catch(e){
@@ -100,7 +103,10 @@ async function boot(){
     document.title = 'PANEL_BAD ' + (e && e.message ? e.message : e);
   }
 }
-window.__FIXTURE__ = { psd: { textRecognition: { version: 1, entries: [
+const STATE = new URLSearchParams(location.search).get('state') || 'filled';
+window.__FIXTURE__ = STATE === 'empty'
+  ? { textRecognitionRequested: true, psd: {} }
+  : { psd: { textRecognition: { version: 1, entries: [
   { id:'text-1', text:'JACKPOT', box:[565,100,730,150], space:'output_pixels' },
   { id:'text-2', text:'第二行示例\n支持换行与较长的一句说明文字，用于检查窄屏换行表现。', box:null, space:'unknown' },
 ] } } };

@@ -27,13 +27,13 @@ function runChrome(args) {
     return spawn(CHROME, args, { stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
-function runChromeDump(port, width, height, theme) {
+function runChromeDump(port, width, height, theme, state) {
     return new Promise(resolve => {
         const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'psd-panel-dom-'));
         const child = runChrome([
             '--headless=new', '--disable-gpu', '--no-first-run', `--user-data-dir=${profile}`,
             `--window-size=${width},${height}`, '--virtual-time-budget=3000', '--dump-dom',
-            `http://127.0.0.1:${port}/?theme=${theme}`,
+            `http://127.0.0.1:${port}/?theme=${theme}&state=${state || 'filled'}`,
         ]);
         const out = [];
         child.stdout.on('data', d => out.push(String(d)));
@@ -41,21 +41,21 @@ function runChromeDump(port, width, height, theme) {
     });
 }
 
-async function capture(port, name, width, height, theme) {
+async function capture(port, name, width, height, theme, state) {
     const file = path.join(OUT, name + '.png');
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'psd-panel-'));
     const child = runChrome([
         '--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run',
         `--user-data-dir=${profile}`, `--window-size=${width},${height}`,
         '--virtual-time-budget=3000', `--screenshot=${file}`,
-        `http://127.0.0.1:${port}/?theme=${theme}`,
+        `http://127.0.0.1:${port}/?theme=${theme}&state=${state || 'filled'}`,
     ]);
     const err = [];
     child.stderr.on('data', d => err.push(String(d)));
     await new Promise(r => child.on('exit', r));
     await sleep(150);
     const ok = fs.existsSync(file) && fs.statSync(file).size > 5000;
-    const dom = await runChromeDump(port, width, height, theme);
+    const dom = await runChromeDump(port, width, height, theme, state);
     const panelOk = /PANEL_OK/.test(dom);
     const pass = ok && panelOk;
     const title = (dom.match(/<title>([^<]*)<\/title>/) || [,''])[1];
@@ -72,6 +72,7 @@ async function capture(port, name, width, height, theme) {
     results.push(await capture(port, 'panel-desktop-light', 1280, 800, 'light'));
     results.push(await capture(port, 'panel-narrow-390', 390, 760, 'light'));
     results.push(await capture(port, 'panel-desktop-dark', 1280, 800, 'dark'));
+    results.push(await capture(port, 'panel-empty-hint', 1280, 640, 'light', 'empty'));
     server.close();
     if (results.some(r => !r)) process.exitCode = 1;
     console.log(`saved to ${OUT}`);

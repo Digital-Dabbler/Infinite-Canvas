@@ -148,3 +148,28 @@ test('未勾选时不发送 text_recognition（服务端保持默认关闭）', 
     const idx = SOURCE.indexOf('text_recognition', start);
     assert.ok(idx > 0);
 });
+
+test('勾选过识别但没结果时显示原因，而不是静默消失', () => {
+    const box = makeSandbox();
+    box.renderPsdTextPanel({ textRecognitionRequested: true, psd: {} });
+    assert.equal(box.elements.panel.hidden, false);
+    assert.ok(box.elements.list.innerHTML.includes('psd-text-empty'));
+    assert.equal(box.elements.count.textContent, '');
+});
+
+test('没勾选过的节点仍然整块隐藏', () => {
+    const box = makeSandbox();
+    box.renderPsdTextPanel({ psd: {} });
+    assert.equal(box.elements.panel.hidden, true);
+    assert.equal(box.elements.list.innerHTML, '');
+});
+
+test('勾选且有结果时显示列表而不是提示', () => {
+    const box = makeSandbox();
+    box.renderPsdTextPanel({ textRecognitionRequested: true, psd: { textRecognition: { entries: [
+        { id: 'text-1', text: 'A', box: [0, 0, 1, 1] },
+    ] } } });
+    assert.equal(box.elements.panel.hidden, false);
+    assert.ok(!box.elements.list.innerHTML.includes('psd-text-empty'));
+    assert.ok(box.elements.list.innerHTML.includes('psd-text-row'));
+});
