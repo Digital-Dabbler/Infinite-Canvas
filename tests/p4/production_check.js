@@ -443,6 +443,88 @@ async function main() {
     await clickElement('#psdCreateClose');
     await waitFor("!document.getElementById('psdCreateModal').classList.contains('open') && psdRegionController.getState() === null");
 
+    // 9) 多框：正式页面画三个框、一次提交、逐框位置初核
+    await evalJs("openPsdCreateDialog(nodes.find(n=>n.id==='src-mock'))");
+    await waitFor("document.getElementById('psdCreateModal').classList.contains('open') && !!psdRegionController.getState() && psdRegionController.getState().regions.length === 0");
+    await clickElement('#psdCreateModeRegion');
+    await waitFor("psdCreateMode === 'region' && !!psdRegionController.getState()");
+    await sleep(180);
+
+    const multiBoxes = [[150, 150, 350, 350], [600, 150, 800, 350], [150, 550, 350, 750]];
+    for (const [x0, y0, x1, y1] of multiBoxes) {
+      const info3 = await imageRectInfo();
+      await drag(srcPoint(info3, x0, y0), srcPoint(info3, x1, y1), 9);
+      await sleep(130);
+    }
+    await waitFor("psdRegionController.getState().regions.length === 3", 6000);
+    const threeState = await evalJs("(() => { const s=psdRegionController.getState(); return {n:s.regions.length,ordinals:s.regions.map(r=>r.ordinal),boxes:document.querySelectorAll('#psdCreateRegionLayer .psd-region-box').length,thumbs:document.querySelectorAll('.psd-region-thumb').length,rejection:s.rejection}; })()");
+    check('正式页面三个框并存、编号①②③', threeState.n === 3 && threeState.ordinals.join(',') === '1,2,3' && threeState.boxes === 3 && threeState.thumbs === 3, JSON.stringify(threeState));
+
+    const multiTexts = ['只提取左侧标牌', '只提取中间数字', '只提取下方圆钮'];
+    for (let index = 0; index < multiTexts.length; index += 1) {
+      await evalJs(`document.querySelectorAll('#psdCreateRegionThumbnails .psd-region-thumb .psd-region-thumb-select')[${index}].click()`);
+      await sleep(90);
+      await evalJs(`(() => { const ta=document.getElementById('psdCreateRegionPrompt'); ta.value=${JSON.stringify(multiTexts[index])}; ta.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+      await sleep(90);
+    }
+    const multiDesc = await evalJs("(() => { const s=psdRegionController.getState(); return s.regions.map(r=>({ordinal:r.ordinal,desc:r.description})); })()");
+    check('正式页面各框描述独立保存', JSON.stringify(multiDesc.map(r=>r.desc)) === JSON.stringify(multiTexts), JSON.stringify(multiDesc));
+
+    await clickElement('#psdCreateSettingsToggle');
+    await waitFor("!document.getElementById('psdCreateSettingsPopover').hidden");
+    await evalJs("(() => { const m=document.getElementById('psdCreateMaxImagesMode'); m.value='custom'; m.dispatchEvent(new Event('change',{bubbles:true})); const i=document.getElementById('psdCreateMaxImagesInput'); i.value='3'; i.dispatchEvent(new Event('input',{bubbles:true})); })()");
+    await sleep(200);
+    const shortMax = await evalJs("(() => ({disabled:document.getElementById('psdCreateRun').disabled,warning:document.getElementById('psdCreateRegionWarning').textContent}))()");
+    // 自由描述不估算数量：这里只能给提示，不能替他算「至少几张」，所以不拦提交。
+    check('三框自由描述时给出输出张数提示但不误拦', shortMax.disabled === false && shortMax.warning.includes('最大输出张数'), JSON.stringify(shortMax));
+    await evalJs("(() => { const i=document.getElementById('psdCreateMaxImagesInput'); i.value='3'; i.dispatchEvent(new Event('input',{bubbles:true})); })()");
+    await sleep(200);
+    // 数量可知时必须拦住：三个框都清空描述（空描述按「中心主体 1 个」计），
+    // 三目标 + 底图 = 至少 4 张，上限 3 应被拦。
+    for (let index = 0; index < 3; index += 1) {
+      await evalJs(`document.querySelectorAll('#psdCreateRegionThumbnails .psd-region-thumb .psd-region-thumb-select')[${index}].click()`);
+      await sleep(110);
+      await evalJs("(() => { const ta=document.getElementById('psdCreateRegionPrompt'); ta.value=''; ta.dispatchEvent(new Event('input',{bubbles:true})); })()");
+      await sleep(110);
+    }
+    await sleep(240);
+    const blockKnown = await evalJs("(() => ({disabled:document.getElementById('psdCreateRun').disabled,warning:document.getElementById('psdCreateRegionWarning').textContent,descs:psdRegionController.getState().regions.map(r=>r.description)}))()");
+    check('数量可知时张数不足被拦住', blockKnown.disabled === true && /至少需要|at least/.test(blockKnown.warning), JSON.stringify(blockKnown));
+
+    // 恢复三段描述并把上限提到 4，准备提交
+    for (let index = 0; index < 3; index += 1) {
+      await evalJs(`document.querySelectorAll('#psdCreateRegionThumbnails .psd-region-thumb .psd-region-thumb-select')[${index}].click()`);
+      await sleep(110);
+      await evalJs(`(() => { const ta=document.getElementById('psdCreateRegionPrompt'); ta.value=${JSON.stringify(multiTexts[index])}; ta.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+      await sleep(110);
+    }
+    await evalJs("(() => { const i=document.getElementById('psdCreateMaxImagesInput'); i.value='4'; i.dispatchEvent(new Event('input',{bubbles:true})); })()");
+    await sleep(220);
+    await clickElement('#psdCreateSettingsToggle');
+    await waitFor("document.getElementById('psdCreateSettingsPopover').hidden");
+
+    const opsBeforeMulti = mock.operations.length;
+    await clickElement('#psdCreateRun');
+    await waitUntil(() => mock.psdPosts.length === 2 && mock.operations.length > opsBeforeMulti, 'multi PSD submit should hit local mock once', 9000);
+    await waitFor("!document.getElementById('psdCreateModal').classList.contains('open')", 8000);
+    await sleep(240);
+    const multiPayload = mock.psdPosts[1];
+    const multiNode = await evalJs("(() => { const n=nodes.find(x=>x.type==='smart-psd'); const entries=[...psdResultReviewRecords.entries()].map(([k,v])=>({key:k,regionCount:Array.isArray(v.regions)?v.regions.length:null,hasRegion:!!v.region,reviewIsNull:v.review===null})); const last=entries[entries.length-1]||null; const rec=[...psdResultReviewRecords.values()].slice(-1)[0]||null; return {taskId:n.pendingTasks?.[0]?.taskId, keys:entries.map(e=>e.key), entries, regions:rec?rec.regions:null, reviewNull:rec?rec.review===null:null}; })()");
+    check('多框一次提交：请求只发一次且含三个区域说明',
+      multiPayload.prompt.includes('区域1') && multiPayload.prompt.includes('区域2')
+      && multiPayload.prompt.includes('区域3') && multiPayload.prompt.includes('只提取中间数字')
+      && multiPayload.max_images === 4,
+      JSON.stringify({ max_images: multiPayload.max_images, head: multiPayload.prompt.slice(0, 120) }));
+    check('多框提交后复核记录保存三个选区几何', Array.isArray(multiNode.regions) && multiNode.regions.length === 3 && multiNode.reviewNull === true, JSON.stringify(multiNode));
+
+    const multiTaskKey = await evalJs("[...psdResultReviewRecords.keys()].slice(-1)[0]");
+    await evalJs(`(() => { const n=nodes.filter(x=>x.type==='smart-psd').slice(-1)[0]; delete n.pendingTasks; n.pending=0; n.running=false; delete n.lastRunError; n.psd={taskId:'${multiTaskKey}',source:{url:'/mock/source.svg',name:'source.svg'},size:{width:1600,height:1000},layers:[{id:'base_0',name:'背景',url:'/mock/source.svg',isBase:true,visible:true,x:0,y:0,width:1600,height:1000},{id:'layer_1',name:'标牌',url:'/mock/source.svg',isBase:false,visible:true,x:150,y:150,width:200,height:200},{id:'layer_2',name:'数字',url:'/mock/source.svg',isBase:false,visible:true,x:600,y:150,width:200,height:200},{id:'layer_3',name:'圆钮',url:'/mock/source.svg',isBase:false,visible:true,x:150,y:550,width:200,height:200}],mergedFile:{url:'/mock/source.svg'}}; render(); })()`);
+    await waitFor("!!document.querySelector('.psd-review-hint')", 5000);
+    await sleep(240);
+    const multiHint = await evalJs("(() => { const els=[...document.querySelectorAll('.psd-review-hint')]; const el=els[els.length-1]; const psdnodes=nodes.filter(x=>x.type==='smart-psd'); const last=psdnodes[psdnodes.length-1]; const rec=[...psdResultReviewRecords.entries()].slice(-1)[0]; return {count:els.length,text:el?el.textContent:'',state:el?el.dataset.psdReviewState:'',nodeId:last?.id, recordNodeId:rec?rec[1].nodeId:null, recordCanvasId:rec?rec[1].canvasId:null, canvasId:typeof canvasId!=='undefined'?canvasId:null, taskId:last?.psd?.taskId}; })()");
+    check('多框结果逐框位置初核', multiHint.text.includes('3 个选区中') && multiHint.text.includes('发现前景层'), JSON.stringify(multiHint));
+    await screenshot('p4-prod-08-multi-regions.png');
+
     // 9) 实际生产页面窄屏英文深色（使用同一生产入口函数，验证双语与窄屏）
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await evalJs("StudioI18n.set('en')");

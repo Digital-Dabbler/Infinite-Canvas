@@ -15377,7 +15377,7 @@ async function submitPsdDecompose(){
         if(!task?.ok || !task?.task_id){
             throw new Error(task?.error || (submittedTaskId ? tr('smart.psd.submitFailed') : tr('smart.psd.submitUnknown')));
         }
-        if(regionSubmission?.ok) rememberPsdRegionReview(task.task_id, submissionCanvasId, created.id, regionSubmission.region);
+        if(regionSubmission?.ok) rememberPsdRegionReview(task.task_id, submissionCanvasId, created.id, regionSubmission.regions && regionSubmission.regions.length > 1 ? {regions:regionSubmission.regions} : regionSubmission.region);
         // 后端已经受理但未绑定时仍可能产生费用，不能再伪装成可轮询的成功任务。
         if(task.canvas_bound !== true) throw new Error(tr('smart.psd.bindFailed'));
         // 响应到达时若已切画布或目标已不在当前画布：服务端继续按绑定收口，不能写当前画布或启动错上下文轮询。

@@ -638,6 +638,12 @@
           prompt: '', length: 0, overflow: 0,
         };
       }
+      // 多框时按全部选区校验：张数下限要把每个框的目标都算进来，
+      // 否则界面上按钮可用、提交时才被拦住。
+      if (state.maxRegions > 1 && state.regions.length > 1
+          && typeof R.validateMultiSubmission === 'function') {
+        return R.validateMultiSubmission(state, { maxImages: currentMaxImages() });
+      }
       const meta = R.composePrompt({ state, text: region.description, format: region.format });
       const limit = R.validateMaxImages(meta, currentMaxImages());
       if (!limit.ok) return { ...meta, ...limit, ok: false };
