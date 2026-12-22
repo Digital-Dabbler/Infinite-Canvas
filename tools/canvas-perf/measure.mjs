@@ -276,8 +276,8 @@ async function pasteTrial(ctx, mode, key, index) {
   await stopScreencast(cdp);
   const t = res.t;
   const longTasks = (res.longTasks || [])
-    .filter((e) => e.start >= t.nodeFrame - 600 && e.start <= Math.max(t.imageFrame, t.nodeFrame))
-    .map((e) => ({ startMs: round(e.start - t.nodeFrame), durationMs: round(e.duration) }));
+    .filter((e) => e.start >= res.event0 - 1 && e.start <= Math.max(t.imageFrame ?? res.event0, res.event0))
+    .map((e) => ({ startMs: round(e.start - res.event0), durationMs: round(e.duration) }));
   const frameInfo = writeFrames(trialId, frames, {
     trialId, kind: 'paste', mode, canvas: key,
     event0Perf: res.event0,
