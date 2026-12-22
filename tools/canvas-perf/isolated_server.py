@@ -42,25 +42,28 @@ def wait_http(url, timeout=120):
     raise RuntimeError(f"隔离服务未就绪: {last}")
 
 
-def export_source(workdir: pathlib.Path):
+def export_source(workdir: pathlib.Path, ref: str = "HEAD"):
     code = workdir / "code"
-    if (code / "main.py").exists() and (workdir / "source_commit.txt").exists():
-        return (workdir / "source_commit.txt").read_text(encoding="utf-8").strip()
+    stamp = workdir / "source_commit.txt"
+    if (code / "main.py").exists() and stamp.exists():
+        return stamp.read_text(encoding="utf-8").strip()
     commit = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True, check=True
+        ["git", "rev-parse", ref], cwd=REPO, capture_output=True, text=True, check=True
     ).stdout.strip()
     archive = workdir / "source.tar"
-    subprocess.run(["git", "archive", "--format=tar", "-o", str(archive), "HEAD"], cwd=REPO, check=True)
+    subprocess.run(["git", "archive", "--format=tar", "-o", str(archive), commit], cwd=REPO, check=True)
     code.mkdir(parents=True, exist_ok=True)
     subprocess.run(["tar", "-xf", str(archive), "-C", str(code)], check=True)
     archive.unlink()
-    (workdir / "source_commit.txt").write_text(commit + "\n", encoding="utf-8")
+    stamp.write_text(commit + "\n", encoding="utf-8")
     return commit
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--workdir", default=".tmp/canvas-perf")
+    parser.add_argument("--ref", default="HEAD", help="git archive 的来源（分支/提交），便于双份对照")
+    parser.add_argument("--assets", default="", help="合成素材目录；留空则用 <workdir>/synthetic-assets")
     args = parser.parse_args()
     workdir = pathlib.Path(args.workdir).resolve()
     state_path = workdir / "server_state.json"
@@ -74,14 +77,14 @@ def main():
             pass
         raise SystemExit("发现旧的状态文件但服务不可用；先人工确认再删除，避免误杀进程。")
 
-    commit = export_source(workdir)
+    commit = export_source(workdir, args.ref)
     code = workdir / "code"
     # 每次全新启动都从干净的运行时数据开始：上一次中断留下的账号/画布会让随机口令登录失败。
     if (code / "data").exists():
         shutil.rmtree(code / "data")
     if (code / "assets").exists():
         shutil.rmtree(code / "assets")
-    assets_src = workdir / "synthetic-assets"
+    assets_src = pathlib.Path(args.assets) if args.assets else workdir / "synthetic-assets"
     assets_dst = code / "assets" / "input"
     if assets_src.exists():
         shutil.copytree(assets_src, assets_dst, dirs_exist_ok=True)

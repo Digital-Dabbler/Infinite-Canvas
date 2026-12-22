@@ -10429,7 +10429,9 @@ function createNode(x, y, images=[], options={}){
     localUnsyncedNodeIds.add(node.id);
     localDeletedNodeIds.delete(node.id);
     if(options.select !== false) selectedId = node.id;
-    render();
+    // 批量插入时由调用方先建完节点、写好选中态，再统一渲染一次；
+    // 默认行为保持“建一个就渲染一次”。
+    if(options.deferRender !== true) render();
     scheduleSave();
     return node;
 }
@@ -25848,7 +25850,8 @@ function appendImagesToSmartNode(uploaded, targetId='', opts={}){
     const created = media.map((file, index) => {
         const col = index % cols;
         const row = Math.floor(index / cols);
-        return createMediaUploadNodeAt({x:center.x + col * 228, y:center.y + row * 228}, [file], {skipUndo:true, select:false, mediaKind});
+        // 先建完本批节点、再在下方统一渲染一次，避免每张图各刷一次整板。
+        return createMediaUploadNodeAt({x:center.x + col * 228, y:center.y + row * 228}, [file], {skipUndo:true, select:false, deferRender:true, mediaKind});
     }).filter(Boolean);
     selectedId = created.length === 1 ? created[0].id : '';
     selectedIds = created.length > 1 ? created.map(node => node.id) : [];
