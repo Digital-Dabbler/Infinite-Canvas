@@ -12018,7 +12018,7 @@ function thumbMediaHtml(img, options={}){
     if(!cropped && view?.annotation?.url) return annotationPreviewHtml(view, 'media-thumb');
     if(view?.mask?.url) return maskOverlayPreviewHtml(view, 'media-thumb');
     if(cropped) return cropPreviewHtml(view, 'media-thumb');
-    return smartPreviewImgHtml(view, 512, 'draggable="false"');
+    return smartPreviewImgHtml(view, 512, 'draggable="false" fetchpriority="low"');
 }
 function imageResolutionLabel(img){
     // 有裁切时角标显示裁切结果的真实尺寸，而不是原图尺寸。
@@ -12114,6 +12114,7 @@ function updateImageResolutionBadgeElement(itemEl, img){
     badge.textContent = label;
 }
 function singleMediaHtml(img, w, h){
+    const previewPriority = arguments[3] === 'high' ? 'high' : 'low';
     if(isFileMediaItem(img) || isTextMediaItem(img)) return `<div class="node-img media-card media-file-card" style="width:${w}px;height:${h}px"><div class="media-card-icon"><i data-lucide="${isTextMediaItem(img) ? 'file-text' : 'file'}"></i></div><div class="media-card-title">${escapeHtml(img.name || (isTextMediaItem(img) ? 'Text' : 'File'))}</div><div class="media-card-sub">${isTextMediaItem(img) ? 'TEXT' : 'FILE'}</div></div>`;
     if(isAudioMediaItem(img)) return `<div class="node-img media-card media-audio-card" style="width:${w}px;height:${h}px"><div class="media-card-icon"><i data-lucide="file-audio"></i></div><div class="media-card-title">${escapeHtml(img.name || 'Audio')}</div><div class="media-card-sub">AUDIO</div><audio src="${escapeAttr(img.url || '')}" data-url="${escapeAttr(img.url || '')}" controls preload="metadata"></audio></div>`;
     if(isVideoMediaItem(img)) return `<div class="node-img media-card media-video-card" style="width:${w}px;height:${h}px">${isInlineVideoActive(img) ? smartVideoPlayerHtml(img.url || '') : `${smartVideoPreviewHtml(img, 768, 'alt=""')}<button class="smart-video-play" type="button" title="播放"><i data-lucide="play"></i></button>`}</div>`;
@@ -12123,7 +12124,7 @@ function singleMediaHtml(img, w, h){
     if(!cropped && view?.annotation?.url) return annotationPreviewHtml(view, 'node-img', w, h);
     if(view?.mask?.url) return maskOverlayPreviewHtml(view, 'node-img', w, h);
     if(cropped) return cropPreviewHtml(view, 'node-img', w, h);
-    return smartPreviewImgHtml(view, 768, `class="node-img" draggable="false" style="width:${w}px;height:${h}px"`);
+    return smartPreviewImgHtml(view, 768, `class="node-img" draggable="false" fetchpriority="${previewPriority}" style="width:${w}px;height:${h}px"`);
 }
 function imageBlobCompositePreviewHtml(img, className='', w=0, h=0){
     // 色块参与时的统一预览：消费与提交前合成同一份层规划（imageEditPaintLayers），
@@ -12959,7 +12960,7 @@ function nodeBodyHtml(node, layout){
         const maxHeight = visibleRows * Number(layout.thumb || 96) + Math.max(0, visibleRows - 1) * 8;
         return `<div class="thumb-grid" data-thumb-scroll="1" style="--thumb-cols:${layout.cols}; --thumb-size:${layout.thumb}px; --thumb-max-height:${maxHeight}px">${imgs.map((img, i) => `<div class="thumb-item has-outside-image-name ${selectedImage.nodeId === node.id && selectedImage.index === i ? 'image-selected' : ''}" data-image-index="${i}" data-media-signature="${escapeAttr(`${mediaKindForItem(img)}:${img?.url || ''}`)}">${thumbMediaHtml(img)}${imageNameBadgeHtml(img, {outside:true})}${imageResolutionBadgeHtml(img)}${imageToolbarOwnsDelete ? '' : `<button class="mini-x image-delete" type="button" data-image-index="${i}" title="${escapeHtml(tr('smart.deleteImage'))}"><i data-lucide="trash-2"></i></button>`}</div>`).join('')}</div>`;
     }
-    if(imgs[0]) return `<div class="image-wrap has-outside-image-name ${selectedImage.nodeId === node.id && selectedImage.index === 0 ? 'image-selected' : ''}" data-image-index="0" data-media-signature="${escapeAttr(`${mediaKindForItem(imgs[0])}:${imgs[0]?.url || ''}`)}" style="--node-img-w:${layout.width}px;--node-img-h:${layout.height}px">${singleMediaHtml(imgs[0], layout.width, layout.height)}${imageNameBadgeHtml(imgs[0], {outside:true})}${imageResolutionBadgeHtml(imgs[0])}${imageToolbarOwnsDelete ? '' : `<button class="mini-x image-delete" type="button" data-image-index="0" title="${escapeHtml(tr('smart.deleteImage'))}"><i data-lucide="trash-2"></i></button>`}</div>`;
+    if(imgs[0]) return `<div class="image-wrap has-outside-image-name ${selectedImage.nodeId === node.id && selectedImage.index === 0 ? 'image-selected' : ''}" data-image-index="0" data-media-signature="${escapeAttr(`${mediaKindForItem(imgs[0])}:${imgs[0]?.url || ''}`)}" style="--node-img-w:${layout.width}px;--node-img-h:${layout.height}px">${singleMediaHtml(imgs[0], layout.width, layout.height, node.id === selectedId ? 'high' : 'low')}${imageNameBadgeHtml(imgs[0], {outside:true})}${imageResolutionBadgeHtml(imgs[0])}${imageToolbarOwnsDelete ? '' : `<button class="mini-x image-delete" type="button" data-image-index="0" title="${escapeHtml(tr('smart.deleteImage'))}"><i data-lucide="trash-2"></i></button>`}</div>`;
     if(isSmartGenerationNode(node)) return `<div class="generation-empty-state"><i data-lucide="${isSmartVideoGenerationNode(node) ? 'video' : 'image-plus'}"></i><span>${isSmartVideoGenerationNode(node) ? '连接素材后在下方输入描述并生成视频' : '连接图片后在下方输入描述并生成'}</span></div>`;
     return `<div class="node-drop" data-upload-action="files">
         <span class="upload-node-main"><i data-lucide="upload-cloud"></i></span>
