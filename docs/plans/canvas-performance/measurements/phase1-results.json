@@ -1,0 +1,2993 @@
+{
+  "meta": {
+    "startedAt": "2026-12-22T13:23:12.490Z",
+    "runTag": "full-20261222",
+    "os": "Windows NT 10.0.26300.0 (win32 10.0.26300 x64)",
+    "node": "v26.13.1",
+    "browser": {
+      "product": "Chrome/159.0.8154.110",
+      "revision": "@8a32dd3c15dc781493b54692a3a218ee04c204e9",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "headless": true,
+      "gpuDisabled": true,
+      "argsNote": "Chrome headless=new, 1440x900, --disable-gpu, host resolver blocks non-localhost"
+    },
+    "codeCommit": "d1e157f",
+    "branch": "perf/canvas-measure-first",
+    "host": "127.0.0.1",
+    "pasteImage": {
+      "width": 1920,
+      "height": 1080,
+      "bytes": 2389805,
+      "format": "PNG"
+    },
+    "largeCanvas": {
+      "nodes": 300,
+      "imageRefs": 800,
+      "mediaCatalog": 800,
+      "jsonBytes": 4364114,
+      "note": "Normalized synthetic board: 300 generation nodes, 800 image references, 800 media catalog entries, 4,364,114-byte JSON. At viewport {x:24,y:24,scale:0.055} all 300 cards are in view. DOM has 1100 <img> elements (300 main .node-img + 800 thumbnail images), with 1100 distinct preview URLs, so first load makes 1100 preview image requests. Fresh large trial active-preview count is measured at paste/click time, not total."
+    },
+    "method": {
+      "pasteStart": "Synthetic ClipboardEvent(\"paste\") with a DataTransfer carrying a new File of the same 2,389,805 PNG bytes. This is not a physical Ctrl+V or an OS clipboard read.",
+      "nodeVisible": "First requestAnimationFrame where nodes contains a new id and an .image-node for it exists in DOM. The frame paints immediately after the callback. Screenshot taken after the image is visible.",
+      "imageVisible": "First requestAnimationFrame where the new node .node-img is complete, naturalWidth>0, has a non-zero bounding box, after the node was seen. Natural size was 768x432 (preview). A post-measurement screenshot confirms actual visible pixels.",
+      "upload": "Resource Timing entry name includes /api/ai/upload. uploadEnd=responseEnd. Times are relative to the paste event inside the page.",
+      "preview": "Resource Timing entry for the new image /api/media-preview. previewQueue=requestStart-start; previewServerGap=responseStart-requestStart. Both browser-side intervals; no independent server-side instrumentation.",
+      "longTasks": "PerformanceObserver entryTypes=[\"longtask\"], tasks with start >= paste event time and start <= image-visible frame. Sum is reported as longTaskSumMs; it does not include tasks shorter than 50 ms.",
+      "downloadStart": "Real DOM click on the actual #previewDownloadBtn. Target preview opened with existing openImagePreviewSmart(nodeId,0) (same entry used by double-click). Real browser download through /api/download-output for a local file.",
+      "downloadTimes": "Node receives CDP Browser.downloadWillBegin and Browser.downloadProgress events. clickToWillBegin = browser downloadWillBegin; clickToFirstBytes = first downloadProgress with receivedBytes>0; clickToCompleted = completed. Event arrival includes browser/Debugger transport overhead (a few ms at most). Transfer = completed - firstBytes.",
+      "caches": {
+        "warm": "Same temporary Chrome profile after warm-up. Before each trial, reload same canvas, wait until all #world img (1100 on large) complete, active /api/media-preview request count is 0 and save is idle. Server preview cache warm; download target w=1536 preview warmed. N=5 per scenario.",
+        "warmOpen": "Same warm Chrome profile as warm, reload, then paste/download immediately when canvas is interactive (nodes rendered, document.readyState complete), without waiting for existing image loads. Browser memory cache served existing previews, so active preview count was 0. N=5 per large scenario.",
+        "fresh": "New temporary Chrome profile for every trial (browser/HTTP cache cold). Server preview cache already warm from preceding warm-up. Paste at the first interactive moment; existing image loads may still be in flight. N=5 per scenario.",
+        "serverCold": "New temporary Chrome profile plus server preview cache cleared before the single trial. N=1 per large scenario; diagnostic only, not used for five-sample conclusions."
+      },
+      "scope": "Blank-area single-image paste on empty canvas and on large board; local single-image download from actual preview button. No existing-image replacement, node paste, remote proxy, ZIP, multi-paste, drag/zoom sequence, save pressure, collaboration, or real user data tested."
+    },
+    "samples": 5,
+    "warmup": {
+      "empty:paste": {
+        "loadToAllImagesMs": 899
+      },
+      "large:paste": {
+        "loadToAllImagesMs": 5041
+      },
+      "download_empty:download": {
+        "loadToAllImagesMs": 880
+      },
+      "download_large:download": {
+        "loadToAllImagesMs": 5710
+      }
+    },
+    "finishedAt": "2026-12-22T13:29:37.777Z",
+    "isolatedCopy": true,
+    "docsHead": "9ac1df8",
+    "businessCodeChanged": false,
+    "hardware": {
+      "cpu": "11th Gen Intel(R) Core(TM) i7-11700K @ 3.60GHz",
+      "physicalCores": 8,
+      "logicalProcessors": 16,
+      "memoryBytes": 34155745280
+    },
+    "python": "3.10.11 (内置解释器)",
+    "server": "隔离副本 uvicorn，127.0.0.1 随机端口 6684，仅 loopback"
+  },
+  "checks": {
+    "totalTrials": 52,
+    "completeTrials": 52,
+    "failedTrials": 0,
+    "browserExceptions": 0,
+    "downloadTrials": 26,
+    "downloadedFilesChecked": 26,
+    "allDownloadedBytes": 2389805,
+    "downloadSha256AllMatch": true,
+    "downloadSha256": "425708710a1f6f5de5ac783ae3b92a285aa8069041350b8ebd129274a0e99d2a",
+    "abortedPreviewRequests": 6,
+    "abortedPreviewNote": "Six fresh/download_large trials each logged one net::ERR_ABORTED for /api/media-preview?w=2048 of the target PNG. No page exception; preview was loaded via w=1536 and every download completed with original bytes. Reproduced once outside measurement. Treated as a redundant/canceled preview request, not a failed scenario.",
+    "screenshots": [
+      "paste-empty-warm.png",
+      "paste-large-fresh-open.png"
+    ]
+  },
+  "trials": [
+    {
+      "type": "paste",
+      "canvas": "empty",
+      "mode": "warm",
+      "index": 0,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 394,
+      "imagesReadyMs": 395,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 368,
+      "pasteToNodeMs": 111.9,
+      "nodeToImageMs": 96.1,
+      "pasteToImageMs": 208,
+      "domNodeMs": 111.9,
+      "imageCompleteMs": 208,
+      "upload": {
+        "startMs": 1.7,
+        "requestStartMs": 4,
+        "responseStartMs": 75.5,
+        "responseEndMs": 76.2,
+        "durationMs": 74.5
+      },
+      "preview": {
+        "startMs": 121.4,
+        "requestStartMs": 122.6,
+        "responseStartMs": 200.7,
+        "responseEndMs": 202.5,
+        "durationMs": 81.1
+      },
+      "longTasksOverlap": [],
+      "longTaskSumMs": 0,
+      "nodeCountBefore": 0,
+      "nodeCountAfter": 1,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "warm-paste-empty-1"
+    },
+    {
+      "type": "paste",
+      "canvas": "empty",
+      "mode": "warm",
+      "index": 1,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 326,
+      "imagesReadyMs": 327,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 269,
+      "pasteToNodeMs": 49.8,
+      "nodeToImageMs": 79.5,
+      "pasteToImageMs": 129.3,
+      "domNodeMs": 49.8,
+      "imageCompleteMs": 129.3,
+      "upload": {
+        "startMs": 0.7,
+        "requestStartMs": 3.1,
+        "responseStartMs": 34.5,
+        "responseEndMs": 34.8,
+        "durationMs": 34.1
+      },
+      "preview": {
+        "startMs": 53.1,
+        "requestStartMs": 54.3,
+        "responseStartMs": 123.3,
+        "responseEndMs": 124.2,
+        "durationMs": 71.1
+      },
+      "longTasksOverlap": [],
+      "longTaskSumMs": 0,
+      "nodeCountBefore": 0,
+      "nodeCountAfter": 1,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "warm-paste-empty-2"
+    },
+    {
+      "type": "paste",
+      "canvas": "empty",
+      "mode": "warm",
+      "index": 2,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 329,
+      "imagesReadyMs": 330,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 319,
+      "pasteToNodeMs": 85.9,
+      "nodeToImageMs": 89.1,
+      "pasteToImageMs": 175,
+      "domNodeMs": 85.9,
+      "imageCompleteMs": 175,
+      "upload": {
+        "startMs": 1,
+        "requestStartMs": 3.7,
+        "responseStartMs": 64.8,
+        "responseEndMs": 71.7,
+        "durationMs": 70.7
+      },
+      "preview": {
+        "startMs": 90.6,
+        "requestStartMs": 91.4,
+        "responseStartMs": 169.4,
+        "responseEndMs": 170.7,
+        "durationMs": 80.1
+      },
+      "longTasksOverlap": [],
+      "longTaskSumMs": 0,
+      "nodeCountBefore": 0,
+      "nodeCountAfter": 1,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "warm-paste-empty-3"
+    },
+    {
+      "type": "paste",
+      "canvas": "empty",
+      "mode": "warm",
+      "index": 3,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 361,
+      "imagesReadyMs": 361,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 277,
+      "pasteToNodeMs": 69,
+      "nodeToImageMs": 76.2,
+      "pasteToImageMs": 145.2,
+      "domNodeMs": 69,
+      "imageCompleteMs": 145.2,
+      "upload": {
+        "startMs": 0.7,
+        "requestStartMs": 4.3,
+        "responseStartMs": 52.8,
+        "responseEndMs": 53.4,
+        "durationMs": 52.7
+      },
+      "preview": {
+        "startMs": 73.3,
+        "requestStartMs": 75,
+        "responseStartMs": 141,
+        "responseEndMs": 141.9,
+        "durationMs": 68.6
+      },
+      "longTasksOverlap": [],
+      "longTaskSumMs": 0,
+      "nodeCountBefore": 0,
+      "nodeCountAfter": 1,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "warm-paste-empty-4"
+    },
+    {
+      "type": "paste",
+      "canvas": "empty",
+      "mode": "warm",
+      "index": 4,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 330,
+      "imagesReadyMs": 331,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 325,
+      "pasteToNodeMs": 103.1,
+      "nodeToImageMs": 87.4,
+      "pasteToImageMs": 190.5,
+      "domNodeMs": 103.1,
+      "imageCompleteMs": 190.5,
+      "upload": {
+        "startMs": 0.7,
+        "requestStartMs": 4.2,
+        "responseStartMs": 87.9,
+        "responseEndMs": 88.4,
+        "durationMs": 87.7
+      },
+      "preview": {
+        "startMs": 106.2,
+        "requestStartMs": 107.1,
+        "responseStartMs": 175.6,
+        "responseEndMs": 177,
+        "durationMs": 70.8
+      },
+      "longTasksOverlap": [],
+      "longTaskSumMs": 0,
+      "nodeCountBefore": 0,
+      "nodeCountAfter": 1,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "warm-paste-empty-5"
+    },
+    {
+      "type": "paste",
+      "canvas": "large",
+      "mode": "warm",
+      "index": 0,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1151,
+      "imagesReadyMs": 1166,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 718,
+      "pasteToNodeMs": 339.5,
+      "nodeToImageMs": 235.8,
+      "pasteToImageMs": 575.3,
+      "domNodeMs": 339.5,
+      "imageCompleteMs": 575.3,
+      "upload": {
+        "startMs": 1,
+        "requestStartMs": 2.7,
+        "responseStartMs": 39.9,
+        "responseEndMs": 40.2,
+        "durationMs": 39.2
+      },
+      "preview": {
+        "startMs": 410.7,
+        "requestStartMs": 411.8,
+        "responseStartMs": 510.3,
+        "responseEndMs": 512.1,
+        "durationMs": 101.4
+      },
+      "longTasksOverlap": [
+        {
+          "startMs": 40.9,
+          "durationMs": 298
+        },
+        {
+          "startMs": 339.4,
+          "durationMs": 71
+        }
+      ],
+      "longTaskSumMs": 369,
+      "nodeCountBefore": 300,
+      "nodeCountAfter": 301,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "warm-paste-large-1"
+    },
+    {
+      "type": "paste",
+      "canvas": "large",
+      "mode": "warm",
+      "index": 1,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1162,
+      "imagesReadyMs": 1212,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 689,
+      "pasteToNodeMs": 339.5,
+      "nodeToImageMs": 214.4,
+      "pasteToImageMs": 553.9,
+      "domNodeMs": 339.5,
+      "imageCompleteMs": 553.9,
+      "upload": {
+        "startMs": 0.8,
+        "requestStartMs": 2.8,
+        "responseStartMs": 24.6,
+        "responseEndMs": 24.9,
+        "durationMs": 24.1
+      },
+      "preview": {
+        "startMs": 412.3,
+        "requestStartMs": 413,
+        "responseStartMs": 496.4,
+        "responseEndMs": 497.5,
+        "durationMs": 85.2
+      },
+      "longTasksOverlap": [
+        {
+          "startMs": 25.5,
+          "durationMs": 313
+        },
+        {
+          "startMs": 339.4,
+          "durationMs": 72
+        }
+      ],
+      "longTaskSumMs": 385,
+      "nodeCountBefore": 300,
+      "nodeCountAfter": 301,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "warm-paste-large-2"
+    },
+    {
+      "type": "paste",
+      "canvas": "large",
+      "mode": "warm",
+      "index": 2,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1241,
+      "imagesReadyMs": 1250,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 744,
+      "pasteToNodeMs": 383.5,
+      "nodeToImageMs": 217.5,
+      "pasteToImageMs": 601,
+      "domNodeMs": 383.5,
+      "imageCompleteMs": 601,
+      "upload": {
+        "startMs": 1.1,
+        "requestStartMs": 3.4,
+        "responseStartMs": 66.8,
+        "responseEndMs": 67,
+        "durationMs": 65.9
+      },
+      "preview": {
+        "startMs": 455.7,
+        "requestStartMs": 457.1,
+        "responseStartMs": 544.8,
+        "responseEndMs": 545.9,
+        "durationMs": 90.2
+      },
+      "longTasksOverlap": [
+        {
+          "startMs": 67.9,
+          "durationMs": 315
+        },
+        {
+          "startMs": 383.4,
+          "durationMs": 72
+        }
+      ],
+      "longTaskSumMs": 387,
+      "nodeCountBefore": 300,
+      "nodeCountAfter": 301,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "warm-paste-large-3"
+    },
+    {
+      "type": "paste",
+      "canvas": "large",
+      "mode": "warm",
+      "index": 3,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1116,
+      "imagesReadyMs": 1144,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 699,
+      "pasteToNodeMs": 341.9,
+      "nodeToImageMs": 201.8,
+      "pasteToImageMs": 543.7,
+      "domNodeMs": 341.9,
+      "imageCompleteMs": 543.7,
+      "upload": {
+        "startMs": 1,
+        "requestStartMs": 3.6,
+        "responseStartMs": 25.1,
+        "responseEndMs": 25.5,
+        "durationMs": 24.5
+      },
+      "preview": {
+        "startMs": 412.8,
+        "requestStartMs": 413.6,
+        "responseStartMs": 491.4,
+        "responseEndMs": 492.4,
+        "durationMs": 79.6
+      },
+      "longTasksOverlap": [
+        {
+          "startMs": 26.9,
+          "durationMs": 314
+        },
+        {
+          "startMs": 341.7,
+          "durationMs": 71
+        }
+      ],
+      "longTaskSumMs": 385,
+      "nodeCountBefore": 300,
+      "nodeCountAfter": 301,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "warm-paste-large-4"
+    },
+    {
+      "type": "paste",
+      "canvas": "large",
+      "mode": "warm",
+      "index": 4,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1181,
+      "imagesReadyMs": 1194,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 747,
+      "pasteToNodeMs": 386.2,
+      "nodeToImageMs": 219.2,
+      "pasteToImageMs": 605.4,
+      "domNodeMs": 386.2,
+      "imageCompleteMs": 605.4,
+      "upload": {
+        "startMs": 0.8,
+        "requestStartMs": 2.8,
+        "responseStartMs": 65.1,
+        "responseEndMs": 65.5,
+        "durationMs": 64.7
+      },
+      "preview": {
+        "startMs": 461.1,
+        "requestStartMs": 462.1,
+        "responseStartMs": 541.2,
+        "responseEndMs": 542.3,
+        "durationMs": 81.2
+      },
+      "longTasksOverlap": [
+        {
+          "startMs": 66.6,
+          "durationMs": 319
+        },
+        {
+          "startMs": 386.1,
+          "durationMs": 75
+        }
+      ],
+      "longTaskSumMs": 394,
+      "nodeCountBefore": 300,
+      "nodeCountAfter": 301,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "warm-paste-large-5"
+    },
+    {
+      "type": "download",
+      "canvas": "download_empty",
+      "mode": "warm",
+      "index": 0,
+      "ok": true,
+      "targetNode": "dl-target",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 348,
+      "imagesReadyMs": 348,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 14,
+      "clickToFirstBytesMs": 155,
+      "clickToCompletedMs": 214,
+      "progress": [
+        {
+          "dtMs": 17,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 141,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 155,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 156,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 179,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 214,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "warm-download-download_empty-1"
+    },
+    {
+      "type": "download",
+      "canvas": "download_empty",
+      "mode": "warm",
+      "index": 1,
+      "ok": true,
+      "targetNode": "dl-target",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 369,
+      "imagesReadyMs": 370,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 15,
+      "clickToFirstBytesMs": 122,
+      "clickToCompletedMs": 174,
+      "progress": [
+        {
+          "dtMs": 16,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 63,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 122,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 122,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 143,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 174,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "warm-download-download_empty-2"
+    },
+    {
+      "type": "download",
+      "canvas": "download_empty",
+      "mode": "warm",
+      "index": 2,
+      "ok": true,
+      "targetNode": "dl-target",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 373,
+      "imagesReadyMs": 377,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 10,
+      "clickToFirstBytesMs": 104,
+      "clickToCompletedMs": 167,
+      "progress": [
+        {
+          "dtMs": 11,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 53,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 104,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 104,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 129,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 167,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "warm-download-download_empty-3"
+    },
+    {
+      "type": "download",
+      "canvas": "download_empty",
+      "mode": "warm",
+      "index": 3,
+      "ok": true,
+      "targetNode": "dl-target",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 387,
+      "imagesReadyMs": 388,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 11,
+      "clickToFirstBytesMs": 114,
+      "clickToCompletedMs": 163,
+      "progress": [
+        {
+          "dtMs": 12,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 57,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 114,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 115,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 137,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 163,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "warm-download-download_empty-4"
+    },
+    {
+      "type": "download",
+      "canvas": "download_empty",
+      "mode": "warm",
+      "index": 4,
+      "ok": true,
+      "targetNode": "dl-target",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 321,
+      "imagesReadyMs": 321,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 12,
+      "clickToFirstBytesMs": 121,
+      "clickToCompletedMs": 152,
+      "progress": [
+        {
+          "dtMs": 14,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 68,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 121,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 121,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 124,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 152,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "warm-download-download_empty-5"
+    },
+    {
+      "type": "download",
+      "canvas": "download_large",
+      "mode": "warm",
+      "index": 0,
+      "ok": true,
+      "targetNode": "syn-node-000",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1272,
+      "imagesReadyMs": 1275,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 37,
+      "clickToFirstBytesMs": 159,
+      "clickToCompletedMs": 196,
+      "progress": [
+        {
+          "dtMs": 40,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 156,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 159,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 160,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 163,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 196,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "warm-download-download_large-1"
+    },
+    {
+      "type": "download",
+      "canvas": "download_large",
+      "mode": "warm",
+      "index": 1,
+      "ok": true,
+      "targetNode": "syn-node-000",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1165,
+      "imagesReadyMs": 1185,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 40,
+      "clickToFirstBytesMs": 169,
+      "clickToCompletedMs": 214,
+      "progress": [
+        {
+          "dtMs": 41,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 91,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 169,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 170,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 175,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 214,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "warm-download-download_large-2"
+    },
+    {
+      "type": "download",
+      "canvas": "download_large",
+      "mode": "warm",
+      "index": 2,
+      "ok": true,
+      "targetNode": "syn-node-000",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1279,
+      "imagesReadyMs": 1318,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 68,
+      "clickToFirstBytesMs": 218,
+      "clickToCompletedMs": 251,
+      "progress": [
+        {
+          "dtMs": 72,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 151,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 218,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 219,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 223,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 251,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "warm-download-download_large-3"
+    },
+    {
+      "type": "download",
+      "canvas": "download_large",
+      "mode": "warm",
+      "index": 3,
+      "ok": true,
+      "targetNode": "syn-node-000",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1157,
+      "imagesReadyMs": 1187,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 39,
+      "clickToFirstBytesMs": 158,
+      "clickToCompletedMs": 191,
+      "progress": [
+        {
+          "dtMs": 40,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 98,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 158,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 159,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 163,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 191,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "warm-download-download_large-4"
+    },
+    {
+      "type": "download",
+      "canvas": "download_large",
+      "mode": "warm",
+      "index": 4,
+      "ok": true,
+      "targetNode": "syn-node-000",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1121,
+      "imagesReadyMs": 1138,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 52,
+      "clickToFirstBytesMs": 201,
+      "clickToCompletedMs": 236,
+      "progress": [
+        {
+          "dtMs": 54,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 117,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 201,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 201,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 206,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 236,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "warm-download-download_large-5"
+    },
+    {
+      "type": "paste",
+      "canvas": "empty",
+      "mode": "fresh",
+      "index": 0,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 655,
+      "imagesReadyMs": null,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 312,
+      "pasteToNodeMs": 73.9,
+      "nodeToImageMs": 98.3,
+      "pasteToImageMs": 172.2,
+      "domNodeMs": 73.9,
+      "imageCompleteMs": 172.2,
+      "upload": {
+        "startMs": 1.2,
+        "requestStartMs": 2.9,
+        "responseStartMs": 54.2,
+        "responseEndMs": 54.5,
+        "durationMs": 53.3
+      },
+      "preview": {
+        "startMs": 80.5,
+        "requestStartMs": 82.1,
+        "responseStartMs": 155.9,
+        "responseEndMs": 157,
+        "durationMs": 76.5
+      },
+      "longTasksOverlap": [],
+      "longTaskSumMs": 0,
+      "nodeCountBefore": 0,
+      "nodeCountAfter": 1,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "fresh-paste-empty-1"
+    },
+    {
+      "type": "paste",
+      "canvas": "empty",
+      "mode": "fresh",
+      "index": 1,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 728,
+      "imagesReadyMs": null,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 316,
+      "pasteToNodeMs": 88.2,
+      "nodeToImageMs": 92.2,
+      "pasteToImageMs": 180.4,
+      "domNodeMs": 88.2,
+      "imageCompleteMs": 180.4,
+      "upload": {
+        "startMs": 1.1,
+        "requestStartMs": 3.4,
+        "responseStartMs": 68,
+        "responseEndMs": 68.4,
+        "durationMs": 67.3
+      },
+      "preview": {
+        "startMs": 95.1,
+        "requestStartMs": 95.8,
+        "responseStartMs": 164.4,
+        "responseEndMs": 165.2,
+        "durationMs": 70.1
+      },
+      "longTasksOverlap": [],
+      "longTaskSumMs": 0,
+      "nodeCountBefore": 0,
+      "nodeCountAfter": 1,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "fresh-paste-empty-2"
+    },
+    {
+      "type": "paste",
+      "canvas": "empty",
+      "mode": "fresh",
+      "index": 2,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 656,
+      "imagesReadyMs": null,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 319,
+      "pasteToNodeMs": 101,
+      "nodeToImageMs": 82.5,
+      "pasteToImageMs": 183.5,
+      "domNodeMs": 101,
+      "imageCompleteMs": 183.5,
+      "upload": {
+        "startMs": 1.4,
+        "requestStartMs": 3.3,
+        "responseStartMs": 70,
+        "responseEndMs": 80.8,
+        "durationMs": 79.4
+      },
+      "preview": {
+        "startMs": 107.4,
+        "requestStartMs": 109,
+        "responseStartMs": 178.4,
+        "responseEndMs": 179.4,
+        "durationMs": 72
+      },
+      "longTasksOverlap": [],
+      "longTaskSumMs": 0,
+      "nodeCountBefore": 0,
+      "nodeCountAfter": 1,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "fresh-paste-empty-3"
+    },
+    {
+      "type": "paste",
+      "canvas": "empty",
+      "mode": "fresh",
+      "index": 3,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 654,
+      "imagesReadyMs": null,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 337,
+      "pasteToNodeMs": 93.1,
+      "nodeToImageMs": 94.9,
+      "pasteToImageMs": 188,
+      "domNodeMs": 93.1,
+      "imageCompleteMs": 188,
+      "upload": {
+        "startMs": 1.3,
+        "requestStartMs": 3.4,
+        "responseStartMs": 74.2,
+        "responseEndMs": 74.6,
+        "durationMs": 73.3
+      },
+      "preview": {
+        "startMs": 100.1,
+        "requestStartMs": 101,
+        "responseStartMs": 170.2,
+        "responseEndMs": 171,
+        "durationMs": 70.9
+      },
+      "longTasksOverlap": [],
+      "longTaskSumMs": 0,
+      "nodeCountBefore": 0,
+      "nodeCountAfter": 1,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "fresh-paste-empty-4"
+    },
+    {
+      "type": "paste",
+      "canvas": "empty",
+      "mode": "fresh",
+      "index": 4,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 707,
+      "imagesReadyMs": null,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 349,
+      "pasteToNodeMs": 115.2,
+      "nodeToImageMs": 77.3,
+      "pasteToImageMs": 192.5,
+      "domNodeMs": 115.2,
+      "imageCompleteMs": 192.5,
+      "upload": {
+        "startMs": 1.2,
+        "requestStartMs": 3.1,
+        "responseStartMs": 95.6,
+        "responseEndMs": 95.8,
+        "durationMs": 94.6
+      },
+      "preview": {
+        "startMs": 121.7,
+        "requestStartMs": 122.4,
+        "responseStartMs": 190.4,
+        "responseEndMs": 191,
+        "durationMs": 69.3
+      },
+      "longTasksOverlap": [],
+      "longTaskSumMs": 0,
+      "nodeCountBefore": 0,
+      "nodeCountAfter": 1,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "fresh-paste-empty-5"
+    },
+    {
+      "type": "paste",
+      "canvas": "large",
+      "mode": "fresh",
+      "index": 0,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1403,
+      "imagesReadyMs": null,
+      "previewsActiveAtStart": 1036,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 2,
+      "captureWallMs": 3765,
+      "pasteToNodeMs": 696.4,
+      "nodeToImageMs": 2884.8,
+      "pasteToImageMs": 3581.2,
+      "domNodeMs": 696.4,
+      "imageCompleteMs": 3581.2,
+      "upload": {
+        "startMs": 1.5,
+        "requestStartMs": 7.9,
+        "responseStartMs": 182.2,
+        "responseEndMs": 183.4,
+        "durationMs": 181.9
+      },
+      "preview": {
+        "startMs": 829.2,
+        "requestStartMs": 3490,
+        "responseStartMs": 3565,
+        "responseEndMs": 3565.5,
+        "durationMs": 2736.3
+      },
+      "longTasksOverlap": [
+        {
+          "startMs": 193.7,
+          "durationMs": 477
+        },
+        {
+          "startMs": 696.3,
+          "durationMs": 133
+        },
+        {
+          "startMs": 854.4,
+          "durationMs": 53
+        }
+      ],
+      "longTaskSumMs": 663,
+      "nodeCountBefore": 300,
+      "nodeCountAfter": 301,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "fresh-paste-large-1"
+    },
+    {
+      "type": "paste",
+      "canvas": "large",
+      "mode": "fresh",
+      "index": 1,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1279,
+      "imagesReadyMs": null,
+      "previewsActiveAtStart": 1032,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 2,
+      "captureWallMs": 4102,
+      "pasteToNodeMs": 697.7,
+      "nodeToImageMs": 3204.7,
+      "pasteToImageMs": 3902.4,
+      "domNodeMs": 697.7,
+      "imageCompleteMs": 3902.4,
+      "upload": {
+        "startMs": 1.6,
+        "requestStartMs": 10.6,
+        "responseStartMs": 206.4,
+        "responseEndMs": 207.5,
+        "durationMs": 205.9
+      },
+      "preview": {
+        "startMs": 804,
+        "requestStartMs": 3783.2,
+        "responseStartMs": 3888.3,
+        "responseEndMs": 3892.4,
+        "durationMs": 3088.4
+      },
+      "longTasksOverlap": [
+        {
+          "startMs": 247.3,
+          "durationMs": 427
+        },
+        {
+          "startMs": 697.7,
+          "durationMs": 106
+        }
+      ],
+      "longTaskSumMs": 533,
+      "nodeCountBefore": 300,
+      "nodeCountAfter": 301,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "fresh-paste-large-2"
+    },
+    {
+      "type": "paste",
+      "canvas": "large",
+      "mode": "fresh",
+      "index": 2,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1492,
+      "imagesReadyMs": null,
+      "previewsActiveAtStart": 1026,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 2,
+      "captureWallMs": 4157,
+      "pasteToNodeMs": 736.5,
+      "nodeToImageMs": 3219.6,
+      "pasteToImageMs": 3956.1,
+      "domNodeMs": 736.5,
+      "imageCompleteMs": 3956.1,
+      "upload": {
+        "startMs": 2.5,
+        "requestStartMs": 6,
+        "responseStartMs": 188.9,
+        "responseEndMs": 189.4,
+        "durationMs": 186.9
+      },
+      "preview": {
+        "startMs": 934.3,
+        "requestStartMs": 3848.3,
+        "responseStartMs": 3944.9,
+        "responseEndMs": 3947.1,
+        "durationMs": 3012.8
+      },
+      "longTasksOverlap": [
+        {
+          "startMs": 232.8,
+          "durationMs": 481
+        },
+        {
+          "startMs": 736.4,
+          "durationMs": 198
+        },
+        {
+          "startMs": 962.9,
+          "durationMs": 77
+        },
+        {
+          "startMs": 1190,
+          "durationMs": 51
+        }
+      ],
+      "longTaskSumMs": 807,
+      "nodeCountBefore": 300,
+      "nodeCountAfter": 301,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "fresh-paste-large-3"
+    },
+    {
+      "type": "paste",
+      "canvas": "large",
+      "mode": "fresh",
+      "index": 3,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1482,
+      "imagesReadyMs": null,
+      "previewsActiveAtStart": 1033,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 2,
+      "captureWallMs": 4689,
+      "pasteToNodeMs": 718.3,
+      "nodeToImageMs": 3753.6,
+      "pasteToImageMs": 4471.9,
+      "domNodeMs": 718.3,
+      "imageCompleteMs": 4471.9,
+      "upload": {
+        "startMs": 1.9,
+        "requestStartMs": 4.4,
+        "responseStartMs": 182.8,
+        "responseEndMs": 183.6,
+        "durationMs": 181.7
+      },
+      "preview": {
+        "startMs": 869.8,
+        "requestStartMs": 4358,
+        "responseStartMs": 4454.9,
+        "responseEndMs": 4456.6,
+        "durationMs": 3586.8
+      },
+      "longTasksOverlap": [
+        {
+          "startMs": 226.7,
+          "durationMs": 468
+        },
+        {
+          "startMs": 718.2,
+          "durationMs": 151
+        },
+        {
+          "startMs": 892.1,
+          "durationMs": 58
+        }
+      ],
+      "longTaskSumMs": 677,
+      "nodeCountBefore": 300,
+      "nodeCountAfter": 301,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "fresh-paste-large-4"
+    },
+    {
+      "type": "paste",
+      "canvas": "large",
+      "mode": "fresh",
+      "index": 4,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1478,
+      "imagesReadyMs": null,
+      "previewsActiveAtStart": 1029,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 2,
+      "captureWallMs": 4255,
+      "pasteToNodeMs": 749,
+      "nodeToImageMs": 3297.3,
+      "pasteToImageMs": 4046.3,
+      "domNodeMs": 749,
+      "imageCompleteMs": 4046.3,
+      "upload": {
+        "startMs": 2,
+        "requestStartMs": 7.2,
+        "responseStartMs": 180,
+        "responseEndMs": 180.5,
+        "durationMs": 178.5
+      },
+      "preview": {
+        "startMs": 863.1,
+        "requestStartMs": 3945.2,
+        "responseStartMs": 4036.4,
+        "responseEndMs": 4036.9,
+        "durationMs": 3173.8
+      },
+      "longTasksOverlap": [
+        {
+          "startMs": 238.6,
+          "durationMs": 486
+        },
+        {
+          "startMs": 748.9,
+          "durationMs": 114
+        }
+      ],
+      "longTaskSumMs": 600,
+      "nodeCountBefore": 300,
+      "nodeCountAfter": 301,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "fresh-paste-large-5"
+    },
+    {
+      "type": "download",
+      "canvas": "download_empty",
+      "mode": "fresh",
+      "index": 0,
+      "ok": true,
+      "targetNode": "dl-target",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 722,
+      "imagesReadyMs": null,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 17,
+      "clickToFirstBytesMs": 164,
+      "clickToCompletedMs": 220,
+      "progress": [
+        {
+          "dtMs": 20,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 159,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 164,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 164,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 178,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 220,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "fresh-download-download_empty-1"
+    },
+    {
+      "type": "download",
+      "canvas": "download_empty",
+      "mode": "fresh",
+      "index": 1,
+      "ok": true,
+      "targetNode": "dl-target",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 763,
+      "imagesReadyMs": null,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 12,
+      "clickToFirstBytesMs": 137,
+      "clickToCompletedMs": 192,
+      "progress": [
+        {
+          "dtMs": 14,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 133,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 137,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 137,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 154,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 192,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "fresh-download-download_empty-2"
+    },
+    {
+      "type": "download",
+      "canvas": "download_empty",
+      "mode": "fresh",
+      "index": 2,
+      "ok": true,
+      "targetNode": "dl-target",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 706,
+      "imagesReadyMs": null,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 29,
+      "clickToFirstBytesMs": 192,
+      "clickToCompletedMs": 247,
+      "progress": [
+        {
+          "dtMs": 33,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 188,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 192,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 192,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 205,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 247,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "fresh-download-download_empty-3"
+    },
+    {
+      "type": "download",
+      "canvas": "download_empty",
+      "mode": "fresh",
+      "index": 3,
+      "ok": true,
+      "targetNode": "dl-target",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 697,
+      "imagesReadyMs": null,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 16,
+      "clickToFirstBytesMs": 122,
+      "clickToCompletedMs": 184,
+      "progress": [
+        {
+          "dtMs": 18,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 119,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 122,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 122,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 149,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 184,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "fresh-download-download_empty-4"
+    },
+    {
+      "type": "download",
+      "canvas": "download_empty",
+      "mode": "fresh",
+      "index": 4,
+      "ok": true,
+      "targetNode": "dl-target",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 674,
+      "imagesReadyMs": null,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 12,
+      "clickToFirstBytesMs": 144,
+      "clickToCompletedMs": 197,
+      "progress": [
+        {
+          "dtMs": 15,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 141,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 144,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 144,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 159,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 197,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "fresh-download-download_empty-5"
+    },
+    {
+      "type": "download",
+      "canvas": "download_large",
+      "mode": "fresh",
+      "index": 0,
+      "ok": true,
+      "targetNode": "syn-node-000",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1421,
+      "imagesReadyMs": null,
+      "previewsActiveAtClick": 594,
+      "clickToWillBeginMs": 106,
+      "clickToFirstBytesMs": 428,
+      "clickToCompletedMs": 478,
+      "progress": [
+        {
+          "dtMs": 110,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 297,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 428,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 428,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 432,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 478,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 1,
+      "trialId": "fresh-download-download_large-1"
+    },
+    {
+      "type": "download",
+      "canvas": "download_large",
+      "mode": "fresh",
+      "index": 1,
+      "ok": true,
+      "targetNode": "syn-node-000",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1451,
+      "imagesReadyMs": null,
+      "previewsActiveAtClick": 873,
+      "clickToWillBeginMs": 71,
+      "clickToFirstBytesMs": 546,
+      "clickToCompletedMs": 618,
+      "progress": [
+        {
+          "dtMs": 76,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 259,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 546,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 547,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 551,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 618,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 1,
+      "trialId": "fresh-download-download_large-2"
+    },
+    {
+      "type": "download",
+      "canvas": "download_large",
+      "mode": "fresh",
+      "index": 2,
+      "ok": true,
+      "targetNode": "syn-node-000",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1375,
+      "imagesReadyMs": null,
+      "previewsActiveAtClick": 867,
+      "clickToWillBeginMs": 82,
+      "clickToFirstBytesMs": 497,
+      "clickToCompletedMs": 551,
+      "progress": [
+        {
+          "dtMs": 86,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 259,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 497,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 497,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 502,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 551,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 1,
+      "trialId": "fresh-download-download_large-3"
+    },
+    {
+      "type": "download",
+      "canvas": "download_large",
+      "mode": "fresh",
+      "index": 3,
+      "ok": true,
+      "targetNode": "syn-node-000",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1380,
+      "imagesReadyMs": null,
+      "previewsActiveAtClick": 866,
+      "clickToWillBeginMs": 56,
+      "clickToFirstBytesMs": 446,
+      "clickToCompletedMs": 492,
+      "progress": [
+        {
+          "dtMs": 60,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 205,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 446,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 446,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 450,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 492,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 1,
+      "trialId": "fresh-download-download_large-4"
+    },
+    {
+      "type": "download",
+      "canvas": "download_large",
+      "mode": "fresh",
+      "index": 4,
+      "ok": true,
+      "targetNode": "syn-node-000",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1364,
+      "imagesReadyMs": null,
+      "previewsActiveAtClick": 870,
+      "clickToWillBeginMs": 79,
+      "clickToFirstBytesMs": 387,
+      "clickToCompletedMs": 447,
+      "progress": [
+        {
+          "dtMs": 81,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 239,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 387,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 388,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 393,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 447,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 1,
+      "trialId": "fresh-download-download_large-5"
+    },
+    {
+      "type": "paste",
+      "canvas": "large",
+      "mode": "serverCold",
+      "index": 0,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1261,
+      "imagesReadyMs": null,
+      "previewsActiveAtStart": 1063,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 2,
+      "captureWallMs": 7289,
+      "pasteToNodeMs": 762,
+      "nodeToImageMs": 6307.5,
+      "pasteToImageMs": 7069.5,
+      "domNodeMs": 762,
+      "imageCompleteMs": 7069.5,
+      "upload": {
+        "startMs": 2.1,
+        "requestStartMs": 8.3,
+        "responseStartMs": 199.4,
+        "responseEndMs": 200.1,
+        "durationMs": 198
+      },
+      "preview": {
+        "startMs": 937.8,
+        "requestStartMs": 6969.6,
+        "responseStartMs": 7059.5,
+        "responseEndMs": 7060.4,
+        "durationMs": 6122.6
+      },
+      "longTasksOverlap": [
+        {
+          "startMs": 201.8,
+          "durationMs": 540
+        },
+        {
+          "startMs": 761.8,
+          "durationMs": 176
+        },
+        {
+          "startMs": 1200.3,
+          "durationMs": 50
+        }
+      ],
+      "longTaskSumMs": 766,
+      "nodeCountBefore": 300,
+      "nodeCountAfter": 301,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "serverCold-paste-large-1"
+    },
+    {
+      "type": "download",
+      "canvas": "download_large",
+      "mode": "serverCold",
+      "index": 0,
+      "ok": true,
+      "targetNode": "syn-node-000",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1359,
+      "imagesReadyMs": null,
+      "previewsActiveAtClick": 869,
+      "clickToWillBeginMs": 62,
+      "clickToFirstBytesMs": 366,
+      "clickToCompletedMs": 431,
+      "progress": [
+        {
+          "dtMs": 66,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 258,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 366,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 366,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 371,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 431,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 1,
+      "trialId": "serverCold-download-download_large-1"
+    },
+    {
+      "type": "paste",
+      "canvas": "large",
+      "mode": "warmOpen",
+      "index": 0,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1346,
+      "imagesReadyMs": null,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 725,
+      "pasteToNodeMs": 374.7,
+      "nodeToImageMs": 205.7,
+      "pasteToImageMs": 580.4,
+      "domNodeMs": 374.7,
+      "imageCompleteMs": 580.4,
+      "upload": {
+        "startMs": 1.1,
+        "requestStartMs": 3.3,
+        "responseStartMs": 36.5,
+        "responseEndMs": 36.7,
+        "durationMs": 35.6
+      },
+      "preview": {
+        "startMs": 447.5,
+        "requestStartMs": 448.4,
+        "responseStartMs": 530.8,
+        "responseEndMs": 532.1,
+        "durationMs": 84.6
+      },
+      "longTasksOverlap": [
+        {
+          "startMs": 37.9,
+          "durationMs": 336
+        },
+        {
+          "startMs": 374.5,
+          "durationMs": 73
+        }
+      ],
+      "longTaskSumMs": 409,
+      "nodeCountBefore": 300,
+      "nodeCountAfter": 301,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "warmOpen-paste-large-1"
+    },
+    {
+      "type": "paste",
+      "canvas": "large",
+      "mode": "warmOpen",
+      "index": 1,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1132,
+      "imagesReadyMs": null,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 692,
+      "pasteToNodeMs": 365.1,
+      "nodeToImageMs": 194.3,
+      "pasteToImageMs": 559.4,
+      "domNodeMs": 365.1,
+      "imageCompleteMs": 559.4,
+      "upload": {
+        "startMs": 0.8,
+        "requestStartMs": 3.4,
+        "responseStartMs": 57.3,
+        "responseEndMs": 57.6,
+        "durationMs": 56.8
+      },
+      "preview": {
+        "startMs": 432.4,
+        "requestStartMs": 433.4,
+        "responseStartMs": 508.7,
+        "responseEndMs": 509.6,
+        "durationMs": 77.2
+      },
+      "longTasksOverlap": [
+        {
+          "startMs": 59.6,
+          "durationMs": 305
+        },
+        {
+          "startMs": 365.1,
+          "durationMs": 67
+        }
+      ],
+      "longTaskSumMs": 372,
+      "nodeCountBefore": 300,
+      "nodeCountAfter": 301,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "warmOpen-paste-large-2"
+    },
+    {
+      "type": "paste",
+      "canvas": "large",
+      "mode": "warmOpen",
+      "index": 2,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1199,
+      "imagesReadyMs": null,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 705,
+      "pasteToNodeMs": 368.3,
+      "nodeToImageMs": 205.8,
+      "pasteToImageMs": 574.1,
+      "domNodeMs": 368.3,
+      "imageCompleteMs": 574.1,
+      "upload": {
+        "startMs": 1.1,
+        "requestStartMs": 3.1,
+        "responseStartMs": 46.5,
+        "responseEndMs": 46.9,
+        "durationMs": 45.8
+      },
+      "preview": {
+        "startMs": 437.5,
+        "requestStartMs": 438.4,
+        "responseStartMs": 516,
+        "responseEndMs": 517.5,
+        "durationMs": 80
+      },
+      "longTasksOverlap": [
+        {
+          "startMs": 47.5,
+          "durationMs": 320
+        },
+        {
+          "startMs": 368.2,
+          "durationMs": 69
+        }
+      ],
+      "longTaskSumMs": 389,
+      "nodeCountBefore": 300,
+      "nodeCountAfter": 301,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "warmOpen-paste-large-3"
+    },
+    {
+      "type": "paste",
+      "canvas": "large",
+      "mode": "warmOpen",
+      "index": 3,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1099,
+      "imagesReadyMs": null,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 673,
+      "pasteToNodeMs": 330.3,
+      "nodeToImageMs": 198.5,
+      "pasteToImageMs": 528.8,
+      "domNodeMs": 330.3,
+      "imageCompleteMs": 528.8,
+      "upload": {
+        "startMs": 1.1,
+        "requestStartMs": 3.2,
+        "responseStartMs": 32.4,
+        "responseEndMs": 32.7,
+        "durationMs": 31.6
+      },
+      "preview": {
+        "startMs": 402.3,
+        "requestStartMs": 403.3,
+        "responseStartMs": 480.3,
+        "responseEndMs": 481.2,
+        "durationMs": 78.9
+      },
+      "longTasksOverlap": [
+        {
+          "startMs": 34,
+          "durationMs": 296
+        },
+        {
+          "startMs": 330.3,
+          "durationMs": 72
+        }
+      ],
+      "longTaskSumMs": 368,
+      "nodeCountBefore": 300,
+      "nodeCountAfter": 301,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "warmOpen-paste-large-4"
+    },
+    {
+      "type": "paste",
+      "canvas": "large",
+      "mode": "warmOpen",
+      "index": 4,
+      "ok": true,
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1417,
+      "imagesReadyMs": null,
+      "previewsActiveAtStart": 0,
+      "previewRequestsAfterStart": 1,
+      "operationRequestsAfterStart": 0,
+      "captureWallMs": 798,
+      "pasteToNodeMs": 381,
+      "nodeToImageMs": 247,
+      "pasteToImageMs": 628,
+      "domNodeMs": 381,
+      "imageCompleteMs": 628,
+      "upload": {
+        "startMs": 1,
+        "requestStartMs": 5.1,
+        "responseStartMs": 47.7,
+        "responseEndMs": 48,
+        "durationMs": 47
+      },
+      "preview": {
+        "startMs": 460.5,
+        "requestStartMs": 461.8,
+        "responseStartMs": 553.6,
+        "responseEndMs": 555.1,
+        "durationMs": 94.6
+      },
+      "longTasksOverlap": [
+        {
+          "startMs": 48.9,
+          "durationMs": 332
+        },
+        {
+          "startMs": 380.9,
+          "durationMs": 79
+        }
+      ],
+      "longTaskSumMs": 411,
+      "nodeCountBefore": 300,
+      "nodeCountAfter": 301,
+      "naturalWidth": 768,
+      "naturalHeight": 432,
+      "nodeType": "smart-image-upload",
+      "timeout": false,
+      "selectedBefore": "",
+      "savedDirty": false,
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "uniquePreviewRequestsCaptured": 1,
+      "trialId": "warmOpen-paste-large-5"
+    },
+    {
+      "type": "download",
+      "canvas": "download_large",
+      "mode": "warmOpen",
+      "index": 0,
+      "ok": true,
+      "targetNode": "syn-node-000",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1289,
+      "imagesReadyMs": null,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 55,
+      "clickToFirstBytesMs": 235,
+      "clickToCompletedMs": 286,
+      "progress": [
+        {
+          "dtMs": 58,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 231,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 235,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 235,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 250,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 286,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "warmOpen-download-download_large-1"
+    },
+    {
+      "type": "download",
+      "canvas": "download_large",
+      "mode": "warmOpen",
+      "index": 1,
+      "ok": true,
+      "targetNode": "syn-node-000",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1209,
+      "imagesReadyMs": null,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 36,
+      "clickToFirstBytesMs": 163,
+      "clickToCompletedMs": 199,
+      "progress": [
+        {
+          "dtMs": 38,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 81,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 163,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 163,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 167,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 199,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "warmOpen-download-download_large-2"
+    },
+    {
+      "type": "download",
+      "canvas": "download_large",
+      "mode": "warmOpen",
+      "index": 2,
+      "ok": true,
+      "targetNode": "syn-node-000",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1265,
+      "imagesReadyMs": null,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 39,
+      "clickToFirstBytesMs": 199,
+      "clickToCompletedMs": 244,
+      "progress": [
+        {
+          "dtMs": 41,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 107,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 199,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 200,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 202,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 244,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "warmOpen-download-download_large-3"
+    },
+    {
+      "type": "download",
+      "canvas": "download_large",
+      "mode": "warmOpen",
+      "index": 3,
+      "ok": true,
+      "targetNode": "syn-node-000",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1159,
+      "imagesReadyMs": null,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 35,
+      "clickToFirstBytesMs": 160,
+      "clickToCompletedMs": 202,
+      "progress": [
+        {
+          "dtMs": 35,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 91,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 160,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 160,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 171,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 202,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "warmOpen-download-download_large-4"
+    },
+    {
+      "type": "download",
+      "canvas": "download_large",
+      "mode": "warmOpen",
+      "index": 4,
+      "ok": true,
+      "targetNode": "syn-node-000",
+      "imageBytes": 2389805,
+      "navInteractiveMs": 1149,
+      "imagesReadyMs": null,
+      "previewsActiveAtClick": 0,
+      "clickToWillBeginMs": 47,
+      "clickToFirstBytesMs": 173,
+      "clickToCompletedMs": 217,
+      "progress": [
+        {
+          "dtMs": 48,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 94,
+          "state": "inProgress",
+          "receivedBytes": 0,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 173,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 173,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 0
+        },
+        {
+          "dtMs": 178,
+          "state": "inProgress",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        },
+        {
+          "dtMs": 217,
+          "state": "completed",
+          "receivedBytes": 2389805,
+          "totalBytes": 2389805
+        }
+      ],
+      "downloadedBytes": 2389805,
+      "suggestedFilename": "perf_paste_source.png",
+      "browserErrors": 0,
+      "failedRequests": 0,
+      "trialId": "warmOpen-download-download_large-5"
+    }
+  ]
+}
