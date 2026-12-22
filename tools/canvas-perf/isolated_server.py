@@ -64,8 +64,10 @@ def main():
     parser.add_argument("--workdir", default=".tmp/canvas-perf")
     parser.add_argument("--ref", default="HEAD", help="git archive 的来源（分支/提交），便于双份对照")
     parser.add_argument("--assets", default="", help="合成素材目录；留空则用 <workdir>/synthetic-assets")
+    parser.add_argument("--template", default="", help="大板模板；留空则用 <workdir>/large_canvas_template.json")
     args = parser.parse_args()
     workdir = pathlib.Path(args.workdir).resolve()
+    workdir.mkdir(parents=True, exist_ok=True)
     state_path = workdir / "server_state.json"
     if state_path.exists():
         state = json.loads(state_path.read_text(encoding="utf-8"))
@@ -137,7 +139,8 @@ def main():
             "download_large": create("测速-大画布单图下载"),
         }
         canvas_dir = code / "data" / "canvases"
-        template = json.loads((workdir / "large_canvas_template.json").read_text(encoding="utf-8"))
+        template_path = pathlib.Path(args.template) if args.template else workdir / "large_canvas_template.json"
+        template = json.loads(template_path.read_text(encoding="utf-8"))
 
         def write_canvas(canvas_id, payload):
             path = canvas_dir / f"{canvas_id}.json"

@@ -64,6 +64,19 @@ async function freePort() {
 export async function launchBrowser(options = {}) {
   if (!fs.existsSync(CHROME)) throw new Error(`找不到 Chrome: ${CHROME}`);
   const profile = options.profile || fs.mkdtempSync(path.join(os.tmpdir(), 'canvas-perf-chrome-'));
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await launchOnce(profile, options);
+    } catch (error) {
+      lastError = error;
+      await sleep(1500);
+    }
+  }
+  throw lastError;
+}
+
+async function launchOnce(profile, options) {
   const debugPort = await freePort();
   const width = options.width || 1440;
   const height = options.height || 900;
@@ -106,6 +119,16 @@ export async function closeBrowser(browser, options = {}) {
     await Promise.race([browser.cdp.send('Browser.close').catch(() => {}), sleep(1500)]);
   } catch (_) { /* ignore */ }
   try { browser.cdp.close(); } catch (_) { /* ignore */ }
+  // 等进程真正退出，否则同一配置目录的下一次启动会拿不到调试目标。
+  try {
+    if (browser.chrome && browser.chrome.exitCode === null) {
+      browser.chrome.kill();
+      await Promise.race([
+        new Promise((resolve) => browser.chrome.once('exit', resolve)),
+        sleep(3000),
+      ]);
+    }
+  } catch (_) { /* ignore */ }
   if (!options.keepProfile) {
     await sleep(200);
     try { fs.rmSync(browser.profile, { recursive: true, force: true }); } catch (_) { /* ignore */ }
