@@ -2,7 +2,7 @@
 
 2026-12-22 · V2 提案 · 业务代码基线 `d1e157f` · [当前清单](todo.md)
 
-**已完成回退、规划、第 1 阶段隔离实测和经单独批准的 E1 对照实验。** 分段计时见 [第 1 阶段实测报告](measurements/phase1-report.md)；E1 的预注册与实际结果见 [E1 结果](measurements/e1-report.md)。E1 代码仅在独立分支 `perf/e1-preview-priority`（`35a681a`），**未合入 `perf/canvas-measure-first`，未部署**。原十轮方案已停用，不执行 2.4、S03 或原检查点。`perf/canvas-measure-first` 从优化实施前分出，保留当时的图层拆分功能；之前的实验保存在 `fix/canvas-node-field-deletion-sync` 的 `9d273c7`。基线不是无缺陷版本：原有重叠保存、协作撤销、任务绑定风险依然存在。不得把旧分支的测试结果当成本分支的验收，或整批合入旧实验。
+**已完成回退、规划、第 1 阶段隔离实测和经单独批准的 E1 对照实验；E1 已达到主指标线，并按第 3 节正式接入当前分支（接入提交 `b7005a0`，源实验提交 `35a681a`，未部署）。** 分段计时见 [第 1 阶段实测报告](measurements/phase1-report.md)；E1 的预注册与实际结果见 [E1 结果](measurements/e1-report.md)。独立实验分支 `perf/e1-preview-priority` 保留。原十轮方案已停用，不执行 2.4、S03 或原检查点。`perf/canvas-measure-first` 从优化实施前分出，保留当时的图层拆分功能；之前的实验保存在 `fix/canvas-node-field-deletion-sync` 的 `9d273c7`。基线不是无缺陷版本：原有重叠保存、协作撤销、任务绑定风险依然存在。不得把旧分支的测试结果当成本分支的验收，或整批合入旧实验。后续新实验或部署不自动开始，另行确认。
 
 ## 1. 首次交付只回答：用户等在哪里？
 
