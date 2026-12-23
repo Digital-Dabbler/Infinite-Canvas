@@ -1004,6 +1004,8 @@ function bindPlatformPicker(){
             platformControl.classList.remove('pinned', 'interacting');
             engineSelect.setAttribute('aria-expanded', 'false');
             renderDynamicParams({force:true});
+            // 换平台可能从「标准模型」跳到「应用/工作流」（或反向），底栏张数的显示/隐藏必须同步。
+            renderComposerToolbar();
             persistActiveSmartSettings();
             scheduleSave();
         };
@@ -1661,6 +1663,9 @@ function applyRecentSmartSettingsForCurrentMode(pending={}){
     delete recalled.provider_id;
     delete recalled.model;
     delete recalled.apiKind;
+    // 张数是本次操作的显式意图：换平台/换模型只复刻模型与尺寸，不能把记忆里的 2~3 张
+    // 顺手带回当前面板（否则底栏显示、估价与真正提交会各说各话）。
+    delete recalled.count;
     settings = {...settings, ...recalled, engine:requestedEngine};
     if(isApiLikeEngine(requestedEngine)) settings.apiKind = requestedApiKind;
     clearVolcengineSelectionOutsideVolcengine(settings);
@@ -2075,6 +2080,10 @@ function smartSettingsForNode(node){
         ...recentSettings,
         ...nodeSettings
     };
+    // 生成数量只认节点自己保存的「本次操作意图」：画布默认参数和最近一次生成的记忆里
+    // 也可能带着 2~3 张，那不是用户给这个节点做的选择。估价、提交与底栏显示都从这里取值，
+    // 缺省一律 1 张，三者才不会各自算出一个张数。
+    base.count = Math.max(1, Math.min(8, Number(nodeSettings.count) || 1));
     normalizeSmartVideoModeSettings(base, true);
     return base;
 }
@@ -7318,6 +7327,8 @@ function setDynamicSetting(key, value){
         persistActiveSmartSettings();
         rememberRecentSmartSettings(settings, activeSettingsSubject());
         renderDynamicParams();
+        // 模型 / 应用 / 工作流之间切换会改变「张数是否参与本次调用」，底栏要跟着显示或隐藏。
+        renderComposerToolbar();
         scheduleSave();
         return;
     }
@@ -8996,6 +9007,13 @@ function runningHubRunPriceSpec(node=null){
     if(source.engine === 'runninghub'){
         const ref = selectedRunningHubRef(source);
         if(!ref) return null;
+        // 老画布可能把「标准模型」也存成 engine='runninghub'（新版本统一写 engine='api'）。
+        // 这类节点仍然按张数提交多个任务，估价必须同样把张数交给后端，
+        // 否则会报 1 张的价、实际提交 N 张。
+        if(ref.kind === 'model'){
+            const count = Math.max(1, Math.min(8, Number(source.count || 1)));
+            return {kind:ref.kind, id:ref.id, quantity:String(count), multiplier:count, res, promptChars};
+        }
         return {kind:ref.kind, id:ref.id, quantity:'', multiplier:1, res, promptChars};
     }
     if(isApiLikeEngine(source.engine)){
@@ -10453,6 +10471,9 @@ function createMediaGenerationNode(kind='image', point=viewportCenter(), options
     if(options.settingsMemory !== false){
         const recallKey = smartSettingsModeKey({...settings, apiKind:isVideo ? 'video' : 'image'}) + (isVideo ? '' : '::text');
         node.runSettings = {...recentSmartSettingsForMode(recallKey), apiKind:isVideo ? 'video' : 'image'};
+        // 张数不跟着「最近参数」继承：上一次跑了几张是那一次的决定，新节点一律从 1 张起步。
+        // 否则节点会带着记忆里的 2~3 张、底栏却显示 1，估价与实际出图数就对不上了。
+        node.runSettings.count = 1;
         // 标记为「已恢复」，避免 Composer 打开时再用旧记忆覆盖刚复刻好的参数；
         // 之后加参考图 / 换平台使上下文变化时，仍会正常走记忆恢复。
         node.settingsMemoryContextKey = smartGenerationSettingsContextKey(node, node.runSettings, []);
@@ -25268,6 +25289,9 @@ function updateComposer(){
     // 这里若再去"恢复记忆"，画布里更早的旧记录会把复刻结果覆盖，
     // 表现就是新建节点永远停在某个旧模型上。只有打开已有节点才恢复它自己的记忆。
     restoreSmartGenerationSettingsMemory(subject, {onlyWhenUnrestored:true});
+    // 切换/新建节点后 settings 已被节点参数替换（记忆恢复路径会在内部自己回显，这里兜住其余分支），
+    // 底栏张数必须跟着重画，否则会出现「显示 1 张、实际按 2 张报价并提交」的所见非所得。
+    renderComposerToolbar();
     if(promptInput){
         promptInput.dataset.placeholder = isSmartVideoGenerationNode(subject) ? '描述你想生成的视频...' : '描述你想生成或编辑的图片...';
     }
@@ -28578,7 +28602,9 @@ async function runGeneration(targetNode=null){
     rememberRecentSmartSettings(runSettings, node);
     const runLogStart = nowMs();
     const expectedCount = runSettings.engine === 'runninghub'
-        ? 1
+        // 标准模型（rhModelMode）按张数提交多个任务，节点占位数必须与真实提交一致；
+        // 应用/工作流一次只下发一个作业，恒为 1。
+        ? (runningHubSelectedModel(runSettings) ? Math.max(1, Math.min(8, Number(runSettings.count || 1))) : 1)
         : runSettings.engine === 'comfy'
         ? (runSettings.comfyMode === 'text' || runSettings.comfyMode === 'enhance' || runSettings.comfyMode === 'edit' || runSettings.comfyMode === 'custom' ? 1 : 1)
         : Math.max(1, Math.min(8, Number(runSettings.count || 1)));
@@ -31432,11 +31458,35 @@ composer.addEventListener('click', event => {
     event.stopPropagation();
 });
 // 底栏图标工具条：提示词库 / 提示词优化（带/不带参考图双分支）/ 生成数量。
+// 张数只能有一个真相源：有绑定节点时读节点自己保存的参数（估价与提交读的也是它），
+// 没有绑定节点时才退回内存设置。显示与取值同源，才不会「看着 1 张、按 2 张报价」。
+function composerEffectiveSettings(){
+    const node = activeComposerNode();
+    return node ? smartSettingsForNode(node) : settings;
+}
+function composerRunCount(source=composerEffectiveSettings()){
+    return Math.max(1, Math.min(8, Number(source?.count) || 1));
+}
+// 张数是否参与本次调用：RunningHub 的「应用/工作流」一次只下发一个作业，
+// 既不由张数计价也不按张数提交，显示 1~8 只会让人以为选了也生效，所以直接隐藏。
+function composerCountApplies(source=composerEffectiveSettings()){
+    if(String(source?.engine || '') !== 'runninghub') return true;
+    // 传副本：selectedRunningHubRef 会在入参就是 settings 时回写 rhConfigKey，渲染阶段不该有副作用。
+    return Boolean(runningHubSelectedModel({...source}));
+}
 function renderComposerToolbar(){
+    const source = composerEffectiveSettings();
+    const activeCount = composerRunCount(source);
     const countValue = document.getElementById('composerCountValue');
-    if(countValue) countValue.textContent = String(Number(settings.count || 1));
+    if(countValue) countValue.textContent = String(activeCount);
+    const countCtrl = document.getElementById('composerCountControl');
+    const applies = composerCountApplies(source);
+    // 用内联 display 而不是 hidden：.smart-control 自带 display 规则，hidden 属性会被盖掉。
+    if(countCtrl) countCtrl.style.display = applies ? '' : 'none';
+    // 控件被隐藏时顺手收起它自己的弹层，免得切回可用状态时残留一个"钉住"的浮层。
+    if(countCtrl && !applies) countCtrl.classList.remove('pinned', 'interacting');
     document.querySelectorAll('#composerToolbar [data-composer-count]').forEach(cell => {
-        cell.classList.toggle('active', Number(cell.dataset.composerCount) === Number(settings.count || 1));
+        cell.classList.toggle('active', Number(cell.dataset.composerCount) === activeCount);
     });
 }
 // 提示词优化：直接把改写结果原位写回提示词框，不弹面板、不新增节点。
