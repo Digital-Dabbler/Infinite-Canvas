@@ -2879,6 +2879,8 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
 .psd-region-layer{position:absolute;inset:0;z-index:3;pointer-events:none;user-select:none}
 .psd-region-layer[hidden],.psd-region-panel[hidden],.psd-region-input[hidden],.psd-region-controls[hidden],.psd-region-preview[hidden],.psd-region-empty[hidden],.psd-region-note[hidden],.psd-region-thumb-fallback[hidden]{display:none!important}
 .psd-region-box{position:absolute;box-sizing:border-box;border:1.5px dashed #3b82f6;border-radius:3px;background:rgba(59,130,246,.16);box-shadow:0 0 0 1px rgba(255,255,255,.09);pointer-events:none}
+.psd-region-box.is-inactive{pointer-events:auto;cursor:pointer}
+.psd-region-box.is-inactive:hover{border-color:#60a5fa;background:rgba(59,130,246,.26)}
 .psd-region-box.is-dragging{border-style:solid;background:rgba(59,130,246,.22)}
 .psd-region-box.is-redrawing{border-color:#60a5fa;background:rgba(96,165,250,.18)}
 .psd-region-badge{position:absolute;display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 6px;border-radius:7px;background:#2563eb;color:#fff;font-size:calc(12px * var(--canvas-font-scale,1));font-weight:800;line-height:1;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.32);pointer-events:none}

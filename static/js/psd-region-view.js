@@ -429,10 +429,14 @@
       clearChildren(overlay);
       if (!isActive || !state || destroyed) return;
       const activeRegion = active();
+      // 新增草稿（区别于「重画」）：新框还没有身份，原活动框此刻只是普通框。
+      // 否则画第二个框时第一个框会临时消失、草稿还顶着旧编号。
+      const pendingDraw = Boolean(state.gesture && state.gesture.kind === 'draw'
+        && state.gesture.redraw !== true && state.maxRegions > 1);
       // 多框：先画所有非活动框（只显示编号与轮廓，可点击切换），再画当前框（带手柄）。
       if (state.maxRegions > 1) {
         for (const region of state.regions) {
-          if (activeRegion && region.id === activeRegion.id) continue;
+          if (!pendingDraw && activeRegion && region.id === activeRegion.id) continue;
           const outline = projectActiveToOverlay(region.rect);
           if (!outline) continue;
           const box = doc.createElement('div');
@@ -455,6 +459,8 @@
           }
           box.appendChild(outlineBadge);
           box.addEventListener('pointerdown', event => {
+            // 中键留给平移：不拦截，继续冒泡到 stage。
+            if (event.button !== 0) return;
             event.preventDefault();
             event.stopPropagation();
             state = R.selectRegion(state, region.id);
@@ -469,7 +475,9 @@
       if (state.gesture) {
         if (state.gesture.kind === 'draw') {
           if (state.gesture.preview) rect = state.gesture.preview;
-          else if (region) { rect = region.rect; showHandles = true; }
+          // 新增草稿还没框住任何东西时不回退画旧框，避免旧框"闪一下又回来"；
+          // 单框模式仍是"再画即重画当前框"，保留原来的回落。
+          else if (!pendingDraw && region) { rect = region.rect; showHandles = true; }
         } else {
           rect = state.gesture.preview || (region && region.rect);
           showHandles = Boolean(rect);
@@ -485,7 +493,7 @@
       box.className = 'psd-region-box';
       if (state.gesture && state.gesture.kind !== 'draw') box.classList.add('is-dragging');
       if (state.redrawArmed) box.classList.add('is-redrawing');
-      box.dataset.regionId = region ? region.id : '';
+      box.dataset.regionId = (!pendingDraw && region) ? region.id : '';
       box.style.left = `${projected.left}px`;
       box.style.top = `${projected.top}px`;
       box.style.width = `${Math.max(1, projected.right - projected.left)}px`;
@@ -493,7 +501,8 @@
 
       const badge = doc.createElement('span');
       badge.className = 'psd-region-badge';
-      badge.textContent = ordinalText(region);
+      // 草稿用下一个编号（ordinalText(null) 取 state.nextOrdinal），别借用旧活动框的号。
+      badge.textContent = ordinalText(pendingDraw ? null : region);
       if (projected.top < 24) {
         badge.classList.add('is-inside-top');
         badge.style.left = '4px';

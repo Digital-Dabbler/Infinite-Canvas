@@ -154,7 +154,7 @@ test('Q07 重画成功前保留旧框，取消不改几何和草稿', () => {
   assert.deepEqual(state.regions[0].rect, [300, 300, 520, 520]);
 });
 
-test('Q08 移动只入栈一次，撤销保留后写描述，删除/清空/新编号不回退', () => {
+test('Q08 移动只入栈一次，撤销保留后写描述，删除/清空后编号按现存重排', () => {
   const api = regionApi();
   let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 1 });
   state = api.beginDraw(state, { x: 200, y: 220 });
@@ -176,20 +176,23 @@ test('Q08 移动只入栈一次，撤销保留后写描述，删除/清空/新�
   const oldId = state.regions[0].id;
   state = api.deleteActive(state);
   assert.equal(state.regions.length, 0);
-  assert.equal(state.nextOrdinal, 2);
+  // 编号＝现存顺序：空列表的下一号回到 ①。
+  assert.equal(state.nextOrdinal, 1);
   assert.equal(state.activeId, null);
   state = api.beginDraw(state, { x: 900, y: 100 });
   state = api.updateGesture(state, { x: 1200, y: 300 });
   state = api.commitGesture(state);
-  assert.equal(state.regions[0].ordinal, 2);
+  assert.equal(state.regions[0].ordinal, 1);
+  // 编号重排，但 id 永不复用：新框拿到的是新 id。
   assert.notEqual(state.regions[0].id, oldId);
-  assert.equal(state.nextOrdinal, 3);
+  assert.equal(state.nextOrdinal, 2);
 
   state = api.clearRegions(state);
   assert.equal(state.regions.length, 0);
+  assert.equal(state.nextOrdinal, 1);
   state = api.undo(state);
   assert.equal(state.regions.length, 1);
-  assert.equal(state.regions[0].ordinal, 2);
+  assert.equal(state.regions[0].ordinal, 1);
   state = api.undo(state);
   assert.equal(state.regions.length, 0);
   state = api.undo(state);
@@ -197,7 +200,7 @@ test('Q08 移动只入栈一次，撤销保留后写描述，删除/清空/新�
   assert.equal(state.regions[0].id, oldId);
   assert.equal(state.regions[0].ordinal, 1);
   assert.equal(state.regions[0].description, '移动后新写的描述');
-  assert.equal(state.nextOrdinal, 3);
+  assert.equal(state.nextOrdinal, 2);
 });
 
 test('Q08b 历史栈最多 30 步', () => {
@@ -377,7 +380,7 @@ test('M3 多框：可达上限内可并存，超限拒绝且不丢原框', () =>
   assert.deepEqual(state.regions.map(r => r.ordinal), [1, 2, 3, 4]);
 });
 
-test('M3 多框：编号不因删除重排，新框接续下一个编号', () => {
+test('M3 多框：删除后编号按现存顺序重排，新框接续且 id 不复用', () => {
   const api = regionApi();
   let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 4 });
   const draw = (x0, x1) => {
@@ -388,11 +391,47 @@ test('M3 多框：编号不因删除重排，新框接续下一个编号', () =>
   draw(100, 300);
   draw(500, 700);
   draw(900, 1200);
+  assert.deepEqual(state.regions.map(r => r.id), ['region-1', 'region-2', 'region-3']);
   state = api.selectRegion(state, 'region-2');
   state = api.deleteActive(state);
-  assert.deepEqual(state.regions.map(r => r.ordinal), [1, 3]);
+  // 删掉②后，剩下的两个框就是①②，不再留下 1、3 这样的空洞。
+  assert.deepEqual(state.regions.map(r => r.ordinal), [1, 2]);
+  assert.deepEqual(state.regions.map(r => r.id), ['region-1', 'region-3']);
+  assert.equal(state.nextOrdinal, 3);
   draw(1300, 1500);
-  assert.deepEqual(state.regions.map(r => r.ordinal), [1, 3, 4]);
+  assert.deepEqual(state.regions.map(r => r.ordinal), [1, 2, 3]);
+  // 重排后 id 不会撞到旧的 region-3：新框是 region-4。
+  assert.deepEqual(state.regions.map(r => r.id), ['region-1', 'region-3', 'region-4']);
+  assert.equal(new Set(state.regions.map(r => r.id)).size, 3);
+  // 提示词里的「区域N」跟界面编号一致。
+  const composed = api.composeMultiPrompt(state);
+  assert.equal(composed.ok, true);
+  assert.match(composed.prompt, /区域3/);
+  assert.doesNotMatch(composed.prompt, /区域4/);
+});
+
+test('M3 多框：清空后从①重新开始，撤销后按现存顺序重排', () => {
+  const api = regionApi();
+  let state = api.createState({ imageWidth: 1600, imageHeight: 1000, maxRegions: 4 });
+  const draw = (x0, x1) => {
+    state = api.beginDraw(state, { x: x0, y: 100 });
+    state = api.updateGesture(state, { x: x1, y: 300 });
+    state = api.commitGesture(state);
+  };
+  draw(100, 300);
+  draw(500, 700);
+  assert.deepEqual(state.regions.map(r => r.ordinal), [1, 2]);
+  state = api.clearRegions(state);
+  assert.equal(state.nextOrdinal, 1);
+  draw(900, 1200);
+  assert.deepEqual(state.regions.map(r => r.ordinal), [1]);
+  assert.equal(state.regions[0].id, 'region-3');
+  state = api.undo(state);
+  assert.equal(state.regions.length, 0);
+  state = api.undo(state);
+  assert.deepEqual(state.regions.map(r => r.ordinal), [1, 2]);
+  assert.deepEqual(state.regions.map(r => r.id), ['region-1', 'region-2']);
+  assert.equal(state.nextOrdinal, 3);
 });
 
 test('M3 多框：重叠 / 包含 / 重复被拒绝并保留原框', () => {

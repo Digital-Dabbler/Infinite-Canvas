@@ -227,6 +227,7 @@
       regions: cloneRegions(state.regions),
       activeId: state.activeId,
       nextOrdinal: state.nextOrdinal,
+      nextRegionId: nextRegionIdOf(state),
       history: state.history.map(item => ({ regions: cloneRegions(item.regions), activeId: item.activeId })),
       gesture: state.gesture ? cloneGesture(state.gesture) : null,
       redrawArmed: Boolean(state.redrawArmed),
@@ -249,6 +250,34 @@
     state.history = history;
   }
 
+  /*
+   * 编号＝当前顺序（1..n）：删除、清空、撤销后按现存选区重排，新框永远接续 n+1。
+   * 这样界面编号、缩略图编号和「区域N」提示词始终指同一个框。
+   * 选区 id 与编号解耦：id 走独立的单调计数器，删除后也不复用，避免重排后撞号。
+   */
+  function numberRegionsByOrder(regions) {
+    regions.forEach((region, index) => { region.ordinal = index + 1; });
+    return regions;
+  }
+
+  function nextRegionIdOf(state) {
+    const marked = Number(state && state.nextRegionId);
+    if (Number.isInteger(marked) && marked > 0) return marked;
+    // 兼容没有计数器的手工状态：按现有 id 的最大序号 +1，绝不生成重复 id。
+    let maxUsed = 0;
+    for (const region of (state && state.regions) || []) {
+      const match = /^region-(\d+)$/.exec(String((region && region.id) || ''));
+      if (match) maxUsed = Math.max(maxUsed, Number(match[1]));
+    }
+    return maxUsed + 1;
+  }
+
+  function syncRegionNumbers(state) {
+    numberRegionsByOrder(state.regions);
+    state.nextOrdinal = state.regions.length + 1;
+    return state;
+  }
+
   function createState(options) {
     const width = Number(options && options.imageWidth);
     const height = Number(options && options.imageHeight);
@@ -266,6 +295,7 @@
       regions: [],
       activeId: null,
       nextOrdinal: 1,
+      nextRegionId: 1,
       history: [],
       gesture: null,
       redrawArmed: false,
@@ -419,19 +449,19 @@
 
   function addDrawnRegion(state, preview) {
     pushHistory(state);
-    const ordinal = state.nextOrdinal;
+    const idNumber = nextRegionIdOf(state);
     const region = {
-      id: `region-${ordinal}`,
-      ordinal,
+      id: `region-${idNumber}`,
+      ordinal: state.regions.length + 1,
       rect: preview.slice(),
       description: '',
       format: 'free',
     };
     state.regions = state.regions.concat([region]);
     state.activeId = region.id;
-    state.nextOrdinal = ordinal + 1;
+    state.nextRegionId = idNumber + 1;
     state.rejection = null;
-    return state;
+    return syncRegionNumbers(state);
   }
 
   function commitGesture(state) {
@@ -530,6 +560,7 @@
     const next = cloneState(state);
     pushHistory(next);
     next.regions = next.regions.filter(item => item.id !== region.id);
+    syncRegionNumbers(next);
     next.activeId = next.regions.length ? next.regions[0].id : null;
     next.gesture = null;
     next.redrawArmed = false;
@@ -541,6 +572,7 @@
     const next = cloneState(state);
     if (next.regions.length) pushHistory(next);
     next.regions = [];
+    syncRegionNumbers(next);
     next.activeId = null;
     next.gesture = null;
     next.redrawArmed = false;
@@ -561,6 +593,8 @@
       }
       return clone;
     });
+    // 历史里记的是当时顺序产生的旧编号；恢复后按现存选区重新编号，界面与提示词才不会跳号。
+    syncRegionNumbers(next);
     next.activeId = previous.activeId && next.regions.some(region => region.id === previous.activeId)
       ? previous.activeId
       : (next.regions[0]?.id || null);

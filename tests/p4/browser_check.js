@@ -362,7 +362,8 @@ async function main() {
     check('Q14 第一次 Esc 收起输出设置，弹窗保持打开', escState.open === true && escState.settingsHidden === true, JSON.stringify(escState));
     // 空撤销栈不穿透：清空后 Ctrl+Z 恢复，再 Ctrl+Z 无效果且不关弹窗
     await clickElement('#psdCreateRegionClear');
-    check('Q08 清空按钮移除选区且不改变下一编号', await evalJs("(() => { const s=window.__P4Prototype.controller.getState(); return s.regions.length===0 && s.nextOrdinal===2 && document.querySelectorAll('.psd-region-box').length===0; })()"));
+    // 编号＝现存顺序：清空后下一号回到 ①。
+    check('Q08 清空按钮移除选区且下一编号回到①', await evalJs("(() => { const s=window.__P4Prototype.controller.getState(); return s.regions.length===0 && s.nextOrdinal===1 && document.querySelectorAll('.psd-region-box').length===0; })()"));
     await evalJs("document.getElementById('psdCreateStage').focus()");
     await key('z', 'KeyZ', 90, 2);
     check('Q08 清空后 Ctrl+Z 恢复原选区与描述', await evalJs("(() => { const s=window.__P4Prototype.controller.getState(); return s.regions.length===1 && s.regions[0].description.includes('只提取左侧主体') && Math.abs(s.regions[0].rect[0]-230)<1.5; })()"));
@@ -539,7 +540,8 @@ async function main() {
     check('Q11 点击缩略图仅选中不产生手势', thumbState.active === 'region-1' && thumbState.gesture === false, JSON.stringify(thumbState));
     await evalJs("document.querySelector('.psd-region-thumb-remove').click()");
     let deleted = await evalJs("(() => { const s=window.__P4Prototype.controller.getState(); return {regions:s.regions.length, active:s.activeId, next:s.nextOrdinal, text:document.getElementById('psdCreateRegionPrompt').value, gesture:!!s.gesture}; })()");
-    check('Q08/Q11 缩略图删除按钮删掉当前选区且不复用编号', deleted.regions === 0 && deleted.active === null && deleted.next === 2 && deleted.text === '' && deleted.gesture === false, JSON.stringify(deleted));
+    // 编号＝现存顺序：删空后下一号回到 ①（id 仍不复用）。
+    check('Q08/Q11 缩略图删除按钮删掉当前选区且下一编号回到①', deleted.regions === 0 && deleted.active === null && deleted.next === 1 && deleted.text === '' && deleted.gesture === false, JSON.stringify(deleted));
     await evalJs("document.getElementById('psdCreateStage').focus()");
     await key('z', 'KeyZ', 90, 2);
     deleted = await evalJs("(() => { const s=window.__P4Prototype.controller.getState(); return {regions:s.regions.length, id:s.regions[0]?.id, ordinal:s.regions[0]?.ordinal, desc:s.regions[0]?.description}; })()");
@@ -624,8 +626,36 @@ async function main() {
     info = await imageInfo();
     await drag(srcPoint(info, 200, 220), srcPoint(info, 440, 420), 10);
     await waitFor("window.__P4Prototype.controller.getState().regions.length === 1");
+    // 画第二个框：按下未移动时旧框不能被吞掉；拖动中草稿用下一号②，松手后才成为②。
     info = await imageInfo();
-    await drag(srcPoint(info, 900, 220), srcPoint(info, 1160, 420), 10);
+    const secondFrom = srcPoint(info, 900, 220);
+    const secondTo = srcPoint(info, 1160, 420);
+    await mouse('mouseMoved', secondFrom.x, secondFrom.y, { button: 'none', buttons: 0 });
+    await mouse('mousePressed', secondFrom.x, secondFrom.y, { button: 'left', buttons: 1, clickCount: 1 });
+    await sleep(70);
+    const pressedOnly = await evalJs(`(() => {
+      const s = window.__P4Prototype.controller.getState();
+      return {gesture:!!s.gesture, n:s.regions.length, activeId:s.activeId,
+        boxes:document.querySelectorAll('#psdCreateRegionLayer .psd-region-box').length,
+        badges:[...document.querySelectorAll('#psdCreateRegionLayer .psd-region-badge')].map(b=>b.textContent)};
+    })()`);
+    check('新增草稿：刚按下时旧框仍在、不回落旧几何',
+      pressedOnly.gesture === true && pressedOnly.n === 1 && pressedOnly.activeId === 'region-1'
+      && pressedOnly.boxes === 1 && pressedOnly.badges.join(',') === '①',
+      JSON.stringify(pressedOnly));
+    await mouse('mouseMoved', secondTo.x, secondTo.y, { button: 'left', buttons: 1 });
+    await sleep(80);
+    const drafting = await evalJs(`(() => {
+      const s = window.__P4Prototype.controller.getState();
+      return {gesture:!!s.gesture, n:s.regions.length,
+        boxes:document.querySelectorAll('#psdCreateRegionLayer .psd-region-box').length,
+        badges:[...document.querySelectorAll('#psdCreateRegionLayer .psd-region-badge')].map(b=>b.textContent)};
+    })()`);
+    check('新增草稿：旧框继续渲染、草稿用下一号②',
+      drafting.gesture === true && drafting.n === 1 && drafting.boxes === 2
+      && drafting.badges.includes('①') && drafting.badges.includes('②'),
+      JSON.stringify(drafting));
+    await mouse('mouseReleased', secondTo.x, secondTo.y, { button: 'left', buttons: 0, clickCount: 1 });
     await waitFor("window.__P4Prototype.controller.getState().regions.length === 2");
 
     let multi = await evalJs(`(() => {
@@ -669,16 +699,33 @@ async function main() {
     info = await imageInfo();
     await drag(srcPoint(info, 600, 300), srcPoint(info, 700, 400), 8);  // 与①无交集、与②无交集
     await waitFor("window.__P4Prototype.controller.getState().regions.length === 3");
+
+    // 点画布上的非活动框＝切换当前选区（不新画、不报冲突）
     info = await imageInfo();
-    await drag(srcPoint(info, 250, 260), srcPoint(info, 350, 360), 8);  // 落在①内部 → 包含冲突
+    const insideFirst = srcPoint(info, 300, 300);
+    await mouse('mouseMoved', insideFirst.x, insideFirst.y, { button: 'none', buttons: 0 });
+    await mouse('mousePressed', insideFirst.x, insideFirst.y, { button: 'left', buttons: 1, clickCount: 1 });
+    await mouse('mouseReleased', insideFirst.x, insideFirst.y, { button: 'left', buttons: 0, clickCount: 1 });
+    await sleep(100);
+    const clickedBox = await evalJs(`(() => {
+      const s = window.__P4Prototype.controller.getState();
+      return {n:s.regions.length, active:s.activeId, gesture:!!s.gesture};
+    })()`);
+    check('点画布上的非活动框即切换当前选区',
+      clickedBox.n === 3 && clickedBox.active === 'region-1' && clickedBox.gesture === false,
+      JSON.stringify(clickedBox));
+
+    // 起手点在框外（且离①的角足够远，避免被四角手柄接成缩放）、结果与①部分重叠 → 拒绝并保留原框
+    info = await imageInfo();
+    await drag(srcPoint(info, 120, 180), srcPoint(info, 350, 320), 8);
     await sleep(120);
     const conflict = await evalJs(`(() => {
       const s = window.__P4Prototype.controller.getState();
       return {n:s.regions.length, rejection:s.rejection,
         warning:document.getElementById('psdCreateRegionWarning').textContent};
     })()`);
-    check('M7 重叠/包含的框被拒绝且原框不丢',
-      conflict.n === 3 && conflict.rejection === 'contained', JSON.stringify(conflict));
+    check('M7 重叠的框被拒绝且原框不丢',
+      conflict.n === 3 && conflict.rejection === 'overlap', JSON.stringify(conflict));
 
     const composed = await evalJs(`(() => {
       const s = window.__P4Prototype.controller.getState();
@@ -730,6 +777,31 @@ async function main() {
     })()`);
     check('M8 第 5 个框被拒绝且原四框不动',
       fifth.n === 4 && fifth.rejection === 'limit', JSON.stringify(fifth));
+
+    // 删除①后按现存顺序重排，新框接续④且 id 不复用
+    await evalJs("document.querySelector('#psdCreateRegionThumbnails .psd-region-thumb .psd-region-thumb-remove').click()");
+    await sleep(120);
+    const afterDelete = await evalJs(`(() => {
+      const s = window.__P4Prototype.controller.getState();
+      return {n:s.regions.length, ordinals:s.regions.map(r=>r.ordinal), ids:s.regions.map(r=>r.id),
+        badges:[...document.querySelectorAll('#psdCreateRegionLayer .psd-region-badge')].map(b=>b.textContent).sort()};
+    })()`);
+    check('M8 删除后编号按现存顺序重排①②③',
+      afterDelete.n === 3 && afterDelete.ordinals.join(',') === '1,2,3'
+      && afterDelete.ids.join(',') === 'region-2,region-3,region-4'
+      && afterDelete.badges.join('') === '①②③', JSON.stringify(afterDelete));
+
+    const i4b = await imageInfo();
+    await drag(srcPoint(i4b, 900, 520), srcPoint(i4b, 1050, 640), 8);
+    await waitFor("window.__P4Prototype.controller.getState().regions.length === 4");
+    const resequenced = await evalJs(`(() => {
+      const s = window.__P4Prototype.controller.getState();
+      return {ordinals:s.regions.map(r=>r.ordinal), ids:s.regions.map(r=>r.id)};
+    })()`);
+    check('M8 新框接续④且 id 不复用',
+      resequenced.ordinals.join(',') === '1,2,3,4'
+      && resequenced.ids.join(',') === 'region-2,region-3,region-4,region-5'
+      && new Set(resequenced.ids).size === 4, JSON.stringify(resequenced));
 
     const fourComposed = await evalJs(`(() => {
       const meta = window.PsdRegions.composeMultiPrompt(window.__P4Prototype.controller.getState());
