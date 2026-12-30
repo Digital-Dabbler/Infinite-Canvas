@@ -40,6 +40,10 @@
     display:block; width:100%; text-align:left; padding:9px 12px 9px 28px;
     background:transparent; font-size:13px; overflow-wrap:anywhere;
 }
+.tile-options .tile-recommended {
+    float:right; margin-left:8px; padding:0 5px; border-radius:5px;
+    background:#f8d77e; color:#573800; font-size:11px; font-weight:700; line-height:18px;
+}
 .tile-options summary:hover { background:var(--ui-hover) }
 .tile-options button[aria-pressed=true] { color:var(--ui-success); background:var(--ui-selected); font-weight:600 }
 .tile-options button[aria-pressed=true]::before { content:'✓'; display:inline-block; margin-left:-18px; width:18px }

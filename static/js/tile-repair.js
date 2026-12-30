@@ -113,7 +113,12 @@ const tileRepairs = (() => {
         }
         return groups;
     }
+    function recommendedModel(m){
+        return m.provider_id.toLowerCase()==='runninghub' && m.model==='gpt-image-2.5/sunburst/image-to-image/economy';
+    }
     function initialModel(models,saved){
+        const recommended=!saved && models.find(recommendedModel);
+        if(recommended) return recommended;
         const wanted=saved || settings;
         return models.find(m=>m.provider_id===wanted.provider_id && m.model===wanted.model)
             || (saved ? null : models[0]);
@@ -130,7 +135,10 @@ const tileRepairs = (() => {
             const families=group.entries.map(f=>{
                 const items=f.items.filter(m=>m.search.includes(query));
                 matches.push(...items);
-                return section(f.label,items,items.map(m=>`<button type="button" data-index="${m.index}" aria-pressed="${m===selected}" title="${escapeAttr(m.model)}">${escapeHtml(m.label)}</button>`).join(''));
+                return section(f.label,items,items.map(m=>{
+                    const badge=recommendedModel(m) ? `<span class="tile-recommended" title="${escapeAttr(tr('smart.recommended'))}">${t('badge')}</span>` : '';
+                    return `<button type="button" data-index="${m.index}" aria-pressed="${m===selected}" title="${escapeAttr(m.model)}">${badge}${escapeHtml(m.label)}</button>`;
+                }).join(''));
             }).join('');
             return section(group.label,matches,families);
         }).join('');

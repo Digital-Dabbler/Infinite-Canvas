@@ -545,6 +545,7 @@
         "smart.gifFrameBudgetNote": { zh: "GIF 单帧 {size}（{frames} 帧）", en: "GIF frame {size} ({frames} frames)" },
         "smart.gifAdaptiveNote": { zh: "GIF 自适应：单帧尺寸由上游决定（实测约 512×512）", en: "GIF adaptive: upstream picks the frame size (~512×512)" },
         "smart.gifSquareOnly": { zh: "GIF 只支持方形尺寸，已切换为 1:1", en: "GIF only supports square frames; switched to 1:1" },
+        "smart.repair.badge": { zh: "荐", en: "Rec." },
         "smart.recommended": { zh: "推荐", en: "Recommended" },
         "smart.modelFilterPlaceholder": { zh: "过滤模型…", en: "Filter models…" },
         "smart.modelContextText": { zh: "未连接参考图 · 仅显示文生图模型", en: "No reference images · text-to-image only" },
