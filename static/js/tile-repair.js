@@ -50,6 +50,87 @@ const tileRepairs = (() => {
         return parts.join('');
     }
 
+    function memoryKey(){
+        return currentApiUserId && currentApiProfileId
+            ? 'smart.tileRepair.v1.'+JSON.stringify([currentApiUserId,currentApiProfileId]) : '';
+    }
+    function previous(key){
+        try { return key && JSON.parse(localStorage.getItem(key)) || null; }
+        catch { return null; }
+    }
+    function remember(key, values){
+        if(!key) return;
+        try { localStorage.setItem(key,JSON.stringify(values)); }
+        catch { toast(t('storageFailed')); }
+    }
+    function modelGroups(){
+        const groups=[];
+        for(const provider of apiProviders){
+            if(provider.enabled===false) continue;
+            const ids=providerImageModels(provider.id).filter(model=>{
+                if(!imageModelInputSupport(provider.id,model).acceptsReference) return false;
+                const fields=imageModelCapabilityFor(provider.id,model)?.fields || [];
+                return fields.filter(v=>v.type==='IMAGE' && v.required).length<=1
+                    && !fields.some(v=>v.required && ['VIDEO','AUDIO'].includes(v.type));
+            });
+            const names=provider.model_names || {};
+            const families=provider.id.toLowerCase()==='runninghub'
+                ? window.RhModelNames.compatibleGroups(ids,names,true)
+                : [{familyLabel:'',items:ids.map(id=>({id,label:names[id] || id}))}];
+            const label=provider.name || provider.id;
+            const entries=families.map(family=>({
+                label:family.familyLabel,
+                items:family.items.map(info=>({
+                    provider_id:provider.id,model:info.id,label:info.label,platform:label,
+                    search:[provider.id,label,family.familyLabel,info.id,info.label,info.taskLabel].join(' ').toLowerCase()
+                }))
+            }));
+            if(entries.some(f=>f.items.length)) groups.push({label,entries});
+        }
+        return groups;
+    }
+    function initialModel(models,saved){
+        const wanted=saved || settings;
+        return models.find(m=>m.provider_id===wanted.provider_id && m.model===wanted.model)
+            || (saved ? null : models[0]);
+    }
+    function pickerHtml(groups,selected,filter=''){
+        const query=filter.trim().toLowerCase();
+        function section(label,items,content){
+            if(!items.length) return '';
+            if(!label) return content;
+            return `<details ${query || items.includes(selected) ? 'open':''}><summary>${escapeHtml(label)}<small>${items.length}</small></summary>${content}</details>`;
+        }
+        return groups.map(group=>{
+            const matches=[];
+            const families=group.entries.map(f=>{
+                const items=f.items.filter(m=>m.search.includes(query));
+                matches.push(...items);
+                return section(f.label,items,items.map(m=>`<button type="button" data-index="${m.index}" aria-pressed="${m===selected}" title="${escapeAttr(m.model)}">${escapeHtml(m.label)}</button>`).join(''));
+            }).join('');
+            return section(group.label,matches,families);
+        }).join('');
+    }
+    function openPicker(trigger,groups,selected,choose){
+        const d=dialog('tile-picker',`<section>
+            <header><input type="search" autofocus autocomplete="off" aria-label="${t('search')}" placeholder="${t('search')}">
+            <button type="button" aria-label="${t('close')}">×</button></header>
+            <div class="tile-options"></div></section>`);
+        d.setAttribute('aria-label',t('model'));
+        const box=d.querySelector('.tile-options'), search=d.querySelector('input');
+        d.querySelector('button').onclick=()=>d.close();
+        const draw=()=>{box.innerHTML=pickerHtml(groups,selected,search.value) || `<p>${t('noMatches')}</p>`;};
+        draw();
+        const rect=trigger.getBoundingClientRect();
+        d.style.left=Math.max(8,Math.min(innerWidth-d.offsetWidth-8,rect.right-d.offsetWidth))+'px';
+        d.style.top=Math.max(8,Math.min(innerHeight-d.offsetHeight-8,rect.bottom+5))+'px';
+        box.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:'nearest'});
+        search.oninput=()=>{draw();box.scrollTop=0;};
+        box.onclick=e=>{
+            const option=e.target.closest('button[data-index]');
+            if(option){choose(Number(option.dataset.index));d.close();}
+        };
+    }
     function editor({node,item}){
         const number = (key,value,min,max)=>`<label>${t(key)}<input type="number" name="${key}" min="${min}" max="${max}" value="${value}" required></label>`;
         const check = key=>`<label><input type="checkbox" name="${key}" checked> ${t(key)}</label>`;
@@ -61,7 +142,8 @@ const tileRepairs = (() => {
                     <output></output><div class="tile-line">${check('grid')}${check('shade')}</div>
                 </section>
                 <section class="tile-settings">
-                    <label>${t('model')}<select name="model" required></select></label>
+                    <div><span id="tile-model-label">${t('model')}</span>
+                    <button type="button" class="tile-model" aria-haspopup="dialog" aria-labelledby="tile-model-label tile-model-value"><span id="tile-model-value"></span>⌄</button></div>
                     <label>${t('budget')}<select name="budget"><option value="0">${t('orig')}</option><option>2</option><option selected>4</option><option>8</option><option value="custom">${t('custom')}</option></select></label>
                     <input type="number" aria-label="${t('custom')}" name="custom" min="0.1" max="32" step="0.1" value="4" disabled hidden required>
                     <div class="tile-line">${number('width',1024,256,2048)}${number('height',1024,256,2048)}${number('overlap',128,0,2047)}</div>
@@ -77,7 +159,27 @@ const tileRepairs = (() => {
         img.src = item.url;
         d.querySelector('header button').onclick = ()=>d.close();
         const source = {canvas_id:canvasId,source_id:node.id,url:item.url};
-        const models = [];
+        const key=memoryKey(), saved=previous(key);
+        const groups=modelGroups();
+        const models=groups.flatMap(g=>g.entries.flatMap(family=>family.items));
+        models.forEach((m,i)=>{m.index=i;});
+        let selected=initialModel(models,saved);
+        const trigger=d.querySelector('.tile-model');
+        const values=['budget','custom','width','height','overlap','prompt'];
+        const flags=['grid','shade','restore'];
+        if(saved){
+            for(const name of values) if(typeof saved[name]==='string') f[name].value=saved[name];
+            for(const name of flags) if(typeof saved[name]==='boolean') f[name].checked=saved[name];
+        }
+        function showModel(){
+            trigger.disabled=!models.length;
+            trigger.querySelector('span').textContent=selected ? selected.label : t(models.length?'missing':'none');
+            trigger.title=selected ? selected.platform+' · '+selected.model : '';
+        }
+        showModel();
+        trigger.onclick=()=>openPicker(trigger,groups,selected,index=>{
+            selected=models[index]; showModel(); ready();
+        });
         let plan, body, seq=0, timer, busy=false, target;
         function draw(){
             if(!plan) return;
@@ -90,8 +192,8 @@ const tileRepairs = (() => {
         observer.observe(stage);
         d.addEventListener('close',()=>{observer.disconnect(); clearTimeout(timer); seq++;});
         function ready(){
-            start.disabled = busy || !plan || !f.model.value || !f.prompt.value.trim();
-            if(plan) status.textContent = !f.model.value ? t('none') : plan.count+' '+t('calls');
+            start.disabled = busy || !plan || !selected || !f.prompt.value.trim();
+            if(plan) status.textContent = !selected ? t(models.length?'missing':'none') : plan.count+' '+t('calls');
         }
         function preview(){
             const id = ++seq;
@@ -119,23 +221,16 @@ const tileRepairs = (() => {
             else if(['model','prompt','restore'].includes(e.target.name)) ready();
             else preview();
         };
-        for(const provider of apiProviders){
-            if(provider.enabled===false) continue;
-            for(const model of providerImageModels(provider.id)){
-                if(!imageModelInputSupport(provider.id,model).acceptsReference) continue;
-                const cap = imageModelCapabilityFor(provider.id,model);
-                if((cap?.fields || []).filter(v=>v.type==='IMAGE' && v.required).length>1) continue;
-                if((cap?.fields || []).some(v=>v.required && ['VIDEO','AUDIO'].includes(v.type))) continue;
-                models.push({provider_id:provider.id,model});
-                f.model.add(new Option((provider.name || provider.id)+' · '+model, String(models.length),
-                    false, settings.provider_id===provider.id && settings.model===model));
-            }
-        }
         preview();
         form.onsubmit = async e=>{
             e.preventDefault();
             if(start.disabled || !selectionScaleRoleAllowed()) return;
-            const payload = {...body,...models[Number(f.model.value)-1],version:plan.version,
+            if(key!==memoryKey()){status.textContent=t('changed');return;}
+            const {provider_id,model}=selected;
+            const snapshot={provider_id,model};
+            for(const name of values) snapshot[name]=f[name].value;
+            for(const name of flags) snapshot[name]=f[name].checked;
+            const payload = {...body,provider_id,model,version:plan.version,
                 prompt:f.prompt.value.trim(),restore:f.restore.checked};
             busy=true; ready(); status.textContent=t('wait');
             try{
@@ -150,6 +245,7 @@ const tileRepairs = (() => {
                 }
                 if(!await saveCanvas() || !nodes.some(n=>n.id===target.id) || !d.open) throw Error(t('changed'));
                 const job = await api('',{...payload,node_id:target.id});
+                remember(key,snapshot);
                 d.close(); watch(target.id,job);
             }catch(err){
                 busy=false; ready(); status.textContent=err.message;

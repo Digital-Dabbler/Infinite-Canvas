@@ -13,6 +13,33 @@
 .tile-menu::backdrop { background:transparent }
 .tile-menu button { display:block; text-align:left; width:100%; background:none }
 .tile-panel { width:940px }
+.tile-settings .tile-model {
+    display:flex; align-items:center; justify-content:space-between; gap:8px;
+    width:100%; margin-top:5px; padding:10px; text-align:left; border:1px solid var(--ui-border);
+}
+.tile-model span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.tile-picker { position:fixed; margin:0; width:min(410px,94vw); padding:0; overflow:hidden }
+.tile-picker::backdrop { background:transparent }
+.tile-picker section { display:flex; flex-direction:column; height:min(480px,75dvh) }
+.tile-picker header { display:flex; gap:6px; padding:10px; border-bottom:1px solid var(--ui-border) }
+.tile-picker input {
+    min-width:0; flex:1; padding:8px 10px; border-radius:8px; color:inherit;
+    background:var(--ui-surface-sunken); border:1px solid var(--ui-border);
+}
+.tile-options { overflow:auto; overscroll-behavior:contain; padding:6px; scrollbar-gutter:stable }
+.tile-options summary { cursor:pointer; padding:9px; border-radius:7px; font-weight:600 }
+.tile-options details details { margin-left:14px; border-left:1px solid var(--ui-border) }
+.tile-options details details summary { font-size:13px }
+.tile-options small { float:right; color:var(--ui-text-muted); font-variant-numeric:tabular-nums }
+.tile-options button {
+    display:block; width:100%; text-align:left; padding:9px 12px 9px 28px;
+    background:transparent; font-size:13px; overflow-wrap:anywhere;
+}
+.tile-options summary:hover { background:var(--ui-hover) }
+.tile-options button[aria-pressed=true] { color:var(--ui-success); background:var(--ui-selected); font-weight:600 }
+.tile-options button[aria-pressed=true]::before { content:'✓'; display:inline-block; margin-left:-18px; width:18px }
+.tile-options p { padding:8px; color:var(--ui-text-muted) }
+.tile-picker :focus-visible,.tile-model:focus-visible { outline:2px solid var(--ui-focus-ring); outline-offset:-2px }
 .tile-panel header,.tile-panel footer,.tile-line {
     display:flex; align-items:center; justify-content:space-between; gap:12px;
 }

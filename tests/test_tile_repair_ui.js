@@ -17,8 +17,53 @@ const context = {
     escapeAttr:String,tr:String,console,AbortSignal,
     fetch:async ()=>({ok:true,json:async()=>({target:job})})
 };
-const source = read('js/tile-repair.js').replace('return {menu,progress,restore};','return {menu,progress,restore,rectangles};');
+const source = read('js/tile-repair.js').replace('return {menu,progress,restore};',
+    'return {menu,progress,restore,rectangles,modelGroups,pickerHtml,initialModel,remember,previous,memoryKey};');
 const ui = vm.runInNewContext(source+'; tileRepairs',context);
+const store = new Map();
+const configured = {
+    runninghub:['gpt-image-2.5/image-to-image','gpt-image-2.5/text-to-image','nano-banana-pro/image-to-image'],
+    modelscope:['Qwen-Edit','unsupported'],
+    disabled:['skip']
+};
+Object.assign(context,{
+    window:{RhModelNames:require('../static/js/rh-model-names.js')},escapeHtml:String,
+    apiProviders:[{id:'modelscope'},{id:'runninghub',name:'RunningHub'},{id:'disabled',enabled:false}],
+    providerImageModels:id=>configured[id],
+    imageModelInputSupport:(id,m)=>({acceptsReference:m!=='unsupported'}),
+    imageModelCapabilityFor:()=>null,
+    currentApiUserId:'u',currentApiProfileId:'p',
+    localStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)}
+});
+const groups=ui.modelGroups();
+assert.equal(groups.length,2);
+const models=groups.flatMap(g=>g.entries.flatMap(f=>f.items));
+models.forEach((m,i)=>m.index=i);
+assert.equal(models.length,3);
+const saved={provider_id:'runninghub',model:configured.runninghub[0],budget:'custom',custom:'3.5',
+    width:'768',height:'1024',overlap:'64',grid:false,shade:true,restore:false,prompt:'repair'};
+const selected=ui.initialModel(models,saved);
+const options=ui.pickerHtml(groups,selected);
+assert.equal((options.match(/<details open>/g)||[]).length,2);
+assert.match(options,/GPT Image/);
+assert.match(options,/Nano Banana/);
+assert.doesNotMatch(options,/text-to-image|unsupported/);
+assert.match(options,/aria-pressed="true"/);
+const search=ui.pickerHtml(groups,selected,'NANO');
+assert.doesNotMatch(search,/GPT Image|Qwen/);
+assert.equal((search.match(/<details open>/g)||[]).length,2);
+assert.equal(ui.pickerHtml(groups,selected,'nothing matches'),'');
+assert.equal(ui.initialModel(models,{...saved,model:'gone'}),null);
+ui.remember(ui.memoryKey(),saved);
+assert.deepEqual({...ui.previous(ui.memoryKey())},saved);
+context.currentApiProfileId='other';
+assert.equal(ui.previous(ui.memoryKey()),null);
+context.currentApiProfileId='p';
+context.currentApiUserId='other';
+assert.equal(ui.previous(ui.memoryKey()),null);
+context.currentApiUserId='';
+ui.remember(ui.memoryKey(),saved);
+assert.equal(store.size,1);
 assert.equal((ui.rectangles(plan,true,false).match(/tile-outline/g)||[]).length,6);
 assert.equal((ui.rectangles(plan,false,true).match(/tile-shade/g)||[]).length,3);
 assert.equal(ui.rectangles(plan,false,false),'');
