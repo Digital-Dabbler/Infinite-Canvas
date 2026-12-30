@@ -182,15 +182,14 @@ const tileRepairs = (() => {
     }
     function summary(p,tier){
         const overlaps=(axis,len)=>[...new Set(axis.slice(1).map((v,i)=>len+axis[i]-v))].join('/') || '0';
-        const rows=[
-            ['orig',p.original.join(' × ')],
-            ['tileSize',p.tile.join(' × ')],
-            ['overlap',t('horizontal')+' '+overlaps(p.xs,p.tile[0])+' px · '+t('vertical')+' '+overlaps(p.ys,p.tile[1])+' px'],
-            ['perTile',[p.ratio==='auto'?t('auto'):p.ratio,tier].filter(Boolean).join(' · ')],
-            ['finalSize',p.original.join(' × ')]
-        ];
-        return '<dl>'+rows.map(([key,value])=>`<dt>${t(key)}</dt><dd data-metric="${key}">${escapeHtml(value)}</dd>`).join('')+'</dl>'
-            +(p.padded.some((v,i)=>v!==p.original[i])?`<small>${t('padding')} ${p.padded.join(' × ')}</small>`:'');
+        const metric=(key,value)=>`<span>${t(key)} <b>${escapeHtml(value)}</b></span>`;
+        const spec=[p.ratio==='auto'?t('auto'):p.ratio,tier].filter(Boolean).join(' · ');
+        const padding=p.padded.some((v,i)=>v!==p.original[i]);
+        return `<div>${metric('orig',p.original.join(' × '))}${metric('tileSize',p.tile.join(' × '))}
+            <b>${escapeHtml(spec)}</b></div>
+            <div>${metric('horizontal',overlaps(p.xs,p.tile[0])+' px')}${metric('vertical',overlaps(p.ys,p.tile[1])+' px')}
+            ${padding?`<span class="tile-padding-info"><button type="button" aria-describedby="tile-padding-tip">ⓘ ${t('paddingInfo')}</button>
+            <span role="tooltip" id="tile-padding-tip">${t('padding')} ${p.padded.join(' × ')}</span></span>`:''}</div>`;
     }
     function editor({node,item}){
         const heading=(n,key)=>`<h3 class="tile-step"><b>${n}</b>${t(key)}</h3>`;
@@ -205,7 +204,7 @@ const tileRepairs = (() => {
                 <section class="tile-left">
                     <div class="tile-stage"><div><img alt=""><div></div></div></div>
                     <div class="tile-line">${check('grid')}${check('shade')}</div>
-                    <div class="tile-summary">${heading(3,'summary')}<div data-summary></div></div>
+                    <div class="tile-summary" data-summary></div>
                 </section>
                 <section class="tile-settings">
                     <div class="tile-line">${heading(1,'setup')}<output class="tile-total"></output></div>
