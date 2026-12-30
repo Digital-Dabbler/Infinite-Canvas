@@ -10053,6 +10053,7 @@ async function loadCanvas(options={}){
         if(legacyMigration.changed || catalogMigrated || clearedTerminalTasks || cleanedDetachedInputs || cleanedCompletedState || recoveredLoopOutputs || hiddenCompletedTimers) scheduleSave();
         reconcileLegacyVideoTailFrames();
         resumeSmartPendingTasks();
+        tileRepairs.restore();
         resumeJimengPendingNodes();
         startCanvasMetaPoll();
     } catch(e) { toast(tr('smart.toastCanvasFail')); }
@@ -13771,7 +13772,7 @@ function updateImageActionToolbar(){
             // 图层拆分节点只保留「图层拆分」入口，其余图片操作对它无意义。
             || (target && target.psdSource && action !== 'psd')
         );
-        button.disabled = !target || (action === 'upscale' && !upscaleModesAvailable());
+        button.disabled = !target || (action === 'repair' && !selectionScaleRoleAllowed()) || (action === 'upscale' && !upscaleModesAvailable());
     });
     // 「放大」下拉与主按钮同步：任一模式可用即可点；选项按各自能力单独置灰，
     // Nano Banana 3 的 8K 还要求原图本身达到 2K 档，先在面板上拦住。
@@ -15902,6 +15903,7 @@ imageActionToolbar?.addEventListener('click', event => {
     event.stopPropagation();
     const action = button.dataset.imageToolbarAction || '';
     // 带下拉的四个入口：点击只负责展开/收起菜单，不再默认执行第一项。
+    if(action === 'repair'){ imageUpscaleMenuClose(); imageMattingMenuClose(); imageRedrawMenuClose(); imageMoreMenuClose(); tileRepairs.menu(button); return; }
     if(action === 'upscale'){ imageMattingMenuClose(); imageRedrawMenuClose(); imageMoreMenuClose(); imageUpscaleMenuToggle(); return; }
     if(action === 'matting'){ imageUpscaleMenuClose(); imageRedrawMenuClose(); imageMoreMenuClose(); imageMattingMenuToggle(); return; }
     if(action === 'remove-redraw'){ imageUpscaleMenuClose(); imageMattingMenuClose(); imageMoreMenuClose(); imageRedrawMenuToggle(); return; }
@@ -17446,6 +17448,7 @@ function render(){
             ${!isEmpty && !isGroup && !isSmartPsdNode(node) && !(isSmartGenerationNode(node) && imgs.length) && !(isSmartUploadNode(node) && imgs.length) ? `<div class="floating-node-actions"><button class="mini-x node-delete" type="button" title="${escapeHtml(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button></div>` : ''}
             ${smartNodeToolbarHtml(node)}${smartGroupToolbarHtml(node)}
             ${runTimePillHtml(node)}
+            ${tileRepairs.progress(node)}
             <div class="node-body">${body}</div>
             ${isCompactMember && (isPrompt || isLoop) ? '<div class="smart-group-member-grab" title="拖动移出分组"></div>' : ''}
             <div class="node-hint">${hint}</div>

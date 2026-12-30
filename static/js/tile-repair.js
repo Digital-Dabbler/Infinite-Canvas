@@ -1,0 +1,233 @@
+/* global canvasId, nodes, canvas, tr, apiProviders, settings */
+const tileRepairs = (() => {
+    const jobs = new Map();
+    const t = key => tr('smart.repair.' + key);
+    const endpoint = '/api/canvas-tile-repairs';
+    async function api(path, data){
+        const response = await fetch(endpoint + path, {
+            signal:AbortSignal.timeout(45000),
+            ...(data ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)} : {})
+        });
+        if(!response.ok){
+            const detail = (await response.json().catch(()=>({}))).detail;
+            throw Error(response.status === 409 ? t('changed') : response.status === 422 ? t('invalid')
+                : typeof detail === 'string' ? detail : t('fail'));
+        }
+        return response.json();
+    }
+
+    function dialog(css, html){
+        const d = document.createElement('dialog');
+        d.className = 'tile-dialog ' + css;
+        d.innerHTML = html;
+        d.addEventListener('close', ()=>d.remove());
+        d.addEventListener('click', e=>{ if(e.target === d) d.close(); });
+        ['keydown','pointerdown','mousedown','wheel'].forEach(name=>d.addEventListener(name,e=>e.stopPropagation()));
+        document.body.append(d);
+        d.showModal();
+        return d;
+    }
+
+    function menu(button){
+        const source = currentImageToolbarTarget();
+        if(!source || !selectionScaleRoleAllowed()) return;
+        const d = dialog('tile-menu', `<section><button>${t('tiles')}</button><button disabled>${t('local')}</button></section>`);
+        const r = button.getBoundingClientRect();
+        d.style.left = Math.max(4, Math.min(innerWidth-d.offsetWidth-6, r.left)) + 'px';
+        d.style.top = (innerHeight-r.bottom > d.offsetHeight+8 ? r.bottom+6 : Math.max(4,r.top-d.offsetHeight-6))+'px';
+        d.querySelector('button').onclick = ()=>{ d.close(); editor(source); };
+    }
+
+    function rectangles(p, grid, shade){
+        const [w,h] = p.size, [tw,th] = p.tile;
+        const rect = (x,y,a,b,label='') => `<span class="${label ? 'tile-outline':'tile-shade'}" style="left:${100*x/w}%;top:${100*y/h}%;width:${100*Math.min(w,a)/w}%;height:${100*Math.min(h,b)/h}%">${label}</span>`;
+        const parts = [];
+        if(shade){
+            p.xs.slice(1).forEach((x,i)=>parts.push(rect(x,0,p.xs[i]+tw-x,h)));
+            p.ys.slice(1).forEach((y,i)=>parts.push(rect(0,y,w,p.ys[i]+th-y)));
+        }
+        if(grid) p.ys.forEach((y,r)=>p.xs.forEach((x,c)=>parts.push(rect(x,y,tw,th,r*p.xs.length+c+1))));
+        return parts.join('');
+    }
+
+    function editor({node,item}){
+        const number = (key,value,min,max)=>`<label>${t(key)}<input type="number" name="${key}" min="${min}" max="${max}" value="${value}" required></label>`;
+        const check = key=>`<label><input type="checkbox" name="${key}" checked> ${t(key)}</label>`;
+        const d = dialog('tile-panel', `<form>
+            <header><strong>${t('tiles')}</strong><button type="button" aria-label="${t('close')}">×</button></header>
+            <div class="tile-columns">
+                <section class="tile-left">
+                    <div class="tile-stage"><div><img alt=""><div></div></div></div>
+                    <output></output><div class="tile-line">${check('grid')}${check('shade')}</div>
+                </section>
+                <section class="tile-settings">
+                    <label>${t('model')}<select name="model" required></select></label>
+                    <label>${t('budget')}<select name="budget"><option value="0">${t('orig')}</option><option>2</option><option selected>4</option><option>8</option><option value="custom">${t('custom')}</option></select></label>
+                    <input type="number" aria-label="${t('custom')}" name="custom" min="0.1" max="32" step="0.1" value="4" disabled hidden required>
+                    <div class="tile-line">${number('width',1024,256,2048)}${number('height',1024,256,2048)}${number('overlap',128,0,2047)}</div>
+                    <label>${t('prompt')}<textarea name="prompt" required rows="4">${t('default')}</textarea></label>
+                    ${check('restore')}
+                </section>
+            </div>
+            <footer><span role="status"></span><button class="tile-primary" disabled>${t('start')}</button></footer>
+        </form>`);
+        const form = d.querySelector('form'), f = form.elements;
+        const status = d.querySelector('[role=status]'), start = d.querySelector('.tile-primary');
+        const img = d.querySelector('img'), stage = img.parentElement.parentElement;
+        img.src = item.url;
+        d.querySelector('header button').onclick = ()=>d.close();
+        const source = {canvas_id:canvasId,source_id:node.id,url:item.url};
+        const models = [];
+        let plan, body, seq=0, timer, busy=false, target;
+        function draw(){
+            if(!plan) return;
+            const [w,h] = plan.size;
+            const scale = Math.min(stage.clientWidth/w,stage.clientHeight/h);
+            img.parentElement.style.cssText = `width:${w*scale}px;height:${h*scale}px`;
+            img.nextElementSibling.innerHTML = rectangles(plan,f.grid.checked,f.shade.checked);
+        }
+        const observer = new ResizeObserver(draw);
+        observer.observe(stage);
+        d.addEventListener('close',()=>{observer.disconnect(); clearTimeout(timer); seq++;});
+        function ready(){
+            start.disabled = busy || !plan || !f.model.value || !f.prompt.value.trim();
+            if(plan) status.textContent = !f.model.value ? t('none') : plan.count+' '+t('calls');
+        }
+        function preview(){
+            const id = ++seq;
+            clearTimeout(timer);
+            plan = null;
+            f.custom.hidden = f.custom.disabled = f.budget.value !== 'custom';
+            img.nextElementSibling.innerHTML = '';
+            d.querySelector('output').textContent = '';
+            ready();
+            status.textContent = t('wait');
+            timer = setTimeout(async ()=>{
+                body = {...source,mp:Number(f.custom.disabled ? f.budget.value : f.custom.value),
+                    width:+f.width.value,height:+f.height.value,overlap:+f.overlap.value};
+                try{
+                    const p = await api('/preview',body);
+                    if(id !== seq) return;
+                    plan = p;
+                    d.querySelector('output').textContent = p.original.join(' × ')+' → '+p.size.join(' × ')+' · '+p.xs.length+' × '+p.ys.length;
+                    draw(); ready();
+                }catch(e){if(id===seq) status.textContent=e.message;}
+            },240);
+        }
+        form.oninput = e=>{
+            if(['grid','shade'].includes(e.target.name)) draw();
+            else if(['model','prompt','restore'].includes(e.target.name)) ready();
+            else preview();
+        };
+        for(const provider of apiProviders){
+            if(provider.enabled===false) continue;
+            for(const model of providerImageModels(provider.id)){
+                if(!imageModelInputSupport(provider.id,model).acceptsReference) continue;
+                const cap = imageModelCapabilityFor(provider.id,model);
+                if((cap?.fields || []).filter(v=>v.type==='IMAGE' && v.required).length>1) continue;
+                if((cap?.fields || []).some(v=>v.required && ['VIDEO','AUDIO'].includes(v.type))) continue;
+                models.push({provider_id:provider.id,model});
+                f.model.add(new Option((provider.name || provider.id)+' · '+model, String(models.length),
+                    false, settings.provider_id===provider.id && settings.model===model));
+            }
+        }
+        preview();
+        form.onsubmit = async e=>{
+            e.preventDefault();
+            if(start.disabled || !selectionScaleRoleAllowed()) return;
+            const payload = {...body,...models[Number(f.model.value)-1],version:plan.version,
+                prompt:f.prompt.value.trim(),restore:f.restore.checked};
+            busy=true; ready(); status.textContent=t('wait');
+            try{
+                if(!target){
+                    pushUndo();
+                    const r = nodeRect(node);
+                    target = createImageGenerationNode({x:r.x+r.width+180,y:r.y+100},
+                        {skipUndo:true,select:true,deferRender:true,deferSave:true,settingsMemory:false});
+                    target.title=t('tiles');
+                    addConnection(node.id,target.id,'input');
+                    render(); updateComposer(); scheduleSave();
+                }
+                if(!await saveCanvas() || !nodes.some(n=>n.id===target.id) || !d.open) throw Error(t('changed'));
+                const job = await api('',{...payload,node_id:target.id});
+                d.close(); watch(target.id,job);
+            }catch(err){
+                busy=false; ready(); status.textContent=err.message;
+                restore();
+            }
+        };
+    }
+
+    function progress(node){
+        const job = jobs.get(node.id);
+        if(!job || node.images?.length) return '';
+        const done = job.blocks.filter(b=>b.state==='done').length;
+        const unknown = job.blocks.some(b=>b.state==='unknown');
+        const failed = job.status==='failed';
+        const action = job.offline ? 'refresh' : failed ? (unknown ? 'check' : done===job.blocks.length ? 'combine' : 'again') : 'cancel';
+        const blocks = job.blocks.map((b,i)=>`<div class="tile-${b.state}">${b.url ? '<img src="'+escapeAttr(b.url)+'" alt="">' : i+1}</div>`).join('');
+        return `<div class="tile-progress">
+            <strong>${job.cancelled ? t('cancelled') : unknown ? t('unknown') : failed ? t('fail') : t('tiles')} · ${done}/${job.blocks.length}</strong>
+            <div style="grid-template-columns:repeat(${job.plan.xs.length},1fr)">${blocks}</div>
+            <section><button data-tile="${action}" ${job.cancelled ? 'disabled':''}>${t(action)}</button>
+            ${failed ? '<button data-tile="dismiss">'+t('dismiss')+'</button>':''}</section>
+        </div>`;
+    }
+
+    function update(id,job){
+        if(job) jobs.set(id,job); else jobs.delete(id);
+        const node=nodes.find(n=>n.id===id);
+        const el=document.querySelector('.image-node[data-id="'+CSS.escape(id)+'"]');
+        if(!el || !node) return;
+        el.querySelector('.tile-progress')?.remove();
+        el.insertAdjacentHTML('beforeend',progress(node));
+    }
+
+    async function watch(id,job){
+        update(id,job);
+        let failures=0;
+        while(jobs.get(id)===job && ['queued','running'].includes(job.status)){
+            await new Promise(resolve=>setTimeout(resolve,1800));
+            if(jobs.get(id)!==job || !nodes.some(n=>n.id===id)) return;
+            try{
+                const next=await api('/'+job.id);
+                if(jobs.get(id)!==job) return;
+                failures=0;
+                job=next;
+                update(id,job.status==='succeeded'||(job.cancelled && job.status==='failed') ? null : job);
+            }catch(e){
+                if(++failures>=3){update(id,{...job,offline:true});return;}
+            }
+        }
+    }
+    async function restore(){
+        if(!canvasId || !selectionScaleRoleAllowed()) return;
+        try{
+            const list = await api('?canvas_id='+encodeURIComponent(canvasId));
+            for(const [id,job] of Object.entries(list)) if(!jobs.has(id)) watch(id,job);
+        }catch(e){console.warn('Tile repair',e.message);}
+    }
+    for(const name of ['pointerdown','mousedown','click']){
+        document.addEventListener(name,async e=>{
+            if(!e.target.closest?.('.tile-progress')) return;
+            e.stopPropagation();
+            const btn=e.target.closest('[data-tile]');
+            if(name!=='click'||!btn||btn.disabled) return;
+            const id=btn.closest('.image-node').dataset.id, job=jobs.get(id);
+            const action=btn.dataset.tile;
+            if(!job) return;
+            if(action==='dismiss') return update(id,null);
+            if(action==='again' && !confirm(t('confirm'))) return;
+            btn.disabled=true;
+            try{
+                if(action==='cancel'){
+                    await api('/'+job.id+'/cancel',{});
+                }else{
+                    const next = action==='refresh' ? await api('/'+job.id) : await api('/'+job.id+'/retry',{});
+                    if(next.status==='succeeded') update(id,null); else watch(id,next);
+                }
+            }catch(err){btn.disabled=false;toast(err.message);}
+        },true);
+    }
+    return {menu,progress,restore};
+})();

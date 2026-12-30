@@ -1,0 +1,50 @@
+.tile-dialog,.tile-progress {
+    color:var(--ui-text); background:var(--ui-surface); border:1px solid var(--ui-border); border-radius:16px;
+    box-shadow:var(--ui-shadow-floating); font:14px/1.5 system-ui,sans-serif; color-scheme:inherit;
+}
+.tile-dialog { padding:0; max-height:94dvh; max-width:96vw; margin:auto; }
+.tile-dialog::backdrop { background:var(--ui-overlay-scrim) }
+.tile-dialog button,.tile-progress button {
+    border:none; border-radius:8px; padding:8px 14px; color:inherit; background:var(--ui-surface-sunken); cursor:pointer;
+}
+.tile-dialog button:disabled,.tile-progress button:disabled { opacity:.45; cursor:default }
+.tile-dialog button:hover:enabled,.tile-progress button:hover:enabled { background:var(--ui-hover) }
+.tile-menu { margin:0; position:fixed; padding:6px; border-radius:12px }
+.tile-menu::backdrop { background:transparent }
+.tile-menu button { display:block; text-align:left; width:100%; background:none }
+.tile-panel { width:940px }
+.tile-panel header,.tile-panel footer,.tile-line {
+    display:flex; align-items:center; justify-content:space-between; gap:12px;
+}
+.tile-panel header,.tile-panel footer { padding:14px 22px }
+.tile-panel header { border-bottom:1px solid var(--ui-border); font-size:17px }
+.tile-panel footer { border-top:1px solid var(--ui-border); color:var(--ui-text-muted) }
+.tile-panel button.tile-primary { background:var(--ui-action-primary); color:var(--ui-on-action-primary); flex:none; padding:10px 22px }
+.tile-panel button.tile-primary:hover:enabled { background:var(--ui-brand); color:var(--ui-on-brand) }
+.tile-columns { display:grid; grid-template-columns:minmax(0,1fr) 330px }
+.tile-settings,.tile-left { display:flex; flex-direction:column; gap:14px; padding:22px; min-width:0 }
+.tile-left { background:var(--ui-surface-sunken); text-align:center }
+.tile-left .tile-line { justify-content:center; flex-wrap:wrap }
+.tile-stage { position:relative; flex:1; min-height:220px; display:grid; place-items:center }
+.tile-stage>div { position:relative; overflow:hidden }
+.tile-stage img,.tile-progress img { width:100%; height:100%; display:block }
+.tile-outline,.tile-shade { position:absolute; box-sizing:border-box; pointer-events:none; background:color-mix(in srgb,var(--ui-warning) 35%,transparent) }
+.tile-outline { color:white; border:1px solid #fbfbfe; background:none; text-align:left; text-shadow:0 1px 3px #000; padding:3px }
+.tile-settings label { min-width:0; color:var(--ui-text) }
+.tile-settings :is(input:not([type=checkbox]),textarea,select) {
+    box-sizing:border-box; width:100%; background:var(--ui-surface-sunken); border:1px solid var(--ui-hover);
+    color:var(--ui-text); padding:9px; margin-top:5px; border-radius:7px; font:inherit;
+}
+.tile-settings textarea { resize:vertical }
+.tile-dialog input { accent-color:var(--ui-focus-ring) }
+.tile-progress { position:absolute; inset:0; z-index:12; display:flex; flex-direction:column; gap:8px; padding:12px; overflow:auto }
+.tile-progress>div { display:grid; gap:2px; min-height:45px; flex:1; grid-auto-rows:1fr }
+.tile-progress>div>div { background:var(--ui-surface-sunken); min-width:0; min-height:0; display:grid; place-items:center; overflow:hidden }
+.tile-progress>div>.tile-running { background:var(--ui-selected); color:var(--ui-success) }
+.tile-progress>div>:is(.tile-failed,.tile-unknown) { background:var(--ui-danger-subtle); color:var(--ui-danger) }
+.tile-progress section { display:flex; gap:6px }
+@media(max-width:720px) {
+    .tile-columns { display:block }
+    .tile-stage { height:28vh }
+    .tile-panel footer { position:sticky; bottom:0; background:var(--ui-surface) }
+}

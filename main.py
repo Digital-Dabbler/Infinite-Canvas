@@ -5426,6 +5426,11 @@ def recover_canvas_tasks_after_restart():
         for task in CANVAS_TASKS.values():
             if task.get("status") not in {"queued", "running"}:
                 continue
+            if task.get("type") == "tile-repair":
+                # Persist uncertainty before the normal terminal node update.
+                for block in task.get("blocks", []):
+                    if block.get("state") == "running":
+                        block["state"] = "unknown"
             recovery_available = bool(str(task.get("upstream_task_id") or "").strip())
             task.update({
                 "status": "failed",
@@ -5443,7 +5448,8 @@ def recover_canvas_tasks_after_restart():
     for task in interrupted:
         event = latest_events.get(str(task.get("usage_event_id") or ""))
         if event and event.get("status") in {"queued", "running"}:
-            finish_usage_event(event, "failed", task["error"])
+            status = "pending_verification" if task.get("type") == "tile-child" else "failed"
+            finish_usage_event(event, status, task["error"])
         # A server-managed node must never survive restart as an infinite
         # browser timer.  We deliberately do not re-submit an upstream job;
         # this terminal update removes only the exact persisted local task.
@@ -23338,7 +23344,7 @@ def online_image_request_size(payload: OnlineImageRequest):
         return snap_size_to_multiple(payload.size, 16)
     return snap_size_to_multiple(payload.size, 16)
 
-async def build_online_image_result(payload: OnlineImageRequest, api_profile_id="", user_id=""):
+async def build_online_image_result(payload: OnlineImageRequest, api_profile_id="", user_id="", *, intermediate=False):
     provider = get_api_provider(payload.provider_id, api_profile_id)
     default_model = (provider.get("image_models") or [IMAGE_MODEL])[0]
     model = selected_model(payload.model, default_model)
@@ -23378,7 +23384,8 @@ async def build_online_image_result(payload: OnlineImageRequest, api_profile_id=
         local_urls = []
         local_items = []
         for item in image_items:
-            local_url = await save_ai_image_to_output(item, prefix="online_")
+            prefix = f"repairpart_{ACTIVE_CANVAS_TASK_ID.get()}_" if intermediate else "online_"
+            local_url = await save_ai_image_to_output(item, prefix=prefix)
             if local_url:
                 local_urls.append(local_url)
                 local_items.append(image_output_meta(local_url, item))
@@ -23416,6 +23423,8 @@ async def build_online_image_result(payload: OnlineImageRequest, api_profile_id=
         "params": {"provider_id": provider["id"], "model": model, "size": request_size, "requested_size": payload.size, "aspect_ratio": payload.aspect_ratio, "resolution": payload.resolution, "quality": payload.quality, "n": count, "reference_images": refs},
         "raw_usage": usage_from_response(raw),
     }
+    if intermediate:
+        return result
     save_to_history(result)
     if GLOBAL_LOOP:
         asyncio.run_coroutine_threadsafe(manager.broadcast_new_image(result, user_id), GLOBAL_LOOP)
@@ -23505,13 +23514,14 @@ async def query_image_task(payload: ImageTaskQueryRequest, request: Request):
                         "params": {"provider_id": provider["id"]},
                         "raw": raw,
                     }
-                    save_to_history(result)
+                    if not str(ACTIVE_CANVAS_TASK_ID.get()).startswith("tile_"):
+                        save_to_history(result)
                     finish_scoped_usage_event(
                         _task_scope,
                         "succeeded",
                         raw_usage=usage_from_response(raw),
                     )
-                    if GLOBAL_LOOP:
+                    if GLOBAL_LOOP and not str(ACTIVE_CANVAS_TASK_ID.get()).startswith("tile_"):
                         asyncio.run_coroutine_threadsafe(
                             manager.broadcast_new_image(
                                 result,
@@ -23587,13 +23597,14 @@ async def query_image_task(payload: ImageTaskQueryRequest, request: Request):
             "params": {"provider_id": provider["id"]},
             "raw": raw,
         }
-        save_to_history(result)
+        if not str(ACTIVE_CANVAS_TASK_ID.get()).startswith("tile_"):
+            save_to_history(result)
         finish_scoped_usage_event(
             _task_scope,
             "succeeded",
             raw_usage=usage_from_response(raw),
         )
-        if GLOBAL_LOOP:
+        if GLOBAL_LOOP and not str(ACTIVE_CANVAS_TASK_ID.get()).startswith("tile_"):
             asyncio.run_coroutine_threadsafe(
                 manager.broadcast_new_image(
                     result,
@@ -23786,6 +23797,8 @@ async def create_canvas_image_task(payload: OnlineImageRequest, request: Request
 @app.get("/api/canvas-image-tasks/{task_id}")
 async def get_canvas_image_task(task_id: str, request: Request):
     task = canvas_task_get(task_id)
+    if task.get("type") in {"tile-repair", "tile-child"}:
+        raise HTTPException(status_code=404)
     if not task:
         raise HTTPException(status_code=404, detail="画布任务不存在或已超过保留期限")
     user = require_authenticated(request)
@@ -24089,6 +24102,8 @@ async def create_canvas_psd_task(payload: CanvasPsdRequest, request: Request):
 @app.get("/api/canvas-psd-tasks/{task_id}")
 async def get_canvas_psd_task(task_id: str, request: Request):
     task = canvas_task_get(task_id)
+    if task.get("type") in {"tile-repair", "tile-child"}:
+        raise HTTPException(status_code=404)
     if not task or str(task.get("type") or "") != "canvas-psd":
         raise HTTPException(status_code=404, detail="图层拆分任务不存在或已超过保留期限")
     user = require_authenticated(request)
@@ -24454,6 +24469,8 @@ async def create_canvas_comfy_task(payload: GenerateRequest, request: Request):
 @app.get("/api/canvas-comfy-tasks/{task_id}")
 async def get_canvas_comfy_task(task_id: str, request: Request):
     task = canvas_task_get(task_id)
+    if task.get("type") in {"tile-repair", "tile-child"}:
+        raise HTTPException(status_code=404)
     if not task:
         raise HTTPException(status_code=404, detail="ComfyUI 任务不存在或已超过保留期限")
     user = require_authenticated(request)
@@ -26140,6 +26157,8 @@ async def create_canvas_video_task(payload: CanvasVideoRequest, request: Request
 @app.get("/api/canvas-video-tasks/{task_id}")
 async def get_canvas_video_task(task_id: str, request: Request):
     task = canvas_task_get(task_id)
+    if task.get("type") in {"tile-repair", "tile-child"}:
+        raise HTTPException(status_code=404)
     if not task:
         raise HTTPException(status_code=404, detail="画布视频任务不存在或已超过保留期限")
     user = require_authenticated(request)
@@ -32397,6 +32416,9 @@ def run_workflow(name: str, payload: WorkflowRunRequest):
 from canvas_agent import register_canvas_agent
 
 register_canvas_agent(app)
+
+import canvas_tile_repair
+canvas_tile_repair.install(sys.modules[__name__])
 
 if __name__ == "__main__":
     import uvicorn
