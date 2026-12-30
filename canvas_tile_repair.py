@@ -37,6 +37,7 @@ class Submission(Source):
     node_id: str = Field(min_length=1)
     version: str
     restore: bool = True
+    tolerance: bool = False
     model: str = Field(min_length=1)
     provider_id: str = Field(min_length=1)
     prompt: str = Field(min_length=1, max_length=16000)
@@ -154,7 +155,8 @@ class Repair:
 
     def public(self, job):
         data = {k: job.get(k) for k in ('id', 'status', 'plan', 'error', 'result', 'cancelled')}
-        data['blocks'] = [{k: b[k] for k in ('state', 'url') if k in b} for b in job['blocks']]
+        data['tolerance'] = job['submission'].get('tolerance', False)
+        data['blocks'] = [{k: b[k] for k in ('state', 'url', 'actual', 'deviation') if k in b} for b in job['blocks']]
         return data
 
     async def list_jobs(self, canvas_id: str, request: Request):
@@ -199,7 +201,17 @@ class Repair:
             raise HTTPException(403, 'Profile changed')
         return await self.start(Submission(**job['submission']), request, job)
 
-    async def start(self, body, request, prior=None):
+    async def accept(self, task_id: str, request: Request):
+        job = self.owned(task_id, request)
+        if self.api.request_api_profile(request)['id'] != job['api_profile_id']:
+            raise HTTPException(403, 'Profile changed')
+        states = {b['state'] for b in job['blocks']}
+        if (job['status'] != 'failed' or job.get('cancelled') or not job['submission'].get('tolerance')
+                or 'mismatch' not in states or states - {'done', 'mismatch'}):
+            raise HTTPException(409, 'Cannot merge')
+        return await self.start(Submission(**job['submission']), request, job, accept=True)
+
+    async def start(self, body, request, prior=None, accept=False):
         a = self.api
         user = a.require_authenticated(request)
         profile = a.request_api_profile(request)
@@ -226,6 +238,12 @@ class Repair:
         tid = 'repair_' + uuid.uuid4().hex
         binding = dict(canvas_id=body.canvas_id, node_id=body.node_id, batch_id=tid, batch_index=0)
         blocks = [dict(x) for x in prior['blocks']] if prior else [dict(state='queued') for _ in range(plan['count'])]
+        if accept:
+            for block in blocks:
+                if block['state'] == 'mismatch':
+                    block.update(state='done', accepted=True)
+            if len(blocks) != plan['count'] or any(b['state'] != 'done' or not b.get('url') for b in blocks):
+                raise HTTPException(409, 'Incomplete tiles')
         job = a.canvas_task_create(dict(id=tid, type='tile-repair', canvas_binding=binding,
             user_id=user['id'], api_profile_id=profile['id'], provider_id=body.provider_id,
             model=body.model, status='queued', created_at=time.time(), updated_at=time.time(),
@@ -370,8 +388,10 @@ class Repair:
 
         def compose():
             def load(i):
-                reader = tiles.restore if 'boxes' in plan else tiles.read
-                return reader(a.local_media_path_from_url(blocks[i]['url']), plan['tile'])
+                output = a.local_media_path_from_url(blocks[i]['url'])
+                if 'boxes' in plan:
+                    return tiles.restore(output, plan['tile'], body.tolerance, blocks[i].get('accepted', False))
+                return tiles.read(output, plan['tile'])
             out = tiles.merge(plan, load)
             if body.restore and out.size != tuple(plan['original']):
                 out = out.resize(plan['original'], Image.Resampling.LANCZOS)
@@ -400,9 +420,14 @@ class Repair:
                     block.update(state='failed')
             finally:
                 if 'boxes' in plan and block['state']=='done':
-                    path_out = a.local_media_path_from_url(block['url'])
-                    if not await asyncio.to_thread(tiles.matches, path_out, plan['tile']):
-                        block.update(state='mismatch')
+                    try:
+                        path_out = a.local_media_path_from_url(block['url'])
+                        actual = await asyncio.to_thread(tiles.inspect_output, path_out)
+                        block.update(actual=actual, deviation=tiles.deviation(actual, plan['tile']))
+                        if not tiles.allowed(actual, plan['tile'], body.tolerance):
+                            block.update(state='mismatch')
+                    except (OSError, ValueError, TypeError, Image.DecompressionBombError):
+                        block.update(state='failed')
                 await asyncio.to_thread(temp.unlink, missing_ok=True)
                 save()
 
@@ -467,5 +492,6 @@ def install(api):
     api.app.post(root)(service.submit)
     api.app.get(root)(service.list_jobs)
     api.app.get(root + '/{task_id}')(service.status)
+    api.app.post(root + '/{task_id}/accept')(service.accept)
     api.app.post(root + '/{task_id}/retry')(service.retry)
     api.app.post(root + '/{task_id}/cancel')(service.cancel)

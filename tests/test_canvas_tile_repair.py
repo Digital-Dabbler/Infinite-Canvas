@@ -136,6 +136,30 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
         with Image.open(a.local_media_path_from_url(job['result']['images'][0])) as result:
             self.assertEqual(result.tobytes(),self.im.tobytes())
 
+    def test_tolerance_boundary(self):
+        import tile_repair as tiles
+        for w in (990, 1010):
+            self.assertTrue(tiles.allowed((w,1000),(1000,1000),True))
+            self.assertFalse(tiles.allowed((w,1000),(1000,1000)))
+        self.assertFalse(tiles.allowed((1011,1000),(1000,1000),True))
+
+    async def test_accept_without_regeneration(self):
+        self.cap['fields'].extend([dict(key='aspectRatio',options=['auto','16:9']),
+                                   dict(key='resolution',options=['1K'])])
+        src = self.auto_source(count=2,columns=2,resolution='1K')
+        preview = await self.service.preview(src,self.req)
+        Image.new('RGB',(512,512)).save(self.root/'wrong.png')
+        with patch.object(a,'build_online_image_result',AsyncMock(return_value={'images':['/assets/wrong.png']})) as gen:
+            job = await self.wait(await self.service.submit(Submission(**src.model_dump(),node_id='dest',
+                            prompt='test',tolerance=True,version=preview['version']),self.req))
+            self.assertTrue(all(b['deviation'] > .03 for b in job['blocks']))
+            gen.reset_mock()
+            with patch.object(a,'begin_usage_event') as usage:
+                merged = await self.wait(await self.service.accept(job['id'],self.req))
+                self.assertEqual(merged['status'],'succeeded')
+                gen.assert_not_called()
+                usage.assert_not_called()
+
     async def test_wrong_ratio_rejected(self):
         self.cap['fields'].extend([dict(key='aspectRatio',options=['auto','16:9']),
                                    dict(key='resolution',options=['1K'])])

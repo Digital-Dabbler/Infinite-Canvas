@@ -13695,6 +13695,9 @@ function imageTaskRecoverBodyHtml(node, task, layout){
     </div>`;
 }
 function failedGenerationOverlayHtml(node){
+    if(node?.lastRunError === 'Tile aspect mismatch'){
+        return `<div class="generation-failed-overlay" role="status"><i data-lucide="circle-alert"></i><span>${escapeHtml(tr('smart.repair.mismatch'))}</span></div>`;
+    }
     const error = String(node?.lastRunError || tr('smart.errRunFailed')).replace(/\s+/g, ' ').trim();
     const title = node?.backgroundRemoval ? tr('smart.removeBackgroundFailedTitle') : node?.translucentMatting ? tr('smart.translucentProductFailedTitle') : node?.erase ? (isSmartRemoveRedrawNode(node) ? tr('smart.removeRedrawFailedTitle') : tr('smart.eraseFailedTitle')) : isSmartComfyUpscaleNode(node) ? tr('smart.comfyUpscaleFailedTitle') : tr('smart.errRunFailed');
     return `<div class="generation-failed-overlay" role="status"><i data-lucide="circle-alert"></i><span>${escapeHtml(title)}</span><small title="${escapeAttr(error)}">${escapeHtml(error)}</small></div>`;

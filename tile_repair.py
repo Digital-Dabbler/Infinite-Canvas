@@ -77,23 +77,32 @@ def proportional(actual, target):
     return abs(w*th-h*tw) <= max(tw,th)
 
 
-def matches(path, target):
-    try:
-        with Image.open(path) as image:
-            actual = image.size[::-1] if image.getexif().get(274) in (5,6,7,8) else image.size
-            return proportional(actual, target)
-    except (OSError,ValueError,AttributeError,Image.DecompressionBombError):
-        return False
+def deviation(actual, target):
+    w,h = actual
+    tw,th = target
+    return abs(w*th-h*tw)/(h*tw)
 
 
-def restore(path, target):
+def allowed(actual, target, tolerance=False):
+    return proportional(actual, target) or (tolerance and deviation(actual, target) <= .01)
+
+
+def inspect_output(path):
+    with Image.open(path) as image:
+        if image.width*image.height > 48_000_000:
+            raise ValueError('Oversized image')
+        image.load()
+        return image.size[::-1] if image.getexif().get(274) in (5,6,7,8) else image.size
+
+
+def restore(path, target, tolerance=False, accepted=False):
     with Image.open(path) as src:
         if src.width*src.height > 48_000_000:
             raise ValueError('Oversized image')
         image = ImageOps.exif_transpose(src).convert('RGB')
-        if not proportional(image.size,target):
+        if not accepted and not allowed(image.size, target, tolerance):
             raise ValueError('Aspect mismatch')
-        # Account for at most one rounded pixel on the short side; never stretch.
+        # Center crop to fit without stretching.
         return ImageOps.fit(image,tuple(target),method=Image.Resampling.LANCZOS)
 
 

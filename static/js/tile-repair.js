@@ -230,6 +230,7 @@ const tileRepairs = (() => {
                     <div><span id="tile-model-label">${t('model')}</span>
                     <button type="button" class="tile-model" aria-haspopup="dialog" aria-labelledby="tile-model-label tile-model-value"><span id="tile-model-value"></span>⌄</button></div>
                     <div class="tile-generation"></div>
+                    <div class="tile-line">${check('tolerance')}<small>${t('toleranceHint')}</small></div>
                     <label>${t('prompt')}<textarea name="prompt" required rows="4">${t('default')}</textarea></label>
                 </section>
             </div>
@@ -249,7 +250,7 @@ const tileRepairs = (() => {
         let selected=initialModel(models,saved);
         const trigger=d.querySelector('.tile-model');
         const values=['percent','prompt'];
-        const flags=['grid','shade'];
+        const flags=['grid','shade','tolerance'];
         let controls, loading=0;
         if(saved){
             for(const name of values) if(typeof saved[name]==='string') f[name].value=saved[name];
@@ -371,6 +372,7 @@ const tileRepairs = (() => {
             if(e.target===f.columns || e.target===f.rows) legacyAuto=false;
             if(e.target===f.slider) f.percent.value=f.slider.value;
             if(e.target===f.percent) f.slider.value=f.percent.value;
+            if(e.target.name==='tolerance') return;
             if(['grid','shade'].includes(e.target.name)) draw();
             else if(['model','prompt','restore'].includes(e.target.name)) ready();
             else preview();
@@ -385,7 +387,7 @@ const tileRepairs = (() => {
             for(const name of values) snapshot[name]=f[name].value;
             for(const name of flags) snapshot[name]=f[name].checked;
             const payload = {...body,provider_id,model,version:plan.version,
-                prompt:f.prompt.value.trim()};
+                tolerance:f.tolerance.checked,prompt:f.prompt.value.trim()};
             busy=true; ready(); status.textContent=t('wait');
             try{
                 if(!target){
@@ -415,11 +417,15 @@ const tileRepairs = (() => {
         const unknown = job.blocks.some(b=>b.state==='unknown');
         const failed = job.status==='failed';
         const action = job.offline ? 'refresh' : failed ? (unknown ? 'check' : done===job.blocks.length ? 'combine' : 'again') : 'cancel';
+        const deviations = job.blocks.map((b,i)=>b.state==='mismatch' && b.actual
+            ? `#${i+1} · ${b.actual.join('×')} · ${(100*b.deviation).toFixed(2)}%` : '').filter(Boolean);
+        const accept = action==='again' && job.tolerance && !job.cancelled && deviations.length+done===job.blocks.length;
         const blocks = job.blocks.map((b,i)=>`<div class="tile-${b.state}">${b.url ? '<img src="'+escapeAttr(b.url)+'" alt="">' : i+1}</div>`).join('');
         return `<div class="tile-progress">
             <strong>${job.cancelled ? t('cancelled') : unknown ? t('unknown') : job.blocks.some(b=>b.state==='mismatch') ? t('mismatch') : failed ? t('fail') : t('tiles')} · ${done}/${job.blocks.length}</strong>
             <div style="grid-template-columns:repeat(${job.plan.xs.length},1fr)">${blocks}</div>
-            <section><button data-tile="${action}" ${job.cancelled ? 'disabled':''}>${t(action)}</button>
+            ${deviations.length ? `<small>${escapeHtml(job.plan.tile.join('×')+' → '+deviations.join(' / '))}</small>` : ''}
+            <section>${accept ? `<button data-tile="accept">${t('accept')}</button>` : ''}<button data-tile="${action}" ${job.cancelled ? 'disabled':''}>${t(accept?'regenerate':action)}</button>
             ${failed ? '<button data-tile="dismiss">'+t('dismiss')+'</button>':''}</section>
         </div>`;
     }
@@ -468,12 +474,13 @@ const tileRepairs = (() => {
             if(!job) return;
             if(action==='dismiss') return update(id,null);
             if(action==='again' && !confirm(t('confirm'))) return;
+            if(action==='accept' && !confirm(t(job.blocks.some(b=>b.state==='mismatch' && b.deviation>.03)?'largeCrop':'crop'))) return;
             btn.disabled=true;
             try{
                 if(action==='cancel'){
                     await api('/'+job.id+'/cancel',{});
                 }else{
-                    const next = action==='refresh' ? await api('/'+job.id) : await api('/'+job.id+'/retry',{});
+                    const next = action==='refresh' ? await api('/'+job.id) : await api('/'+job.id+(action==='accept'?'/accept':'/retry'),{});
                     if(next.status==='succeeded') update(id,null); else watch(id,next);
                 }
             }catch(err){btn.disabled=false;toast(err.message);}
