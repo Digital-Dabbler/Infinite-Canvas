@@ -53,10 +53,13 @@
 .tile-left { background:var(--ui-surface-sunken); text-align:center }
 .tile-left .tile-line { justify-content:center; flex-wrap:wrap }
 .tile-stage { position:relative; flex:1; min-height:220px; display:grid; place-items:center }
-.tile-stage>div { position:relative; overflow:hidden }
+.tile-stage>div { position:relative; overflow:hidden; background:repeating-linear-gradient(135deg,var(--ui-surface) 0 5px,var(--ui-border) 5px 8px) }
 .tile-stage img,.tile-progress img { width:100%; height:100%; display:block }
 .tile-outline,.tile-shade { position:absolute; box-sizing:border-box; pointer-events:none; background:color-mix(in srgb,var(--ui-warning) 35%,transparent) }
-.tile-outline { color:white; border:1px solid #fbfbfe; background:none; text-align:left; text-shadow:0 1px 3px #000; padding:3px }
+.tile-outline { color:white; border:1px solid #fbfbfe; background:none; text-align:left; text-shadow:0 1px 3px #000; padding:3px; pointer-events:auto; cursor:zoom-in }
+.tile-outline:is(:hover,:focus-visible) { outline:2px solid var(--ui-focus-ring); outline-offset:-2px; background:#ffffff26; z-index:1 }
+.tile-crop canvas { display:block; max-width:90vw; max-height:80dvh; object-fit:contain }
+.tile-progress>div>.tile-mismatch { outline:3px solid var(--ui-danger); outline-offset:-3px }
 .tile-settings label { min-width:0; color:var(--ui-text) }
 .tile-settings :is(input[type=number],textarea,select) {
     box-sizing:border-box; width:100%; background:var(--ui-surface-sunken); border:1px solid var(--ui-hover);
@@ -77,7 +80,8 @@
 .tile-generation span i { border:1px solid currentColor; border-radius:2px }
 .tile-generation input:checked+span { background:var(--ui-selected); color:var(--ui-success); box-shadow:inset 0 0 0 1px var(--ui-focus-ring) }
 .tile-generation input:focus-visible+span { outline:2px solid var(--ui-focus-ring) }
-.tile-overlap label:last-child { flex:none }
+.tile-overlap label { width:96px; flex:none }
+.tile-overlap input[type=range] { min-width:0; flex:1 }
 .tile-overlap input:disabled { opacity:.7 }
 @media(min-width:721px) { .tile-settings { max-height:calc(94dvh - 158px); overflow:auto } }
 .tile-dialog input { accent-color:var(--ui-focus-ring) }

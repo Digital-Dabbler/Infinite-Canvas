@@ -116,6 +116,40 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
         return Source(canvas_id=self.s.canvas_id, source_id='src', url=self.s.url,
                       provider_id='mock',model='test', **kwargs)
 
+    async def test_count_controls_layout_at_every_resolution(self):
+        self.cap['fields'].extend([dict(key='aspectRatio',options=['auto','16:9']),
+                                   dict(key='resolution',options=['1K','2K','4K'])])
+        for ratio,count in [('auto',6),('16:9',4)]:
+            plans = [await self.service.preview(self.auto_source(count=count,columns=count//2,
+                     overlap_percent=20,aspect_ratio=ratio,resolution=t),self.req) for t in ('1K','2K','4K')]
+            for p in plans:
+                self.assertEqual(p['boxes'],plans[0]['boxes'])
+                self.assertEqual(p['count'],count)
+                self.assertEqual(p['size'],list(self.im.size))
+                self.assertEqual(p['aspect_ratio'],ratio)
+        src = self.auto_source(count=4,columns=2,aspect_ratio='16:9',resolution='1K')
+        job = await self.wait(await self.service.submit(Submission(**src.model_dump(),node_id='dest',
+                            prompt='test',version=plans[0]['version']),self.req))
+        self.assertEqual(job['status'],'succeeded')
+        self.assertEqual(len(self.requests),4)
+        self.assertTrue(all(r.aspect_ratio=='16:9' and r.resolution=='1K' for r in self.requests))
+        with Image.open(a.local_media_path_from_url(job['result']['images'][0])) as result:
+            self.assertEqual(result.tobytes(),self.im.tobytes())
+
+    async def test_wrong_ratio_rejected(self):
+        self.cap['fields'].extend([dict(key='aspectRatio',options=['auto','16:9']),
+                                   dict(key='resolution',options=['1K'])])
+        src = self.auto_source(count=2,columns=2,resolution='1K')
+        preview = await self.service.preview(src,self.req)
+        Image.new('RGB',(512,512)).save(self.root/'wrong.png')
+        with patch.object(a,'build_online_image_result',AsyncMock(return_value={'images':['/assets/wrong.png']})) as gen:
+            job = await self.wait(await self.service.submit(Submission(**src.model_dump(),node_id='dest',
+                            prompt='test',version=preview['version']),self.req))
+            self.assertEqual(gen.await_args.args[0].aspect_ratio,'auto')
+        self.assertEqual(job['status'],'failed')
+        self.assertIsNone(job['result'])
+        self.assertTrue(all(b['state']=='mismatch' for b in job['blocks']))
+
     async def test_model_drives_preview_and_actual_request(self):
         self.cap['fields'].extend([
             dict(key='aspectRatio',options=['auto','1:1','16:9']),

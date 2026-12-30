@@ -55,8 +55,10 @@ assert.equal(groups.length,2);
 const models=groups.flatMap(g=>g.entries.flatMap(f=>f.items));
 models.forEach((m,i)=>m.index=i);
 assert.equal(models.length,3);
-const saved={provider_id:'runninghub',model:configured.runninghub[0],budget:'custom',custom:'3.5',
-    aspect_ratio:'3:4',resolution:'1.5K',autoOverlap:false,overlap:'64',grid:false,shade:true,restore:false,prompt:'repair'};
+const saved={provider_id:'runninghub',model:configured.runninghub[0],count:'6',columns:'3',
+    aspect_ratio:'3:4',resolution:'1.5K',percent:'20',grid:false,shade:true,prompt:'repair'};
+assert.doesNotMatch(source,/f\.(budget|custom|restore|autoOverlap)\b/);
+assert.match(source,/overlap_percent:\+f.percent.value/);
 assert.equal(ui.generationButtons('ratio',[],'auto'),'');
 assert.match(ui.generationButtons('ratio',['auto','3:4'],'auto'),/value="auto" checked/);
 assert.match(ui.generationButtons('resolution',['1K','1.5K','2K'],'1.5K'),/value="1.5K" checked/);

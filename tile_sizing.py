@@ -2,7 +2,7 @@
 import math
 import re
 
-from tile_repair import layout
+from tile_repair import grid, layout
 
 # Match the canvas SIZE_MAP for common tiers. A tier is not a pixel guarantee.
 PRESETS = {
@@ -115,6 +115,9 @@ class Sizing:
             raise ValueError('Unsupported resolution')
         if body.aspect_ratio != 'auto' and body.aspect_ratio not in self.ratios:
             raise ValueError('Unsupported aspect ratio')
+        if body.count is not None:
+            return self.grid_plan(original, body, tier)
+        # Legacy submissions keep their original layout and version on retry.
         ratios = self.ratios or (['1:1'] if self.fixed or self.sizes else RATIOS)
         candidates = []
         for ratio in ratios if body.aspect_ratio == 'auto' else [body.aspect_ratio]:
@@ -152,3 +155,31 @@ class Sizing:
         if not candidates:
             raise ValueError('No valid tile size')
         return min(candidates,key=lambda item:item[0])[1]
+
+    def grid_plan(self, original, body, tier):
+        fixed = self.sizes.get(tier) or pair(tier) or self.fixed
+        requested = body.aspect_ratio
+        ratio = tuple(map(int,requested.split(':'))) if requested!='auto' else fixed
+        p = grid(original,body.count,body.columns,body.overlap_percent,ratio)
+        w,h = p['tile']
+        effective = f'{w}:{h}' if requested=='auto' else requested
+        # The provider's output size is a request hint only. Never feed it
+        # back into the crop geometry, even when the tier changes.
+        dims,_ = self.dimensions(effective,tier)
+        if not dims or not all(dims):
+            raise ValueError('No supported output size')
+        explicit = bool(self.width and self.height and not self.has_resolution)
+        if explicit and not fixed:
+            # API adapters snap explicit pixel dimensions to multiples of 16.
+            dims = tuple(math.ceil(n/16)*16 for n in dims)
+            if any(n>float(field.get('max') or 32768) for n,field in zip(dims,(self.width,self.height))):
+                raise ValueError('Output exceeds model limits')
+        if (explicit or self.range_size) and abs(dims[0]*h-dims[1]*w)>max(w,h):
+            raise ValueError('Model cannot represent this crop ratio')
+        aspect = requested if self.send_ratio else ''
+        if self.range_size:
+            aspect = effective
+        p.update(request_size=list(dims),aspect_ratio=aspect,
+                 resolution=tier if self.has_resolution else '', explicit=explicit,
+                 ratio=requested if not fixed else f'{w//math.gcd(w,h)}:{h//math.gcd(w,h)}')
+        return p

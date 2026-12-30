@@ -24,6 +24,9 @@ class Source(BaseModel):
     model: str = ''
     aspect_ratio: str = 'auto'
     resolution: str = ''
+    count: Optional[int] = Field(default=None,ge=1,le=64)
+    columns: int = Field(default=0,ge=0,le=64)
+    overlap_percent: float = Field(default=20.0,ge=0,le=50)
     overlap: Optional[int] = Field(default=None, ge=0, le=4095)
     # Only historical repair submissions contain explicit tile dimensions.
     width: Optional[int] = Field(default=None, ge=256, le=2048)
@@ -56,7 +59,9 @@ def inspect_source(path, body, sizing=None):
             for chunk in iter(lambda: stream.read(1024*1024), b''):
                 digest.update(chunk)
         return dict(plan, version=digest.hexdigest())
-    except (ValueError, OSError, Image.DecompressionBombError):
+    except (ValueError, OSError, Image.DecompressionBombError) as exc:
+        if str(exc)=='empty_tile':
+            raise HTTPException(422,'empty_tile')
         raise HTTPException(422, 'Invalid image or tile limits (64 tiles maximum)')
 
 
@@ -66,14 +71,14 @@ def model_options(capability, plan):
     if (not images or sum(bool(f.get('required')) for f in images) > 1
             or any(f.get('required') and f.get('type') in ('VIDEO', 'AUDIO') for f in fields)):
         raise HTTPException(422, 'Model requires different inputs')
-    w, h = plan['tile']
+    w, h = plan.get('request_size',plan['tile'])
     settings = dict(size=f'{w}x{h}', model_params={})
     for f in fields:
         key = f.get('key')
         options = [str(o.get('value') if isinstance(o, dict) else o) for o in (f.get('options') or [])]
-        if key == 'resolution' and 'estimated' not in plan:
+        if key == 'resolution' and 'explicit' not in plan:
             settings['resolution'] = next((s for s in options if s.lower() == '1k'), str(f.get('default') or ''))
-        if key in ('aspectRatio', 'aspect_ratio', 'ratio') and 'estimated' not in plan:
+        if key in ('aspectRatio', 'aspect_ratio', 'ratio') and 'explicit' not in plan:
             ratios = [s for s in options if ':' in s and all(x.isdigit() and int(x) for x in s.split(':'))]
             if ratios:
                 settings['aspect_ratio'] = min(ratios, key=lambda s: abs(int(s.split(':')[0])/int(s.split(':')[1])-w/h))
@@ -83,7 +88,7 @@ def model_options(capability, plan):
             if (f.get('min') or 1) > 1 or (options and '1' not in options):
                 raise HTTPException(422, 'Model cannot return a single image')
             settings['model_params'][key] = 1
-    if 'estimated' in plan:
+    if 'explicit' in plan:
         settings['resolution'] = '__custom_dimensions__' if plan['explicit'] else plan['resolution']
         settings['aspect_ratio'] = plan['aspect_ratio']
     return settings
@@ -132,7 +137,7 @@ class Repair:
     async def preview(self, body: Source, request: Request):
         path, _ = self.source(body, request)
         sizing = None
-        if body.width is None or body.height is None or body.overlap is None:
+        if body.count is not None or body.width is None or body.height is None or body.overlap is None:
             if not body.provider_id or not body.model:
                 raise HTTPException(422, 'Model required')
             cap = await self.api.image_model_capabilities(request, body.provider_id, body.model)
@@ -200,7 +205,7 @@ class Repair:
         profile = a.request_api_profile(request)
         path, _ = self.source(body, request)
         cap = await a.image_model_capabilities(request, body.provider_id, body.model)
-        legacy = body.width is not None and body.height is not None and body.overlap is not None
+        legacy = body.count is None and body.width is not None and body.height is not None and body.overlap is not None
         sizing = None if legacy else Sizing(a, cap)
         plan = await asyncio.to_thread(inspect_source, path, body, sizing)
         if body.version != plan['version']:
@@ -320,6 +325,7 @@ class Repair:
             a.canvas_task_create(dict(id=cid, type='tile-child', status='running', created_at=time.time(),
                 updated_at=time.time(), user_id=job['user_id'], api_profile_id=job['api_profile_id'],
                 provider_id=body.provider_id, model=body.model, usage_event_id=event['id']))
+            block.pop('url',None)
             block.update(state='running', child=cid)
             save()
             result = await asyncio.wait_for(a.build_online_image_result(payload, job['api_profile_id'], job['user_id'], intermediate=True), 1800)
@@ -364,7 +370,8 @@ class Repair:
 
         def compose():
             def load(i):
-                return tiles.read(a.local_media_path_from_url(blocks[i]['url']), plan['tile'])
+                reader = tiles.restore if 'boxes' in plan else tiles.read
+                return reader(a.local_media_path_from_url(blocks[i]['url']), plan['tile'])
             out = tiles.merge(plan, load)
             if body.restore and out.size != tuple(plan['original']):
                 out = out.resize(plan['original'], Image.Resampling.LANCZOS)
@@ -392,6 +399,10 @@ class Repair:
                 if block['state'] != 'unknown':
                     block.update(state='failed')
             finally:
+                if 'boxes' in plan and block['state']=='done':
+                    path_out = a.local_media_path_from_url(block['url'])
+                    if not await asyncio.to_thread(tiles.matches, path_out, plan['tile']):
+                        block.update(state='mismatch')
                 await asyncio.to_thread(temp.unlink, missing_ok=True)
                 save()
 
@@ -400,12 +411,13 @@ class Repair:
                 a.canvas_task_update(tid, {'status': 'running'})
                 self.authorize(job, request)
                 verify = [i for i, b in enumerate(blocks) if b['state'] in ('unknown', 'running')]
-                pending = [i for i, b in enumerate(blocks) if b['state'] in ('queued', 'failed')]
+                pending = [i for i, b in enumerate(blocks) if b['state'] in ('queued', 'failed', 'mismatch')]
                 if verify:
                     # The check-status action never submits a new billable request.
                     await dispatch(verify, work, stopped)
                 elif pending and not stopped():
                     image = await asyncio.to_thread(tiles.read, path, plan['size'])
+                    image = await asyncio.to_thread(tiles.padded, image, plan)
                     if (await asyncio.to_thread(inspect_source, path, body, sizing))['version'] != body.version:
                         raise ValueError('Source changed')
                     limit = max(1, min(6, (32*1024**2) // (plan['tile'][0]*plan['tile'][1])))
@@ -414,6 +426,8 @@ class Repair:
                 if not stopped() and all(b['state'] == 'done' for b in blocks):
                     result = await asyncio.to_thread(compose)
                     self.authorize(job, request)
+                elif any(b['state']=='mismatch' for b in blocks):
+                    error = 'Tile aspect mismatch'
                 elif not error:
                     error = 'Incomplete tile repair'
         except Exception:
