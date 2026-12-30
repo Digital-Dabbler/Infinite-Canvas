@@ -644,6 +644,7 @@
         "smart.jimengUpscaleRunning": { zh: "正在放大…", en: "Upscaling…" },
         "smart.jimengUpscaleNeedImage": { zh: "请先选择要放大的图片", en: "Select an image to upscale first" },
         "smart.repair": { zh: "图片修复", en: "Repair" },
+        "smart.repairShort": { zh: "修复", en: "Repair" },
         "smart.repair.tiles": { zh: "分块修复", en: "Tile repair" },
         "smart.repair.local": { zh: "局部修复 · 即将上线", en: "Local repair · Coming soon" },
         "smart.repair.model": { zh: "修复模型", en: "Model" },

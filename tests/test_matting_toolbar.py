@@ -119,7 +119,7 @@ class MattingToolbarTests(unittest.TestCase):
         body = self.canvas_js[start:start + 1400]
         self.assertIn("closeMattingPromptPanel()", body)
         # Escape 关闭菜单与面板。
-        self.assertIn("closeSmartCanvasShortcuts(); imageMattingMenuClose(); closeMattingPromptPanel(); }", self.canvas_js)
+        self.assertRegex(self.canvas_js, r"if\(event\.key === 'Escape'\)\s*\{[^}]*imageMattingMenuClose\(\);\s*closeMattingPromptPanel\(\);")
 
     def test_panel_replaces_composer(self):
         # 打开面板时隐藏原生成面板（composer），关闭时恢复。

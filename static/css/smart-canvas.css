@@ -45,7 +45,7 @@ body.smart-canvas-panning iframe { pointer-events:none !important; }
 .smart-back:hover { transform:translateY(-1px); }
 .smart-back i { width:16px; height:16px; }
 .smart-title { position:absolute; left:22px; top:72px; z-index:10; max-width:min(420px, calc(100vw - 44px)); color:var(--muted); font-size:calc(12px * var(--canvas-font-scale, 1)); font-weight:800; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; pointer-events:none; }
-.image-action-toolbar { position:absolute; left:0; top:0; z-index:54; display:none; align-items:center; gap:2px; max-width:min(calc(100vw - 28px), 920px); height:42px; padding:4px 6px; overflow-x:auto; border:1px solid var(--line); border-radius:14px; background:color-mix(in srgb, var(--panel) 92%, transparent); box-shadow:0 16px 40px var(--shadow); backdrop-filter:blur(18px); transform:translateX(-50%); scrollbar-width:none; }
+.image-action-toolbar { position:absolute; left:0; top:0; z-index:54; display:none; align-items:center; gap:2px; width:max-content; max-width:calc(min(100%, 100vw) - 28px); height:42px; padding:4px 6px; overflow-x:auto; border:1px solid var(--line); border-radius:14px; background:color-mix(in srgb, var(--panel) 92%, transparent); box-shadow:0 16px 40px var(--shadow); backdrop-filter:blur(18px); transform:translateX(-50%); scrollbar-width:none; }
 .image-action-toolbar.open { display:flex; }
 .image-action-toolbar::-webkit-scrollbar { display:none; }
 .image-action-toolbar button { flex:0 0 auto; min-height:32px; display:inline-flex; align-items:center; gap:5px; padding:0 8px; border-radius:9px; color:var(--muted); background:transparent; font-size:calc(11px * var(--canvas-font-scale, 1)); font-weight:800; white-space:nowrap; transition:background .14s ease,color .14s ease,transform .14s ease; }
@@ -131,6 +131,8 @@ body.smart-canvas-panning iframe { pointer-events:none !important; }
 .split-results-confirm:disabled:hover { filter:none; }
 .image-action-toolbar button[hidden] { display:none !important; }
 .image-action-toolbar svg { width:15px; height:15px; }
+.image-action-toolbar [data-image-toolbar-action="edit"] svg { width:18px; height:18px; }
+.image-action-toolbar button[hidden] + .image-edit-divider { display:none; }
 /* 有下拉的按钮带一个小箭头，与纯执行按钮区分；菜单展开时箭头翻转。 */
 .image-toolbar-caret { display:inline-flex; align-items:center; justify-content:center; margin-left:-2px; color:currentColor; opacity:.5; transition:transform .16s ease, opacity .16s ease; }
 .image-toolbar-caret svg { width:12px; height:12px; stroke-width:2.4; }

@@ -7,6 +7,21 @@ const root = path.join(__dirname,'../static');
 const read = name => fs.readFileSync(path.join(root,name),'utf8');
 const html = read('smart-canvas.html');
 assert.ok(html.includes('data-image-toolbar-action="repair"'));
+const toolbar = html.split('id="imageActionToolbar"')[1].split('</div>')[0];
+const css = read('css/smart-canvas.css');
+const icons = new Set();
+for(const name of ['edit','remove-redraw','repair']){
+    const button = toolbar.split('data-image-toolbar-action="'+name+'"')[1].split('</button>')[0];
+    assert.match(button,/data-i18n-title=/);
+    const icon = button.match(/<svg[^>]*stroke="currentColor"[^>]*>.*?<\/svg>/s)[0];
+    icons.add(icon);
+    if(name==='edit') assert.doesNotMatch(button,/<span/);
+    if(name==='repair') assert.match(button,/data-i18n="smart.repairShort">修复</);
+}
+assert.equal(icons.size,3);
+assert.match(toolbar,/data-image-toolbar-action="edit"[^]*?<\/button>\s*<span class="image-action-divider image-edit-divider"/);
+assert.match(css,/button\[hidden\] \+ \.image-edit-divider \{ display:none/);
+assert.match(css,/\.image-action-toolbar \{[^}]*width:max-content;[^}]*max-width:[^;]*100vw[^;]*28px/);
 assert.ok(html.indexOf('/static/js/tile-repair.js') < html.indexOf('/static/js/smart-canvas.js'));
 const handlers = {};
 const plan = {original:[4460,2496],size:[2736,1532],tile:[1024,1024],count:6,xs:[0,896,1712],ys:[0,508]};
