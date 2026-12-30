@@ -199,8 +199,21 @@ const tileRepairs = (() => {
             <button type="button" data-axis="${name}" data-step="1" aria-label="${t('increase')} ${t(name)}">+</button></div></div>`;
         const check = key=>`<label><input type="checkbox" name="${key}" checked> ${t(key)}</label>`;
         const d = dialog('tile-panel', `<form>
-            <header><strong>${t('tiles')}</strong><button type="button" aria-label="${t('close')}">×</button></header>
-            <div class="tile-columns">
+            <header>
+                <strong id="tile-repair-title">${t('tiles')}</strong>
+                <div class="tile-modes" role="tablist" aria-label="${t('mode')}">
+                    <button type="button" role="tab" id="tile-grid-tab" aria-selected="true" aria-controls="tile-grid-panel">
+                        <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="2" width="16" height="16" rx="3"/><path d="M2 10h16M10 2v16"/></svg>
+                        ${t('gridMode')}
+                    </button>
+                    <button type="button" role="tab" aria-selected="false" disabled>
+                        <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="2" width="16" height="16" rx="3"/><path d="M2 13l9-5 7 4M11 8l2-6M7 10.2 9 18"/></svg>
+                        ${t('freeMode')}<small>${t('comingSoon')}</small>
+                    </button>
+                </div>
+                <button type="button" data-tile-close aria-label="${t('close')}">×</button>
+            </header>
+            <div class="tile-columns" id="tile-grid-panel" role="tabpanel" aria-labelledby="tile-grid-tab">
                 <section class="tile-left">
                     <div class="tile-stage"><div><img alt=""><div></div></div></div>
                     <div class="tile-line">${check('grid')}${check('shade')}</div>
@@ -226,7 +239,8 @@ const tileRepairs = (() => {
         const status = d.querySelector('[role=status]'), start = d.querySelector('.tile-primary');
         const img = d.querySelector('img'), stage = img.parentElement.parentElement;
         img.src = item.url;
-        d.querySelector('header button').onclick = ()=>d.close();
+        d.setAttribute('aria-labelledby','tile-repair-title');
+        d.querySelector('[data-tile-close]').onclick = ()=>d.close();
         const source = {canvas_id:canvasId,source_id:node.id,url:item.url};
         const key=memoryKey(), saved=previous(key);
         const groups=modelGroups();

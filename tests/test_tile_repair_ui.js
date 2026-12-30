@@ -35,6 +35,11 @@ const context = {
 const source = read('js/tile-repair.js').replace('return {menu,progress,restore};',
     'return {menu,progress,restore,rectangles,modelGroups,pickerHtml,initialModel,remember,previous,memoryKey,generationButtons,gridValues,savedGrid,summary};');
 const ui = vm.runInNewContext(source+'; tileRepairs',context);
+const modes=source.split('class="tile-modes"')[1].split('</div>')[0];
+assert.equal(modes.match(/role="tab"/g).length,2);
+assert.match(modes,/aria-selected="true" aria-controls="tile-grid-panel"/);
+assert.match(modes,/aria-selected="false" disabled>[\s\S]*t\('freeMode'\)[\s\S]*t\('comingSoon'\)/);
+assert.ok(source.includes("d.querySelector('[data-tile-close]').onclick"));
 const store = new Map();
 const configured = {
     runninghub:['gpt-image-2.5/image-to-image','gpt-image-2.5/text-to-image','nano-banana-pro/image-to-image'],

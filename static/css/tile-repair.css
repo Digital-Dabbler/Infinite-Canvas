@@ -50,6 +50,23 @@
 }
 .tile-panel header,.tile-panel footer { padding:14px 22px }
 .tile-panel header { border-bottom:1px solid var(--ui-border); font-size:17px }
+.tile-panel header strong { white-space:nowrap }
+.tile-modes { display:flex; gap:4px; margin-right:auto; padding-left:8px; font-size:13px }
+.tile-modes button { display:flex; align-items:center; gap:6px; padding:7px 11px; background:transparent; white-space:nowrap }
+.tile-modes button[aria-selected=true] { color:var(--ui-success); background:var(--ui-selected); font-weight:600 }
+.tile-modes svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linejoin:round }
+.tile-modes button:disabled { color:var(--ui-text-muted); opacity:.8 }
+.tile-modes small { padding:1px 5px; border:1px solid var(--ui-border); border-radius:5px; font-size:11px }
+@media(max-width:540px) {
+    .tile-panel header { padding:10px; gap:5px; font-size:14px }
+    .tile-modes { gap:2px; padding:0; font-size:12px }
+    .tile-modes button,.tile-panel [data-tile-close] { padding:7px 5px; gap:3px }
+    .tile-modes svg { display:none }
+}
+@media(max-width:380px) {
+    .tile-panel header { flex-wrap:wrap }
+    .tile-modes { order:1; flex-basis:100% }
+}
 .tile-panel footer { border-top:1px solid var(--ui-border); color:var(--ui-text-muted) }
 .tile-panel button.tile-primary { background:var(--ui-action-primary); color:var(--ui-on-action-primary); flex:none; padding:10px 22px }
 .tile-panel button.tile-primary:hover:enabled { background:var(--ui-brand); color:var(--ui-on-brand) }
