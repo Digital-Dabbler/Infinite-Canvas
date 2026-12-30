@@ -32,6 +32,17 @@ class CanvasBoundTaskLogTests(unittest.IsolatedAsyncioTestCase):
         main.CANVAS_TASKS.clear()
         main.CANVAS_TASKS_LOADED = False
 
+    async def test_repair_clear_only_when_error_absent(self):
+        task = dict(type="tile-repair", canvas_binding=dict(node_id="n"))
+        node = dict(id="n")
+        with patch.object(main, "canvas_task_get", return_value=task), patch.object(
+                main.manager, "broadcast_canvas_operation", new_callable=AsyncMock) as send:
+            for error in (None, "failed"):
+                if error:
+                    node["lastRunError"] = error
+                await main.broadcast_bound_canvas_node("t", {"id":"c", "nodes":[node]})
+                self.assertEqual("lastRunError" in send.await_args.args[1]["clear_fields"], not error)
+
     def tearDown(self):
         for item in reversed(self.patches):
             item.stop()

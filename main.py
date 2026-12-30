@@ -5227,6 +5227,8 @@ def register_bound_canvas_task(task, log_run=None, log_started_at=0):
                 "logRun": dict(log_run or {}),
                 "logStartedAt": int(log_started_at or now_ms()),
             })
+        if task.get("type") == "tile-repair":
+            node.pop("lastRunError", None)
         node["pendingTasks"] = pending
         node["pending"] = len(pending)
         node["running"] = False
@@ -5367,6 +5369,8 @@ async def broadcast_bound_canvas_node(task_id, canvas):
     # the reserved-field blacklist).  This is essential when the last pending
     # task is removed.
     clear_fields = [field for field in SERVER_MANAGED_TASK_TRANSIENT_NODE_FIELDS if field not in node]
+    if task.get("type") == "tile-repair" and "lastRunError" not in node:
+        clear_fields.append("lastRunError")
     await manager.broadcast_canvas_operation(
         canvas["id"],
         {
