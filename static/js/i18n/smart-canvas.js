@@ -689,7 +689,7 @@
         "smart.repair.padding": { zh: "斜纹为补边，拼接后裁掉 · 补边后", en: "Hatching marks padding removed after merging · Padded size" },
         "smart.repair.mismatch": { zh: "返回比例不符，未拼接", en: "Output aspect mismatch. Merge paused." },
         "smart.repair.tolerance": { zh: "比例容差", en: "Aspect tolerance" },
-        "smart.repair.toleranceHint": { zh: "偏差 ≤1% 自动居中裁边，超出需确认", en: "Center crop up to 1%, ask above 1%" },
+        "smart.repair.toleranceHint": { zh: "当模型生成的图片比例与分块略有不同时，自动裁掉少量边缘，避免生成成功却无法拼接。偏差超过 1% 时由你决定是否接受。", en: "If the generated image has a slightly different aspect ratio from the tile, a small amount is cropped from the edges so the tiles can still fit together. If the difference exceeds 1%, you decide whether to accept it." },
         "smart.repair.accept": { zh: "接受并拼接", en: "Accept & merge" },
         "smart.repair.regenerate": { zh: "重新生成异常块", en: "Regenerate mismatches" },
         "smart.repair.crop": { zh: "将等比缩放并居中裁边，可能影响接缝。使用现有结果拼接？不会再次生成。", en: "Center cropping may affect seams. Merge existing tiles without regenerating?" },

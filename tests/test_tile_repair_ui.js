@@ -35,6 +35,7 @@ const context = {
 const source = read('js/tile-repair.js').replace('return {menu,progress,restore};',
     'return {menu,progress,restore,rectangles,modelGroups,pickerHtml,initialModel,remember,previous,memoryKey,generationButtons,gridValues,savedGrid,summary};');
 const ui = vm.runInNewContext(source+'; tileRepairs',context);
+assert.ok(source.includes('class="tile-tolerance">${check(\'tolerance\')}<small>${t(\'toleranceHint\')}</small>'));
 const modes=source.split('class="tile-modes"')[1].split('</div>')[0];
 assert.equal(modes.match(/role="tab"/g).length,2);
 assert.match(modes,/aria-selected="true" aria-controls="tile-grid-panel"/);

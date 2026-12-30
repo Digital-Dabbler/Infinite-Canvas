@@ -85,6 +85,7 @@
 .tile-crop canvas { display:block; max-width:90vw; max-height:80dvh; object-fit:contain }
 .tile-progress>div>.tile-mismatch { outline:3px solid var(--ui-danger); outline-offset:-3px }
 .tile-settings label { min-width:0; color:var(--ui-text) }
+.tile-tolerance small { display:block; margin-top:4px; color:var(--ui-text-muted); font-size:12px; line-height:1.5; white-space:normal }
 .tile-settings :is(input[type=number],textarea,select) {
     box-sizing:border-box; width:100%; background:var(--ui-surface-sunken); border:1px solid var(--ui-hover);
     color:var(--ui-text); padding:9px; margin-top:5px; border-radius:7px; font:inherit;

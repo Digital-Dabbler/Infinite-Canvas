@@ -230,7 +230,7 @@ const tileRepairs = (() => {
                     <div><span id="tile-model-label">${t('model')}</span>
                     <button type="button" class="tile-model" aria-haspopup="dialog" aria-labelledby="tile-model-label tile-model-value"><span id="tile-model-value"></span>⌄</button></div>
                     <div class="tile-generation"></div>
-                    <div class="tile-line">${check('tolerance')}<small>${t('toleranceHint')}</small></div>
+                    <div class="tile-tolerance">${check('tolerance')}<small>${t('toleranceHint')}</small></div>
                     <label>${t('prompt')}<textarea name="prompt" required rows="4">${t('default')}</textarea></label>
                 </section>
             </div>
