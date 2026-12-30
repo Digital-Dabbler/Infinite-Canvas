@@ -33,7 +33,7 @@ const context = {
     fetch:async ()=>({ok:true,json:async()=>({target:job})})
 };
 const source = read('js/tile-repair.js').replace('return {menu,progress,restore};',
-    'return {menu,progress,restore,rectangles,modelGroups,pickerHtml,initialModel,remember,previous,memoryKey,generationButtons};');
+    'return {menu,progress,restore,rectangles,modelGroups,pickerHtml,initialModel,remember,previous,memoryKey,generationButtons,gridValues,savedGrid,summary};');
 const ui = vm.runInNewContext(source+'; tileRepairs',context);
 const store = new Map();
 const configured = {
@@ -57,6 +57,17 @@ models.forEach((m,i)=>m.index=i);
 assert.equal(models.length,3);
 const saved={provider_id:'runninghub',model:configured.runninghub[0],count:'6',columns:'3',
     aspect_ratio:'3:4',resolution:'1.5K',percent:'20',grid:false,shade:true,prompt:'repair'};
+assert.deepEqual({...ui.savedGrid(null)},{columns:3,rows:2,count:6});
+assert.deepEqual({...ui.savedGrid(saved)},{columns:3,rows:2,count:6});
+assert.deepEqual({...ui.savedGrid({...saved,columns:'0'})},{columns:0,rows:0,count:6});
+assert.deepEqual({...ui.savedGrid({columns:'2',rows:'3'})},{columns:2,rows:3,count:6});
+assert.equal(ui.gridValues(8,8).count,64);
+for(const [cols,rows] of [[1,1],[0,3],[8,9],[2.5,2],[2,NaN]]) assert.equal(ui.gridValues(cols,rows),null);
+assert.doesNotMatch(source,/name="count"|f\.count\b/);
+assert.ok(source.indexOf("heading(1,'setup')") < source.indexOf("heading(2,'perTile')"));
+assert.ok(source.indexOf("heading(2,'perTile')") < source.indexOf('id="tile-model-label"'));
+const details=ui.summary({...plan,padded:[4464,2511],tile:[2480,1395],xs:[0,1984],ys:[0,1116],ratio:'16:9'},'1K');
+for(const text of ['4460 × 2496','2480 × 1395','496 px','279 px','16:9 · 1K','4464 × 2511']) assert.ok(details.includes(text));
 assert.doesNotMatch(source,/f\.(budget|custom|restore|autoOverlap)\b/);
 assert.match(source,/overlap_percent:\+f.percent.value/);
 assert.equal(ui.generationButtons('ratio',[],'auto'),'');

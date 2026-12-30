@@ -167,29 +167,61 @@ const tileRepairs = (() => {
         });
         return `<fieldset><legend>${t(name)}</legend><div>${buttons.join('')}</div></fieldset>`;
     }
+    function gridValues(columns,rows){
+        const count=columns*rows;
+        if(!Number.isInteger(columns)||!Number.isInteger(rows)||columns<1||rows<1||count<2||count>64) return null;
+        return {columns,rows,count};
+    }
+    function savedGrid(saved){
+        const columns=Number(saved?.columns), count=Number(saved?.count);
+        const exact=gridValues(columns,Number(saved?.rows) || count/columns);
+        if(exact) return exact;
+        // Older Auto selections stored the count only. Let the server recover the layout once.
+        if(columns===0 && Number.isInteger(count) && count>=2 && count<=64) return {columns:0,rows:0,count};
+        return gridValues(3,2);
+    }
+    function summary(p,tier){
+        const overlaps=(axis,len)=>[...new Set(axis.slice(1).map((v,i)=>len+axis[i]-v))].join('/') || '0';
+        const rows=[
+            ['orig',p.original.join(' × ')],
+            ['tileSize',p.tile.join(' × ')],
+            ['overlap',t('horizontal')+' '+overlaps(p.xs,p.tile[0])+' px · '+t('vertical')+' '+overlaps(p.ys,p.tile[1])+' px'],
+            ['perTile',[p.ratio==='auto'?t('auto'):p.ratio,tier].filter(Boolean).join(' · ')],
+            ['finalSize',p.original.join(' × ')]
+        ];
+        return '<dl>'+rows.map(([key,value])=>`<dt>${t(key)}</dt><dd data-metric="${key}">${escapeHtml(value)}</dd>`).join('')+'</dl>'
+            +(p.padded.some((v,i)=>v!==p.original[i])?`<small>${t('padding')} ${p.padded.join(' × ')}</small>`:'');
+    }
     function editor({node,item}){
-        const number = (key,value,min,max)=>`<label>${t(key)}<input type="number" name="${key}" min="${min}" max="${max}" value="${value}" required></label>`;
+        const heading=(n,key)=>`<h3 class="tile-step"><b>${n}</b>${t(key)}</h3>`;
+        const stepper=name=>`<div class="tile-axis"><label for="tile-${name}">${t(name)}</label>
+            <div><button type="button" data-axis="${name}" data-step="-1" aria-label="${t('decrease')} ${t(name)}">−</button>
+            <input type="number" id="tile-${name}" name="${name}" min="1" max="64" required inputmode="numeric">
+            <button type="button" data-axis="${name}" data-step="1" aria-label="${t('increase')} ${t(name)}">+</button></div></div>`;
         const check = key=>`<label><input type="checkbox" name="${key}" checked> ${t(key)}</label>`;
         const d = dialog('tile-panel', `<form>
             <header><strong>${t('tiles')}</strong><button type="button" aria-label="${t('close')}">×</button></header>
             <div class="tile-columns">
                 <section class="tile-left">
                     <div class="tile-stage"><div><img alt=""><div></div></div></div>
-                    <output></output><div class="tile-line">${check('grid')}${check('shade')}</div>
+                    <div class="tile-line">${check('grid')}${check('shade')}</div>
+                    <div class="tile-summary">${heading(3,'summary')}<div data-summary></div></div>
                 </section>
                 <section class="tile-settings">
+                    <div class="tile-line">${heading(1,'setup')}<output class="tile-total"></output></div>
+                    <div class="tile-axes">${stepper('columns')}
+                        <button type="button" class="tile-swap" title="${t('swap')}" aria-label="${t('swap')}">⇄</button>
+                        ${stepper('rows')}</div>
+                    <div class="tile-overlap"><label>${t('percent')}<input type="number" name="percent" min="0" max="50" value="20" required></label>
+                    <input name="slider" aria-label="${t('percent')}" type="range" min="0" max="50" value="20"></div>
+                    ${heading(2,'perTile')}
                     <div><span id="tile-model-label">${t('model')}</span>
                     <button type="button" class="tile-model" aria-haspopup="dialog" aria-labelledby="tile-model-label tile-model-value"><span id="tile-model-value"></span>⌄</button></div>
-                    <div class="tile-line"><label>${t('count')}<select name="count">${Array.from({length:63},(_,i)=>`<option ${i===4?'selected':''}>${i+2}</option>`).join('')}</select></label>
-                    <label>${t('layout')}<select name="columns"></select></label></div>
-                    <div class="tile-line tile-overlap">${number('percent',20,0,50)}
-                    <input name="slider" aria-label="${t('percent')}" type="range" min="0" max="50" value="20"></div>
-                    <strong>${t('perTile')}</strong>
                     <div class="tile-generation"></div>
                     <label>${t('prompt')}<textarea name="prompt" required rows="4">${t('default')}</textarea></label>
                 </section>
             </div>
-            <footer><span role="status"></span><button class="tile-primary" disabled>${t('start')}</button></footer>
+            <footer><div><strong role="status"></strong><small>${t('mergeHint')}</small></div><button class="tile-primary" disabled>${t('start')}</button></footer>
         </form>`);
         const form = d.querySelector('form'), f = form.elements;
         const status = d.querySelector('[role=status]'), start = d.querySelector('.tile-primary');
@@ -203,20 +235,33 @@ const tileRepairs = (() => {
         models.forEach((m,i)=>{m.index=i;});
         let selected=initialModel(models,saved);
         const trigger=d.querySelector('.tile-model');
-        const values=['count','percent','prompt'];
+        const values=['percent','prompt'];
         const flags=['grid','shade'];
         let controls, loading=0;
         if(saved){
             for(const name of values) if(typeof saved[name]==='string') f[name].value=saved[name];
             for(const name of flags) if(typeof saved[name]==='boolean') f[name].checked=saved[name];
         }
-        function layouts(columns='0'){
-            const n=+f.count.value;
-            f.columns.replaceChildren(new Option(t('auto'),'0'));
-            for(let c=n;c>0;c--) if(n%c===0) f.columns.add(new Option(c+' × '+n/c,String(c)));
-            if(+columns>0 && n%columns===0) f.columns.value=columns;
+        const initial=savedGrid(saved);
+        let legacyAuto=initial.columns===0;
+        const total=d.querySelector('.tile-total'), metrics=d.querySelector('[data-summary]');
+        const axes=d.querySelector('.tile-axes');
+        function setGrid(columns,rows){
+            f.columns.value=columns || '';
+            f.rows.value=rows || '';
         }
-        layouts(saved?.columns);
+        setGrid(initial.columns,initial.rows);
+        axes.onclick=e=>{
+            const button=e.target.closest('button');
+            if(!button) return;
+            legacyAuto=false;
+            if(button.classList.contains('tile-swap')) setGrid(f.rows.value,f.columns.value);
+            else {
+                const field=f[button.dataset.axis];
+                field.value=Math.max(1,Math.min(64,+field.value + Number(button.dataset.step)));
+            }
+            preview();
+        };
         f.slider.value=f.percent.value;
         function showModel(){
             trigger.disabled=!models.length;
@@ -248,7 +293,7 @@ const tileRepairs = (() => {
         d.addEventListener('close',()=>{observer.disconnect(); clearTimeout(timer); seq++;});
         function ready(){
             start.disabled = busy || !plan || !selected || !f.prompt.value.trim();
-            if(plan) status.textContent = !selected ? t(models.length?'missing':'none') : plan.count+' '+t('calls');
+            if(plan) status.textContent = plan.count+' '+t('blocks')+' · '+t('expected')+' '+plan.count+' '+t('callUnit');
         }
         async function loadControls(){
             const token=++loading;
@@ -275,33 +320,42 @@ const tileRepairs = (() => {
             clearTimeout(timer);
             plan = null;
             img.removeAttribute('style');
+            img.parentElement.removeAttribute('style');
             img.nextElementSibling.innerHTML = '';
-            d.querySelector('output').textContent = '';
+            metrics.replaceChildren();
+            const grid=legacyAuto?initial:gridValues(+f.columns.value,+f.rows.value);
+            total.textContent=grid?grid.count+' '+t('blocks'):'—';
+            for(const btn of axes.querySelectorAll('[data-axis]')){
+                const value=+f[btn.dataset.axis].value;
+                btn.disabled=btn.dataset.step==='-1'?value<=1:value>=64;
+            }
             ready();
+            if(!grid){status.textContent=t('gridLimit');return;}
             status.textContent = selected ? t('wait') : t(models.length?'missing':'none');
             if(!controls || !selected) return;
             if(!f.percent.validity.valid){status.textContent=t('invalid');return;}
             timer = setTimeout(async ()=>{
-                body = {...source,count:+f.count.value,columns:+f.columns.value,
+                body = {...source,count:grid.count,columns:grid.columns,
                     provider_id:selected.provider_id,model:selected.model,
                     aspect_ratio:f.ratio?.value || 'auto',resolution:f.resolution?.value || controls.default,
                     overlap_percent:+f.percent.value};
                 try{
                     const p = await api('/preview',body);
                     if(id !== seq) return;
-                    plan = p;
-                    const overlaps=(axis,len)=>[...new Set(axis.slice(1).map((v,i)=>len+axis[i]-v))].join('/') || '0';
-                    const pad=p.padded.some((v,i)=>v!==p.original[i]);
-                    d.querySelector('output').textContent = t('orig')+' '+p.original.join(' × ')+' · '+p.xs.length+' × '+p.ys.length
-                        +'\n'+t('tileSize')+' '+p.tile.join(' × ')+' · '+(p.ratio==='auto'?t('auto'):p.ratio)+' '+body.resolution
-                        +'\n'+t('overlap')+' '+overlaps(p.xs,p.tile[0])+' × '+overlaps(p.ys,p.tile[1])+' px'
-                        +(pad?'\n'+t('padding')+' '+p.padded.join(' × '):'');
+                    if(legacyAuto){
+                        legacyAuto=false;
+                        setGrid(p.xs.length,p.ys.length);
+                        preview();
+                        return;
+                    }
+                    metrics.innerHTML=summary(p,body.resolution);
+                    plan=p;
                     draw(); ready();
                 }catch(e){if(id===seq) status.textContent=e.message;}
             },240);
         }
         form.oninput = e=>{
-            if(e.target===f.count) layouts();
+            if(e.target===f.columns || e.target===f.rows) legacyAuto=false;
             if(e.target===f.slider) f.percent.value=f.slider.value;
             if(e.target===f.percent) f.slider.value=f.percent.value;
             if(['grid','shade'].includes(e.target.name)) draw();
@@ -314,7 +368,7 @@ const tileRepairs = (() => {
             if(start.disabled || !selectionScaleRoleAllowed()) return;
             if(key!==memoryKey()){status.textContent=t('changed');return;}
             const {provider_id,model}=selected;
-            const snapshot={provider_id,model,columns:f.columns.value,aspect_ratio:body.aspect_ratio,resolution:body.resolution};
+            const snapshot={provider_id,model,columns:f.columns.value,rows:f.rows.value,aspect_ratio:body.aspect_ratio,resolution:body.resolution};
             for(const name of values) snapshot[name]=f[name].value;
             for(const name of flags) snapshot[name]=f[name].checked;
             const payload = {...body,provider_id,model,version:plan.version,
