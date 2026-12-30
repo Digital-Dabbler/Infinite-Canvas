@@ -131,6 +131,18 @@ const tileRepairs = (() => {
             if(option){choose(Number(option.dataset.index));d.close();}
         };
     }
+    function generationButtons(name,options,value){
+        if(!options.length) return '';
+        const buttons=options.map(v=>{
+            const ratio=name==='ratio' && /^\d+:\d+$/.test(v);
+            const [w,h]=ratio?v.split(':').map(Number):[1,1];
+            const scale=18/Math.max(w,h);
+            const shape=ratio ? `<i aria-hidden="true" style="width:${w*scale}px;height:${h*scale}px"></i>` : '';
+            return `<label><input type="radio" name="${name}" value="${escapeAttr(v)}" ${v===value?'checked':''}>
+                <span>${shape}${v==='auto'?t('auto'):escapeHtml(v)}</span></label>`;
+        });
+        return `<fieldset><legend>${t(name)}</legend><div>${buttons.join('')}</div></fieldset>`;
+    }
     function editor({node,item}){
         const number = (key,value,min,max)=>`<label>${t(key)}<input type="number" name="${key}" min="${min}" max="${max}" value="${value}" required></label>`;
         const check = key=>`<label><input type="checkbox" name="${key}" checked> ${t(key)}</label>`;
@@ -146,7 +158,8 @@ const tileRepairs = (() => {
                     <button type="button" class="tile-model" aria-haspopup="dialog" aria-labelledby="tile-model-label tile-model-value"><span id="tile-model-value"></span>⌄</button></div>
                     <label>${t('budget')}<select name="budget"><option value="0">${t('orig')}</option><option>2</option><option selected>4</option><option>8</option><option value="custom">${t('custom')}</option></select></label>
                     <input type="number" aria-label="${t('custom')}" name="custom" min="0.1" max="32" step="0.1" value="4" disabled hidden required>
-                    <div class="tile-line">${number('width',1024,256,2048)}${number('height',1024,256,2048)}${number('overlap',128,0,2047)}</div>
+                    <div class="tile-generation"></div>
+                    <div class="tile-line tile-overlap">${number('overlap',128,0,4095)}${check('autoOverlap')}</div>
                     <label>${t('prompt')}<textarea name="prompt" required rows="4">${t('default')}</textarea></label>
                     ${check('restore')}
                 </section>
@@ -165,8 +178,9 @@ const tileRepairs = (() => {
         models.forEach((m,i)=>{m.index=i;});
         let selected=initialModel(models,saved);
         const trigger=d.querySelector('.tile-model');
-        const values=['budget','custom','width','height','overlap','prompt'];
-        const flags=['grid','shade','restore'];
+        const values=['budget','custom','overlap','prompt'];
+        const flags=['grid','shade','restore','autoOverlap'];
+        let controls, loading=0;
         if(saved){
             for(const name of values) if(typeof saved[name]==='string') f[name].value=saved[name];
             for(const name of flags) if(typeof saved[name]==='boolean') f[name].checked=saved[name];
@@ -178,7 +192,7 @@ const tileRepairs = (() => {
         }
         showModel();
         trigger.onclick=()=>openPicker(trigger,groups,selected,index=>{
-            selected=models[index]; showModel(); ready();
+            selected=models[index]; showModel(); loadControls();
         });
         let plan, body, seq=0, timer, busy=false, target;
         function draw(){
@@ -195,23 +209,50 @@ const tileRepairs = (() => {
             start.disabled = busy || !plan || !selected || !f.prompt.value.trim();
             if(plan) status.textContent = !selected ? t(models.length?'missing':'none') : plan.count+' '+t('calls');
         }
+        async function loadControls(){
+            const token=++loading;
+            const group=d.querySelector('.tile-generation');
+            group.innerHTML='';
+            controls=null;
+            preview();
+            if(!selected) return;
+            const {provider_id,model}=selected;
+            try{
+                const data=await api('/options?'+new URLSearchParams({provider_id,model}));
+                if(token!==loading || !d.open) return;
+                const last=saved?.provider_id===provider_id && saved.model===model ? saved : null;
+                const ratio=data.ratios.includes(last?.aspect_ratio)?last.aspect_ratio:'auto';
+                const tier=data.resolutions.includes(last?.resolution)?last.resolution:data.default;
+                controls=data;
+                group.innerHTML=generationButtons('ratio',data.ratios.length?['auto',...data.ratios]:[],ratio)
+                    +generationButtons('resolution',data.resolutions,tier);
+                preview();
+            }catch(e){if(token===loading) status.textContent=e.message;}
+        }
         function preview(){
             const id = ++seq;
             clearTimeout(timer);
             plan = null;
             f.custom.hidden = f.custom.disabled = f.budget.value !== 'custom';
+            f.overlap.disabled=f.autoOverlap.checked;
             img.nextElementSibling.innerHTML = '';
             d.querySelector('output').textContent = '';
             ready();
-            status.textContent = t('wait');
+            status.textContent = selected ? t('wait') : t(models.length?'missing':'none');
+            if(!controls || !selected) return;
             timer = setTimeout(async ()=>{
                 body = {...source,mp:Number(f.custom.disabled ? f.budget.value : f.custom.value),
-                    width:+f.width.value,height:+f.height.value,overlap:+f.overlap.value};
+                    provider_id:selected.provider_id,model:selected.model,
+                    aspect_ratio:f.ratio?.value || 'auto',resolution:f.resolution?.value || controls.default,
+                    overlap:f.autoOverlap.checked?null:+f.overlap.value};
                 try{
                     const p = await api('/preview',body);
                     if(id !== seq) return;
                     plan = p;
-                    d.querySelector('output').textContent = p.original.join(' × ')+' → '+p.size.join(' × ')+' · '+p.xs.length+' × '+p.ys.length;
+                    if(f.autoOverlap.checked) f.overlap.value=p.overlap;
+                    d.querySelector('output').textContent = p.original.join(' × ')+' → '+p.size.join(' × ')
+                        +'\n'+t(p.estimated?'estimate':'tileSize')+' '+p.tile.join(' × ')+(p.ratio?' ('+p.ratio+')':'')
+                        +' · '+p.xs.length+' × '+p.ys.length;
                     draw(); ready();
                 }catch(e){if(id===seq) status.textContent=e.message;}
             },240);
@@ -221,13 +262,13 @@ const tileRepairs = (() => {
             else if(['model','prompt','restore'].includes(e.target.name)) ready();
             else preview();
         };
-        preview();
+        loadControls();
         form.onsubmit = async e=>{
             e.preventDefault();
             if(start.disabled || !selectionScaleRoleAllowed()) return;
             if(key!==memoryKey()){status.textContent=t('changed');return;}
             const {provider_id,model}=selected;
-            const snapshot={provider_id,model};
+            const snapshot={provider_id,model,aspect_ratio:body.aspect_ratio,resolution:body.resolution};
             for(const name of values) snapshot[name]=f[name].value;
             for(const name of flags) snapshot[name]=f[name].checked;
             const payload = {...body,provider_id,model,version:plan.version,

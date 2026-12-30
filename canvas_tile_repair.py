@@ -5,12 +5,14 @@ import os
 import time
 import uuid
 from pathlib import Path
+from typing import Optional
 
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
 from PIL import Image
 
 import tile_repair as tiles
+from tile_sizing import Sizing
 
 
 class Source(BaseModel):
@@ -18,9 +20,14 @@ class Source(BaseModel):
     source_id: str = Field(min_length=1)
     url: str = Field(min_length=1)
     mp: float = Field(default=4, ge=0, le=32)
-    width: int = Field(default=1024, ge=256, le=2048)
-    height: int = Field(default=1024, ge=256, le=2048)
-    overlap: int = Field(default=128, ge=0)
+    provider_id: str = ''
+    model: str = ''
+    aspect_ratio: str = 'auto'
+    resolution: str = ''
+    overlap: Optional[int] = Field(default=None, ge=0, le=4095)
+    # Only historical repair submissions contain explicit tile dimensions.
+    width: Optional[int] = Field(default=None, ge=256, le=2048)
+    height: Optional[int] = Field(default=None, ge=256, le=2048)
 
 
 class Submission(Source):
@@ -32,14 +39,19 @@ class Submission(Source):
     prompt: str = Field(min_length=1, max_length=16000)
 
 
-def inspect_source(path, body):
+def inspect_source(path, body, sizing=None):
     try:
         with Image.open(path) as image:
             size = image.size
             if image.getexif().get(274) in (5, 6, 7, 8):
                 size = size[::-1]
-            plan = tiles.layout(size, body.mp, body.width, body.height, body.overlap)
+            if sizing:
+                plan = sizing.plan(size,body)
+            else:
+                plan = tiles.layout(size, body.mp, body.width, body.height, body.overlap)
         digest = hashlib.sha256(repr(plan).encode())
+        if sizing:
+            digest.update(repr((body.provider_id,body.model,body.aspect_ratio,body.resolution)).encode())
         with open(path, 'rb') as stream:
             for chunk in iter(lambda: stream.read(1024*1024), b''):
                 digest.update(chunk)
@@ -59,9 +71,9 @@ def model_options(capability, plan):
     for f in fields:
         key = f.get('key')
         options = [str(o.get('value') if isinstance(o, dict) else o) for o in (f.get('options') or [])]
-        if key == 'resolution':
+        if key == 'resolution' and 'estimated' not in plan:
             settings['resolution'] = next((s for s in options if s.lower() == '1k'), str(f.get('default') or ''))
-        if key in ('aspectRatio', 'aspect_ratio', 'ratio'):
+        if key in ('aspectRatio', 'aspect_ratio', 'ratio') and 'estimated' not in plan:
             ratios = [s for s in options if ':' in s and all(x.isdigit() and int(x) for x in s.split(':'))]
             if ratios:
                 settings['aspect_ratio'] = min(ratios, key=lambda s: abs(int(s.split(':')[0])/int(s.split(':')[1])-w/h))
@@ -71,6 +83,9 @@ def model_options(capability, plan):
             if (f.get('min') or 1) > 1 or (options and '1' not in options):
                 raise HTTPException(422, 'Model cannot return a single image')
             settings['model_params'][key] = 1
+    if 'estimated' in plan:
+        settings['resolution'] = '__custom_dimensions__' if plan['explicit'] else plan['resolution']
+        settings['aspect_ratio'] = plan['aspect_ratio']
     return settings
 
 
@@ -110,9 +125,19 @@ class Repair:
             raise HTTPException(422, 'Local image required')
         return path, canvas
 
+    async def choices(self, provider_id: str, model: str, request: Request):
+        cap = await self.api.image_model_capabilities(request, provider_id, model)
+        return Sizing(self.api, cap).choices()
+
     async def preview(self, body: Source, request: Request):
         path, _ = self.source(body, request)
-        return await asyncio.to_thread(inspect_source, path, body)
+        sizing = None
+        if body.width is None or body.height is None or body.overlap is None:
+            if not body.provider_id or not body.model:
+                raise HTTPException(422, 'Model required')
+            cap = await self.api.image_model_capabilities(request, body.provider_id, body.model)
+            sizing = Sizing(self.api, cap)
+        return await asyncio.to_thread(inspect_source, path, body, sizing)
 
     def latest(self, canvas_id, user_id):
         a = self.api
@@ -174,10 +199,12 @@ class Repair:
         user = a.require_authenticated(request)
         profile = a.request_api_profile(request)
         path, _ = self.source(body, request)
-        plan = await asyncio.to_thread(inspect_source, path, body)
+        cap = await a.image_model_capabilities(request, body.provider_id, body.model)
+        legacy = body.width is not None and body.height is not None and body.overlap is not None
+        sizing = None if legacy else Sizing(a, cap)
+        plan = await asyncio.to_thread(inspect_source, path, body, sizing)
         if body.version != plan['version']:
             raise HTTPException(409, 'Preview changed')
-        cap = await a.image_model_capabilities(request, body.provider_id, body.model)
         options = model_options(cap, plan)
         provider = a.resolve_upstream_context(request, body.provider_id).provider
         await a.ensure_runninghub_prompt_capability(provider, body.model, body.prompt)
@@ -207,7 +234,7 @@ class Repair:
             a.canvas_task_update(tid, dict(status='failed', error='Binding failed'))
             raise HTTPException(409, 'Binding failed')
         self.active.add(key)
-        asyncio.create_task(self.run(job, body, path, request, options))
+        asyncio.create_task(self.run(job, body, path, request, options, sizing))
         await a.broadcast_bound_canvas_node(tid, bound)
         return self.public(job)
 
@@ -322,7 +349,7 @@ class Repair:
             a.ACTIVE_CANVAS_TASK_ID.reset(token)
             save()
 
-    async def run(self, job, body, path, request, options):
+    async def run(self, job, body, path, request, options, sizing):
         a = self.api
         tid = job['id']
         plan, blocks = job['plan'], job['blocks']
@@ -379,9 +406,10 @@ class Repair:
                     await dispatch(verify, work, stopped)
                 elif pending and not stopped():
                     image = await asyncio.to_thread(tiles.read, path, plan['size'])
-                    if (await asyncio.to_thread(inspect_source, path, body))['version'] != body.version:
+                    if (await asyncio.to_thread(inspect_source, path, body, sizing))['version'] != body.version:
                         raise ValueError('Source changed')
-                    await dispatch(pending, work, stopped)
+                    limit = max(1, min(6, (32*1024**2) // (plan['tile'][0]*plan['tile'][1])))
+                    await dispatch(pending, work, stopped, limit)
                     del image
                 if not stopped() and all(b['state'] == 'done' for b in blocks):
                     result = await asyncio.to_thread(compose)
@@ -421,6 +449,7 @@ def install(api):
     service = Repair(api)
     root = '/api/canvas-tile-repairs'
     api.app.post(root + '/preview')(service.preview)
+    api.app.get(root + '/options')(service.choices)
     api.app.post(root)(service.submit)
     api.app.get(root)(service.list_jobs)
     api.app.get(root + '/{task_id}')(service.status)

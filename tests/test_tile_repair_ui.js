@@ -33,7 +33,7 @@ const context = {
     fetch:async ()=>({ok:true,json:async()=>({target:job})})
 };
 const source = read('js/tile-repair.js').replace('return {menu,progress,restore};',
-    'return {menu,progress,restore,rectangles,modelGroups,pickerHtml,initialModel,remember,previous,memoryKey};');
+    'return {menu,progress,restore,rectangles,modelGroups,pickerHtml,initialModel,remember,previous,memoryKey,generationButtons};');
 const ui = vm.runInNewContext(source+'; tileRepairs',context);
 const store = new Map();
 const configured = {
@@ -56,7 +56,11 @@ const models=groups.flatMap(g=>g.entries.flatMap(f=>f.items));
 models.forEach((m,i)=>m.index=i);
 assert.equal(models.length,3);
 const saved={provider_id:'runninghub',model:configured.runninghub[0],budget:'custom',custom:'3.5',
-    width:'768',height:'1024',overlap:'64',grid:false,shade:true,restore:false,prompt:'repair'};
+    aspect_ratio:'3:4',resolution:'1.5K',autoOverlap:false,overlap:'64',grid:false,shade:true,restore:false,prompt:'repair'};
+assert.equal(ui.generationButtons('ratio',[],'auto'),'');
+assert.match(ui.generationButtons('ratio',['auto','3:4'],'auto'),/value="auto" checked/);
+assert.match(ui.generationButtons('resolution',['1K','1.5K','2K'],'1.5K'),/value="1.5K" checked/);
+assert.doesNotMatch(source,/f\.(width|height)\.value/);
 const selected=ui.initialModel(models,saved);
 const options=ui.pickerHtml(groups,selected);
 assert.equal((options.match(/<details open>/g)||[]).length,2);

@@ -11,6 +11,7 @@ from PIL import Image
 from fastapi import Request, HTTPException
 import main as a
 from canvas_tile_repair import Repair, Source, Submission
+from tile_sizing import Sizing
 
 
 class RepairTest(unittest.IsolatedAsyncioTestCase):
@@ -25,6 +26,7 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
         self.req.state.user = self.user
         self.running = self.peak = self.count = 0
         self.fail = False
+        self.requests = []
         self.finished = Mock()
         self.build = a.build_online_image_result
         self.cap = {'fields': [{'type':'IMAGE'}]}
@@ -35,6 +37,7 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
             return {'id':str(self.count)}
 
         async def generate(payload, profile, uid, **kwargs):
+            self.requests.append(payload)
             self.assertEqual((profile,uid), ('group','u'))
             self.running += 1
             self.peak = max(self.peak, self.running)
@@ -63,7 +66,7 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(context.stop)
         self.im = Image.effect_noise((700, 420), 40).convert('RGB')
         self.im.save(root/'src.png')
-        self.s = Source(canvas_id='c-repair', source_id='src',url='/assets/src.png', width=256,height=256,overlap=32)
+        self.s = Source(canvas_id='c-repair', source_id='src',url='/assets/src.png', width=256,height=256,overlap=32,provider_id='mock',model='test')
         a.save_canvas(dict(id=self.s.canvas_id, owner_user_id='u', editor_user_ids=['u'], sharing_version=1, ownership_state='claimed', kind='smart', title='test',
             nodes=[dict(id='src',images=[dict(url=self.s.url,kind='image')]),
                    dict(id='dest',type='smart-image-generation',images=[])],logs=[],connections=[]))
@@ -72,7 +75,7 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
     async def submit(self):
         preview = await self.service.preview(self.s,self.req)
         self.assertEqual(preview['count'],6)
-        body = Submission(**self.s.model_dump(),node_id='dest',provider_id='mock',model='test',prompt='fix',version=preview['version'])
+        body = Submission(**self.s.model_dump(),node_id='dest',prompt='fix',version=preview['version'])
         return await self.service.submit(body,self.req)
 
     async def wait(self, job):
@@ -109,12 +112,71 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.wait(job))['cancelled'])
         self.assertEqual(self.count,0)
 
+    def auto_source(self, **kwargs):
+        return Source(canvas_id=self.s.canvas_id, source_id='src', url=self.s.url,
+                      provider_id='mock',model='test', **kwargs)
+
+    async def test_model_drives_preview_and_actual_request(self):
+        self.cap['fields'].extend([
+            dict(key='aspectRatio',options=['auto','1:1','16:9']),
+            dict(key='resolution',default='1k',options=[{'value':'1k'},{'value':'2k'},{'value':'4k'}])])
+        src = self.auto_source(resolution='2k',aspect_ratio='16:9')
+        preview = await self.service.preview(src,self.req)
+        self.assertEqual(preview['tile'],[2048,1152])
+        self.assertEqual(preview['overlap'],144)
+        self.assertTrue(preview['estimated'])
+        body = Submission(**src.model_dump(),node_id='dest',prompt='fix',version=preview['version'])
+        job = await self.wait(await self.service.submit(body,self.req))
+        self.assertEqual(job['status'],'succeeded')
+        req, = self.requests
+        self.assertEqual((req.aspect_ratio,req.resolution,req.size),('16:9','2k','2048x1152'))
+        self.assertEqual(job['plan'],preview)
+
+    async def test_resolution_only_and_stale_preview(self):
+        self.cap['fields'].append(dict(key='resolution',default='1.5K',options=['1K','1.5K','2K']))
+        settings = await self.service.choices('mock','test',self.req)
+        self.assertEqual(settings,dict(ratios=[],resolutions=['1K','1.5K','2K'],default='1.5K'))
+        p = await self.service.preview(self.auto_source(),self.req)
+        self.assertEqual(p['aspect_ratio'],'')
+        self.assertEqual(p['resolution'],'1.5K')
+        self.assertEqual(max(p['tile']),1536)
+        with self.assertRaises(HTTPException):
+            await self.service.preview(self.auto_source(aspect_ratio='3:2'),self.req)
+        with self.assertRaises(HTTPException):
+            await self.service.preview(self.auto_source(resolution='4K'),self.req)
+        body = Submission(**self.auto_source(resolution='2K').model_dump(),node_id='dest',
+                          prompt='fix',version=p['version'])
+        with self.assertRaises(HTTPException) as error:
+            await self.service.submit(body,self.req)
+        self.assertEqual(error.exception.status_code,409)
+        self.assertEqual(self.count,0)
+
+    def test_auto_cost_fixed_and_custom(self):
+        def sizing(*fields):
+            return Sizing(a,dict(fields=list(fields)))
+        options = sizing(dict(key='ratio',options=['1:1','3:2','16:9']),
+                         dict(key='resolution',options=['1k','4k']))
+        p = options.plan((2556,1373),self.auto_source())
+        self.assertEqual((p['tile'],p['count'],p['overlap']),([1536,1024],4,128))
+        p = options.plan((2556,1373),self.auto_source(resolution='4k',aspect_ratio='1:1'))
+        self.assertEqual((p['tile'],p['overlap']),([4096,4096],512))
+        p = sizing(dict(key='size',options=['1024x768'])).plan((500,500),self.auto_source(overlap=77))
+        self.assertEqual((p['tile'],p['overlap'],p['estimated']),([1024,768],77,False))
+        p = sizing(dict(key='width',min=512,max=896,step=32),
+                   dict(key='height',min=512,max=896,step=32)).plan((500,500),self.auto_source(aspect_ratio='1:1'))
+        self.assertEqual(p['tile'],[896,896])
+        fixed = sizing(dict(key='width',default=1152),dict(key='height',default=768))
+        self.assertEqual(fixed.choices()['ratios'],[])
+        self.assertEqual(fixed.plan((500,500),self.auto_source())['tile'],[1152,768])
+        string_size = Sizing(a,{'display':{'size_string':{'multiple':16},'ratio_grid':['1:1']},
+            'fields':[dict(key='size',type='STRING',default='1536x1536',description='multiple of 16')]})
+        self.assertEqual(string_size.plan((500,500),self.auto_source())['tile'],[1536,1536])
+
     async def test_online_pipeline_with_stubbed_provider(self):
         self.s.width = self.s.height = 1024
         preview = await self.service.preview(self.s, self.req)
         self.assertEqual(preview['count'], 1)
-        body = Submission(**self.s.model_dump(), node_id='dest', provider_id='mock',
-                          model='test', prompt='fix', version=preview['version'])
+        body = Submission(**self.s.model_dump(), node_id='dest', prompt='fix', version=preview['version'])
         refs = []
 
         async def echo(prompt, size, quality, model, inputs, *args):

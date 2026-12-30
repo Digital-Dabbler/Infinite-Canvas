@@ -5,7 +5,7 @@ from PIL import Image, ImageOps
 
 def layout(size, mp, width, height, overlap):
     w, h = size
-    if not (256 <= min(width, height) <= max(width, height) <= 2048
+    if not (256 <= min(width, height) <= max(width, height) <= 4096
             and 0 <= overlap < min(width, height) and 0 <= mp <= 32
             and 0 < w*h <= 48_000_000 and max(size) <= 32768):
         raise ValueError("Invalid dimensions or pixel budget")

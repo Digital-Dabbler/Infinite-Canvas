@@ -58,11 +58,28 @@
 .tile-outline,.tile-shade { position:absolute; box-sizing:border-box; pointer-events:none; background:color-mix(in srgb,var(--ui-warning) 35%,transparent) }
 .tile-outline { color:white; border:1px solid #fbfbfe; background:none; text-align:left; text-shadow:0 1px 3px #000; padding:3px }
 .tile-settings label { min-width:0; color:var(--ui-text) }
-.tile-settings :is(input:not([type=checkbox]),textarea,select) {
+.tile-settings :is(input[type=number],textarea,select) {
     box-sizing:border-box; width:100%; background:var(--ui-surface-sunken); border:1px solid var(--ui-hover);
     color:var(--ui-text); padding:9px; margin-top:5px; border-radius:7px; font:inherit;
 }
 .tile-settings textarea { resize:vertical }
+.tile-left output { white-space:pre-line; line-height:1.8 }
+.tile-generation:empty { display:none }
+.tile-generation fieldset { margin:0; padding:0; border:0; min-width:0 }
+.tile-generation fieldset+fieldset { margin-top:12px }
+.tile-generation legend { padding:0 0 6px }
+.tile-generation fieldset div { display:grid; gap:4px; grid-template-columns:repeat(auto-fit,minmax(50px,1fr)) }
+.tile-generation label { position:relative; cursor:pointer }
+.tile-generation input { position:absolute; opacity:0; inset:0; width:100%; height:100%; margin:0; cursor:pointer }
+.tile-generation span { display:block; text-align:center; padding:6px 2px; font-size:12px; border-radius:6px; background:var(--ui-surface-sunken); overflow-wrap:anywhere }
+.tile-generation input:hover+span { background:var(--ui-hover) }
+.tile-generation input[name=ratio]+span { display:grid; justify-items:center; align-content:center; gap:4px; height:52px }
+.tile-generation span i { border:1px solid currentColor; border-radius:2px }
+.tile-generation input:checked+span { background:var(--ui-selected); color:var(--ui-success); box-shadow:inset 0 0 0 1px var(--ui-focus-ring) }
+.tile-generation input:focus-visible+span { outline:2px solid var(--ui-focus-ring) }
+.tile-overlap label:last-child { flex:none }
+.tile-overlap input:disabled { opacity:.7 }
+@media(min-width:721px) { .tile-settings { max-height:calc(94dvh - 158px); overflow:auto } }
 .tile-dialog input { accent-color:var(--ui-focus-ring) }
 .tile-progress { position:absolute; inset:0; z-index:12; display:flex; flex-direction:column; gap:8px; padding:12px; overflow:auto }
 .tile-progress>div { display:grid; gap:2px; min-height:45px; flex:1; grid-auto-rows:1fr }
