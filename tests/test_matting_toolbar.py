@@ -18,10 +18,15 @@ class MattingToolbarTests(unittest.TestCase):
         cls.i18n_js = (ROOT / "static" / "js" / "i18n" / "smart-canvas.js").read_text(encoding="utf-8")
 
     def test_toolbar_button_renamed_to_matting(self):
-        button = self.canvas_html[self.canvas_html.index('data-image-toolbar-action="matting"') - 120:
-                                 self.canvas_html.index('data-image-toolbar-action="matting"') + 260]
+        start = self.canvas_html.index('class="image-toolbar-remove-background"')
+        button = self.canvas_html[start:self.canvas_html.index('</button>', start)]
+        self.assertIn('data-image-toolbar-action="matting"', button)
+        self.assertIn('data-tool-name="smart.matting"', button)
+        self.assertIn('stroke="currentColor"', button)
+        self.assertIn('fill="currentColor"', button)
+        self.assertIn('class="image-toolbar-caret"', button)
+        self.assertNotIn('background-removal-mark', button)
         self.assertIn("抠图", button)
-        # 保留原 class，棋盘图标样式与 canRemoveBackground 隐藏逻辑继续生效。
         self.assertIn("image-toolbar-remove-background", button)
 
     def test_matting_menu_has_background_first_then_prompt(self):
