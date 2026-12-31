@@ -137,6 +137,28 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any('/api/canvas-tile-repairs/' in route.path and '/debug/' in route.path
                              for route in a.app.routes if hasattr(route, 'path')))
 
+    def test_local_submission_errors_are_sanitized(self):
+        for status, raw, terminal in [
+            (200, {"errorCode":"1007","message":"private content"}, True),
+            (403, {}, True), (429, {}, True), (200, {"status":"REJECTED"}, True),
+            (502, {}, False), (200, {"errorCode":"9999"}, False),
+            (200, {"status":"RUNNING","code":1007}, False),
+            (400, {"taskId":"pending"}, False),
+        ]:
+            err = a.local_repair_submission_error(status, raw)
+            self.assertEqual(err.repair_terminal, terminal)
+            self.assertNotIn("private content", err.detail)
+
+    async def test_local_no_task_id_cannot_be_reposted(self):
+        job = dict(status="failed", submission={}, plan={"local":True},
+                   api_profile_id="group",blocks=[dict(state="unknown",child="missing")])
+        self.assertFalse(self.service.public(job)["can_check"])
+        with patch.object(self.service, "owned", return_value=job), patch.object(self.service, "start") as start:
+            with self.assertRaises(HTTPException) as error:
+                await self.service.retry("old",self.req)
+            self.assertEqual(error.exception.status_code,409)
+            start.assert_not_called()
+
     async def test_local_retry_reuses_mask_and_accept_never_regenerates(self):
         m = Image.new('L',self.im.size)
         m.paste(255,(650,380,700,420))
@@ -151,10 +173,14 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
         Image.new('RGB',(128,256),'blue').save(self.root/'wrong.png')
         with patch.object(a,'provider_from_api_profile',return_value={'image_models':[local.NANO]}), \
                 patch.object(a,'build_online_image_result',side_effect=[
-                    HTTPException(400,'failed'),{'images':['/assets/wrong.png']}]) as gen:
+                    a.local_repair_submission_error(200, {'errorCode':'1007','message':'private content'}),
+                    {'images':['/assets/wrong.png']}]) as gen:
             first = await self.wait(await self.service.submit(body,self.req))
             self.assertEqual(first['status'],'failed')
+            self.assertEqual(self.service.public(first)['diagnostic'],
+                             {'issue':'invalidParams','http':200,'code':'1007'})
             second = await self.wait(await self.service.retry(first['id'],self.req))
+            self.assertNotIn('diagnostic',self.service.public(second))
             self.assertEqual(second['blocks'][0]['state'],'mismatch')
             self.assertEqual(first['local_mask'],second['local_mask'])
             final = await self.wait(await self.service.accept(second['id'],self.req))

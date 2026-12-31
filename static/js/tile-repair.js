@@ -210,16 +210,16 @@ const tileRepairs = (() => {
     }
     const nanoEdit='nano banana 3/image edit/stable-token';
     const nanoEconomy='Nano Banana 3 Edit Economy';
-    const nanoVersions=[nanoEconomy,nanoEdit];
+    const nanoVersions=[nanoEdit,nanoEconomy];
     function availableLocalModels(){
         if(!apiProviders.some(p=>p.id==='runninghub' && p.enabled!==false)) return [];
         const enabled=providerImageModels('runninghub');
         return nanoVersions.filter(id=>enabled.includes(id));
     }
     function versionButtons(models,saved){
-        const selected=models.includes(saved.model)?saved.model:models[0];
+        const selected=saved.standardDefault && models.includes(saved.model)?saved.model:models[0];
         return models.map(id=>`<label><input type="radio" name="versionModel" value="${escapeAttr(id)}" ${id===selected?'checked':''}>
-            <span>${t(id===nanoEconomy?'economy':'standard')}${id===nanoEconomy?`<b class="tile-recommended" title="${escapeAttr(tr('smart.recommended'))}">${t('badge')}</b>`:''}</span></label>`).join('');
+            <span>${t(id===nanoEconomy?'economy':'standard')}${id===nanoEdit?`<b class="tile-recommended" title="${escapeAttr(tr('smart.recommended'))}">${t('badge')}</b>`:''}</span></label>`).join('');
     }
     function localControls(saved){
         const ratios=['auto','1:1','4:3','3:4','3:2','2:3','16:9','9:16','4:5','5:4','21:9','1:4','4:1','1:8','8:1'];
@@ -670,6 +670,7 @@ const tileRepairs = (() => {
             const payload={...body,version:plan.version,tolerance:f.tolerance.checked,prompt:f.prompt.value.trim()};
             const snapshot={};
             for(const k of ['model','context','feather','aspect_ratio','resolution','thinking_level','tolerance','prompt']) snapshot[k]=payload[k];
+            snapshot.standardDefault=true;
             snapshot.fill=f.fill.checked;
             snapshot.brushSize=f.brushSize.value;
             q('.tile-settings').inert=true;
@@ -926,6 +927,9 @@ const tileRepairs = (() => {
             return `<div class="tile-progress"><strong>${t('cropTooLarge')}</strong>
                 <section><button data-tile="dismiss">${t('dismiss')}</button></section></div>`;
         }
+        const blocked=failed && unknown && job.can_check===false && !job.offline;
+        const diag=job.diagnostic;
+        const details=diag?[t(diag.issue),diag.http && 'HTTP '+diag.http,diag.code && 'RunningHub '+diag.code].filter(Boolean).join(' · '):'';
         const action = job.offline ? 'refresh' : failed ? (unknown ? 'check' : done===job.blocks.length ? 'combine' : 'again') : 'cancel';
         const deviations = job.blocks.map((b,i)=>b.state==='mismatch' && b.actual
             ? `#${i+1} · ${b.actual.join('×')} · ${(100*b.deviation).toFixed(2)}%` : '').filter(Boolean);
@@ -935,8 +939,10 @@ const tileRepairs = (() => {
         return `<div class="tile-progress">
             <strong>${job.cancelled ? t('cancelled') : unknown ? t('unknown') : job.blocks.some(b=>b.state==='mismatch') ? t('mismatch') : failed ? t('fail') : t(job.plan.local?'local':'tiles')} · ${done}/${job.blocks.length}</strong>
             <div style="grid-template-columns:repeat(${job.plan.xs.length},1fr)">${blocks}</div>
+            ${details?`<small>${escapeHtml(details)}</small>`:''}
+            ${blocked?`<small>${t('noTaskId')}</small>`:''}
             ${deviations.length ? `<small>${escapeHtml(job.plan.tile.join('×')+' → '+deviations.join(' / '))}</small>` : ''}
-            <section>${accept ? `<button data-tile="accept">${t('accept')}</button>` : ''}<button data-tile="${action}" ${job.cancelled ? 'disabled':''}>${t(actionLabel)}</button>
+            <section>${accept ? `<button data-tile="accept">${t('accept')}</button>` : ''}${blocked?'':`<button data-tile="${action}" ${job.cancelled ? 'disabled':''}>${t(actionLabel)}</button>`}
             ${failed ? '<button data-tile="dismiss">'+t('dismiss')+'</button>':''}</section>
         </div>`;
     }

@@ -18824,10 +18824,13 @@ async def wait_for_runninghub_image_task(client, provider, task_id):
             return raw
         if state == "failed":
             reason = runninghub_fail_reason(raw) or raw
-            raise HTTPException(
+            failure = HTTPException(
                 status_code=502,
                 detail=runninghub_gif_size_error_detail(reason) or f"RunningHub 任务失败：{reason}",
             )
+            failure.repair_issue = "upstreamFailed"
+            failure.repair_terminal = True
+            raise failure
         if state == "pending":
             indeterminate_count = 0
             continue
@@ -19433,6 +19436,31 @@ async def runninghub_attach_reference_mask(client, provider, body, params, refer
     return True
 
 
+def local_repair_submission_error(status, raw):
+    """Classify only explicit refusals. Never propagate vendor text into repair records."""
+    data = raw if isinstance(raw, dict) else {}
+    code = str(data.get("errorCode") or data.get("code") or "").strip()
+    state = runninghub_query_status(data).upper()
+    pending = state in RUNNINGHUB_PENDING_STATUSES | RUNNINGHUB_SUCCESS_STATUSES
+    rejected = not pending and not runninghub_extract_task_id(data) and (
+        status in {400, 401, 403, 404, 405, 413, 415, 422, 429}
+        or (200 <= status < 300 and (code == "1007" or state in {"REJECTED", "FAILED", "FAIL"}))
+    )
+    issue = "unconfirmed"
+    if rejected:
+        issue = {401: "authDenied", 403: "authDenied", 404: "endpointMissing",
+                 413: "tooLarge", 429: "rateLimited"}.get(status, "rejected")
+        if code == "1007" or status == 422:
+            issue = "invalidParams"
+    exc = HTTPException(422 if rejected else 502, "Local repair submission: " + issue)
+    exc.repair_issue = issue
+    exc.repair_terminal = rejected
+    exc.repair_http = status
+    if re.fullmatch(r"[0-9]{1,8}", code) and code not in {"0", "200"}:
+        exc.repair_code = code
+    return exc
+
+
 async def generate_runninghub_provider_image(
     prompt, size, model, reference_images=None, provider=None,
     aspect_ratio="", resolution="", quality="", model_params=None
@@ -19537,7 +19565,14 @@ async def generate_runninghub_provider_image(
         async def upload_references(force_refresh=False):
             urls = []
             for ref in refs_to_upload:
-                url = await runninghub_upload_reference(client, provider, ref, force_refresh=force_refresh)
+                try:
+                    url = await runninghub_upload_reference(client, provider, ref, force_refresh=force_refresh)
+                except Exception as cause:
+                    if not local_edit:
+                        raise
+                    failure = HTTPException(422, "Local repair image upload failed")
+                    failure.repair_issue = "inputUpload"
+                    raise failure from cause
                 if url:
                     urls.append(url)
             return urls
@@ -19556,13 +19591,15 @@ async def generate_runninghub_provider_image(
         # maskUrl 都是单张图；有遮罩时和参考图一起上传，不支持 maskUrl 的模型自动跳过。
         attached = await runninghub_attach_reference_mask(client, provider, body, params, refs_to_upload, model)
         if local_edit and (not attached or not image_urls):
-            raise HTTPException(422, "Local repair requires both image and mask")
+            failure = HTTPException(422, "Local repair requires both image and mask")
+            failure.repair_issue = "maskUpload" if image_urls else "inputUpload"
+            raise failure
         response = await client.post(endpoint, headers=runninghub_json_headers(provider), json=body)
         try:
             raw = response.json()
         except Exception:
             raw = {"message": response.text}
-        if image_urls and runninghub_reference_reupload_needed(response, raw):
+        if not local_edit and image_urls and runninghub_reference_reupload_needed(response, raw):
             image_urls = await upload_references(force_refresh=True)
             if local_edit and not image_urls:
                 raise HTTPException(422, "Local repair reference upload failed")
@@ -19572,12 +19609,17 @@ async def generate_runninghub_provider_image(
                 raw = response.json()
             except Exception:
                 raw = {"message": response.text}
-        response.raise_for_status()
+        if local_edit and response.status_code >= 400 and not runninghub_extract_task_id(raw):
+            raise local_repair_submission_error(response.status_code, raw)
+        if not local_edit or not runninghub_extract_task_id(raw):
+            response.raise_for_status()
         try:
             return runninghub_extract_image(raw), raw
         except HTTPException:
             task_id = runninghub_extract_task_id(raw)
             if not task_id:
+                if local_edit:
+                    raise local_repair_submission_error(response.status_code, raw)
                 raise HTTPException(
                     status_code=502,
                     detail=runninghub_prompt_payload_error(raw, provider, model)

@@ -122,6 +122,27 @@ class RunningHubMaskTests(unittest.TestCase):
             self.assertEqual(error.exception.status_code,422)
             post.assert_not_called()
 
+    def test_economy_repair_never_reposts_ambiguous_response(self):
+        provider = dict(id='runninghub', base_url='https://example.invalid')
+        definition = dict(endpoint='google/nano-banana-3-economy/edit', params=[
+            dict(fieldKey='imageUrls', type='IMAGE'), dict(fieldKey='maskUrl', type='IMAGE')])
+        refs = [dict(role='local-repair', url='/assets/input/image.png', mask_url='/assets/input/mask.png')]
+        for status, code, terminal in [(502, '9999', False), (200, '1007', True)]:
+            response = main.httpx.Response(status, request=main.httpx.Request('POST', 'https://example.invalid'),
+                                           json={'errorCode': code, 'message': 'image url expired private'})
+            with patch.object(main, 'runninghub_model_definition', AsyncMock(return_value=definition)), \
+                 patch.object(main, 'runninghub_upload_reference', AsyncMock(return_value='uploaded')), \
+                 patch.object(main, 'runninghub_attach_reference_mask', AsyncMock(return_value=True)), \
+                 patch.object(main, 'runninghub_json_headers', return_value={}), \
+                 patch.object(main.httpx.AsyncClient, 'post', AsyncMock(return_value=response)) as post:
+                with self.assertRaises(main.HTTPException) as caught:
+                    asyncio.run(main.generate_runninghub_provider_image(
+                        'repair', '1024x1024', 'Nano Banana 3 Edit Economy', refs, provider))
+                post.assert_awaited_once()
+                self.assertEqual(caught.exception.repair_terminal, terminal)
+                self.assertEqual(caught.exception.repair_code, code)
+                self.assertNotIn('private', str(caught.exception.detail))
+
     def test_generator_attaches_mask_before_submit(self):
         source = Path(main.__file__).read_text(encoding="utf-8")
         start = source.index("async def generate_runninghub_provider_image(")

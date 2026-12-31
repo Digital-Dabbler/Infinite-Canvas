@@ -169,6 +169,13 @@ class Repair:
         data = {k: job.get(k) for k in ('id', 'status', 'plan', 'error', 'result', 'cancelled')}
         data['tolerance'] = job['submission'].get('tolerance', False)
         data['blocks'] = [{k: b[k] for k in ('state', 'url', 'actual', 'deviation') if k in b} for b in job['blocks']]
+        if job['plan'].get('local') and job['status'] == 'failed':
+            block = job['blocks'][0]
+            if block.get('diagnostic'):
+                data['diagnostic'] = block['diagnostic']
+            if block['state'] == 'unknown':
+                child = self.api.canvas_task_get(block.get('child'))
+                data['can_check'] = bool(child and (child.get('upstream_task_id') or child.get('status') == 'succeeded'))
         return data
 
     async def list_jobs(self, canvas_id: str, request: Request):
@@ -211,6 +218,8 @@ class Repair:
             raise HTTPException(409, 'Not retryable')
         if self.api.request_api_profile(request)['id'] != job['api_profile_id']:
             raise HTTPException(403, 'Profile changed')
+        if self.public(job).get('can_check') is False:
+            raise HTTPException(409, 'No upstream task ID; do not resubmit')
         return await self.start(Submission(**job['submission']), request, job)
 
     async def accept(self, task_id: str, request: Request):
@@ -344,6 +353,8 @@ class Repair:
             a.ACTIVE_CANVAS_TASK_ID.reset(token)
         if result.get('status') == 'failed':
             block.update(state='failed')
+            if job.get('plan', {}).get('local'):
+                block['diagnostic'] = {'issue': 'upstreamFailed'}
         elif result.get('images') or result.get('image_items'):
             block.update(state='done', url=self.output(result))
             a.canvas_task_update(child['id'], dict(status='succeeded', result={'images':[block['url']]}))
@@ -374,6 +385,7 @@ class Repair:
                 updated_at=time.time(), user_id=job['user_id'], api_profile_id=job['api_profile_id'],
                 provider_id=body.provider_id, model=body.model, usage_event_id=event['id']))
             block.pop('url',None)
+            block.pop('diagnostic', None)
             block.update(state='running', child=cid)
             save()
             result = await asyncio.wait_for(a.build_online_image_result(payload, job['api_profile_id'], job['user_id'], intermediate=True), 1800)
@@ -385,6 +397,21 @@ class Repair:
             code = getattr(exc, 'status_code', 0)
             unknown = (not isinstance(exc, HTTPException) or code in (408, 502, 504)
                        or getattr(exc, 'recovery_available', False))
+            if body.region:
+                child = a.canvas_task_get(cid) or {}
+                has_id = bool(child.get('upstream_task_id') or getattr(exc, 'upstream_task_id', ''))
+                unknown = not getattr(exc, 'repair_terminal', False) and (
+                    has_id or unknown or code >= 500 or code == 409
+                )
+                issue = getattr(exc, 'repair_issue', None)
+                if not issue:
+                    issue = 'unconfirmed' if unknown else 'rejected'
+                diagnostic = {'issue': issue}
+                if getattr(exc, 'repair_http', None):
+                    diagnostic['http'] = exc.repair_http
+                if getattr(exc, 'repair_code', None):
+                    diagnostic['code'] = exc.repair_code
+                block['diagnostic'] = diagnostic
             block.update(state='unknown' if unknown else 'failed')
             if isinstance(exc, a.JimengPendingError):
                 a.capture_canvas_upstream_task(a.get_api_provider(body.provider_id, job['api_profile_id']), exc.submit_id)
@@ -397,6 +424,8 @@ class Repair:
                                                'runninghub_wallet' if wallet else 'api_key',
                                                {'use_wallet': wallet, 'model': body.model})
             reason = 'Pending verification' if unknown else 'Generation failed'
+            if body.region:
+                reason += ': ' + ' '.join(f'{k}={v}' for k, v in diagnostic.items())
             a.canvas_task_update(cid, dict(status='failed', error=reason))
             a.finish_usage_event(event, 'pending_verification' if unknown else 'failed', reason)
         finally:
