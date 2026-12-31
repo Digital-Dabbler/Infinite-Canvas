@@ -149,7 +149,7 @@ class Repair:
 
     async def preview(self, body: Source, request: Request):
         path, _ = self.source(body, request)
-        if body.region and body.model != local.NANO:
+        if body.region and body.model not in local.NANO_EDIT_MODELS:
             raise HTTPException(422, 'Unsupported local repair model')
         sizing = None
         if body.count is not None or body.width is None or body.height is None or body.overlap is None:
@@ -230,7 +230,7 @@ class Repair:
         user = a.require_authenticated(request)
         profile = a.request_api_profile(request)
         path, _ = self.source(body, request)
-        if body.region and not prior and body.model != local.NANO:
+        if body.region and not prior and body.model not in local.NANO_EDIT_MODELS:
             raise HTTPException(422, 'Unsupported local repair model')
         cap = await a.image_model_capabilities(request, body.provider_id, body.model)
         legacy = body.count is None and body.width is not None and body.height is not None and body.overlap is not None
@@ -412,7 +412,7 @@ class Repair:
         tid = job['id']
         plan, blocks = job['plan'], job['blocks']
         mask_path = Path(a.output_path_for(job['local_mask'],'input')) if body.region else None
-        output_limit = 8192**2 if body.region and body.model == local.NANO and body.resolution == '8K' else 48_000_000
+        output_limit = 8192**2 if body.region and body.model in local.NANO_EDIT_MODELS and body.resolution == '8K' else 48_000_000
         error, result = '', None
         halted = False
 
@@ -455,7 +455,7 @@ class Repair:
                     tiles.split(image, plan, i).save(temp)
                     return temp.stat().st_size
                 crop_bytes = await asyncio.to_thread(write_crop)
-                if body.region and body.model == local.NANO and crop_bytes > 15*1024**2:
+                if body.region and body.model in local.NANO_EDIT_MODELS and crop_bytes > 15*1024**2:
                     error = 'Local crop exceeds 15 MB'
                     block.update(state='failed')
                     return

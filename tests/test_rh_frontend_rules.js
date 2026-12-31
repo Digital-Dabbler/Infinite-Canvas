@@ -233,6 +233,12 @@ test('group order and newest-first sorting inside each group', () => {
 });
 
 test('nano banana 3 family, task inference and svg mode visibility', () => {
+    for(const [kind,task] of [['Edit','image-edit'],['Text-to-Image','text-to-image'],['SVG Layering','svg-layering']]){
+        const info = names.display('Nano Banana 3 '+kind+' Economy');
+        assert.strictEqual(info.family,'nano-banana-3');
+        assert.strictEqual(info.task,task);
+        assert.strictEqual(names.parse(info.id).channel,'economy');
+    }
     const t2i = names.display('nano banana 3/text to Image/stable-token');
     assert.strictEqual(t2i.family, 'nano-banana-3');
     assert.strictEqual(t2i.familyLabel, 'Nano Banana 3');

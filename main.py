@@ -19531,6 +19531,7 @@ def runninghub_is_upscale_model(model):
     return str(model or "").strip() in {
         RUNNINGHUB_UPSCALE_MODEL_JIMENG,
         RUNNINGHUB_UPSCALE_MODEL_NANO_BANANA_3,
+        "Nano Banana 3 Upscale Economy",
     }
 
 def runninghub_upscale_resolution_value(field, resolution_type):
@@ -19678,6 +19679,9 @@ async def generate_runninghub_video(payload, provider):
     image_field = runninghub_schema_field(params, "imageUrls", "image_urls", "imageUrl", "image_url", "referenceImages", "referenceImageUrls")
     video_field = runninghub_schema_field(params, "videoUrls", "video_urls", "videoUrl", "video_url", "referenceVideos", "referenceVideoUrls")
     audio_field = runninghub_schema_field(params, "audioUrls", "audio_urls", "audioUrl", "audio_url", "referenceAudios", "referenceAudioUrls")
+    if not image_field:
+        first_field = first_field or runninghub_schema_field(params, "firstImageUrl")
+        last_field = last_field or runninghub_schema_field(params, "lastImageUrl")
     if payload.images and not (first_field or last_field or image_field or image_to_video):
         raise HTTPException(status_code=400, detail="当前 RunningHub 模型是文生视频，不会使用已连接的图片。请断开图片或切换图生视频/全能参考模型。")
     if payload.videos and not video_field:
@@ -19743,7 +19747,7 @@ async def generate_runninghub_video(payload, provider):
                 body[key] = image_urls
             elif key:
                 body[key] = image_urls[0]
-            elif image_to_video and "firstFrameUrl" not in body:
+            elif image_to_video and not first_field and "firstFrameUrl" not in body:
                 body["firstFrameUrl"] = first_url
         for field, sources, media_kind in (
             (video_field, payload.videos or [], "video"),

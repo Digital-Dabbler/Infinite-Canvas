@@ -13789,7 +13789,7 @@ function updateImageActionToolbar(){
             imageUpscaleMenu.querySelectorAll('[data-upscale-mode]').forEach(option => {
                 const mode = option.dataset.upscaleMode || '';
                 option.disabled = !upscaleModeAvailable(mode)
-                    || (mode === 'nb3-8k' && !upscaleSourceReaches2k(target.item));
+                    || ((mode === 'nb3-8k' || mode === 'nb3e-8k') && !upscaleSourceReaches2k(target.item));
             });
         }
     }
@@ -13831,8 +13831,12 @@ const RUNNINGHUB_UPSCALE_MODES = {
     'nb3-2k': {model:'nano banana 3/upscale/stable-token', resolution:'2K'},
     'nb3-4k': {model:'nano banana 3/upscale/stable-token', resolution:'4K'},
     'nb3-8k': {model:'nano banana 3/upscale/stable-token', resolution:'8K'},
+    'nb3e-2k': {model:'Nano Banana 3 Upscale Economy', resolution:'2K'},
+    'nb3e-4k': {model:'Nano Banana 3 Upscale Economy', resolution:'4K'},
+    'nb3e-8k': {model:'Nano Banana 3 Upscale Economy', resolution:'8K'},
 };
 function upscaleModeAvailable(mode){
+    if(mode?.startsWith('nb3e-')) return Boolean(runningHubProvider()) && providerImageModels('runninghub').includes(RUNNINGHUB_UPSCALE_MODES[mode].model);
     if(RUNNINGHUB_UPSCALE_MODES[mode]) return Boolean(runningHubProvider());
     if(mode === 'comfy' || mode === 'vosr2') return true;
     return false;

@@ -37,7 +37,7 @@ const context = {
     fetch:async ()=>({ok:true,json:async()=>({target:job})})
 };
 const source = read('js/tile-repair.js').replace('return {menu,progress,restore};',
-    'return {menu,progress,restore,rectangles,modelGroups,pickerHtml,initialModel,remember,previous,memoryKey,generationButtons,gridValues,savedGrid,summary,maskBounds,availableLocalModels,debugHistory,colorMask,localControls};');
+    'return {menu,progress,restore,rectangles,modelGroups,pickerHtml,initialModel,remember,previous,memoryKey,generationButtons,gridValues,savedGrid,summary,maskBounds,availableLocalModels,versionButtons,debugHistory,colorMask,localControls};');
 const ui = vm.runInNewContext(source+'; tileRepairs',context);
 assert.ok(source.includes('class="tile-tolerance">${check(\'tolerance\')}<small>${t(\'toleranceHint\')}</small>'));
 const modes=source.split('class="tile-modes"')[1].split('</div>')[0];
@@ -78,6 +78,12 @@ const before=configured.runninghub;
 configured.runninghub=[...ids].reverse().concat(['gpt-image-2.5/sunburst/image-to-image/economy','nano banana 3/image edit/stable-token']);
 const nano='nano banana 3/image edit/stable-token';
 assert.deepEqual(Array.from(ui.availableLocalModels()),[nano]);
+const nanoEconomy='Nano Banana 3 Edit Economy';
+configured.runninghub.push(nanoEconomy);
+assert.deepEqual(Array.from(ui.availableLocalModels()),[nanoEconomy,nano]);
+assert.ok(ui.versionButtons([nanoEconomy,nano],{}).includes('value="'+nanoEconomy+'" checked'));
+assert.ok(ui.versionButtons([nanoEconomy,nano],{model:nano}).includes('value="'+nano+'" checked'));
+configured.runninghub.pop();
 const defaults=ui.localControls({model:ids[0],resolution:'2k',aspect_ratio:'2:1'});
 for(const v of ['auto','1K','medium']) assert.ok(defaults.includes('value="'+v+'" checked'));
 for(const v of ['1:4','4:1','1:8','8:1','8K']) assert.ok(defaults.includes('value="'+v+'"'));

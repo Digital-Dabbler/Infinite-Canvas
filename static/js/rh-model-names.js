@@ -117,7 +117,13 @@
         return '';
     }
     function splitId(id){
-        return String(id || '').trim().split('/').filter(Boolean);
+        const value = String(id || '').trim();
+        const economy = /^Nano Banana 3 (Edit|SVG Layering|Text-to-Image|Upscale) Economy$/i.exec(value);
+        if(economy){
+            const task = economy[1].toLowerCase().replace(' ', '-');
+            return ['nano banana 3', task === 'edit' ? 'image-edit' : task, 'economy'];
+        }
+        return value.split('/').filter(Boolean);
     }
     function familyMatch(id){
         const head = splitId(id)[0] || '';
@@ -162,7 +168,7 @@
                 }
             }
         }
-        if(!task) task = inferTask(id);
+        if(!task) task = / Edit$/i.test(id) ? 'image-edit' : inferTask(id);
         return { family, variant, channel, task };
     }
     // 配置名如果是原始 ID（注册表自动填充的 display_name），回退到可读名；
@@ -204,7 +210,12 @@
         const parts = parse(raw);
         if(!parts.task) parts.task = inferTask(configuredName);
         const familyLabel = match.label;
-        const tier = tierLabelOf(parts);
+        const tier = raw === 'kling-v4/long-image' ? '长图'
+            : /^MiniMax-H3-Image Highspeed /i.test(raw) ? 'H3 高速版'
+            : /^MiniMax-H3-Image /i.test(raw) ? 'H3'
+            : /^FLUX 3\.1 Image Fast /i.test(raw) ? 'Fast'
+            : raw.startsWith('muse-image-2/') ? 'Image 2'
+            : tierLabelOf(parts);
         const taskLabel = TASK_LABELS[parts.task] || '';
         // 显示名只拼 ID 里真实存在的版本号；SERIES_VERSION 仅供排序，
         // 否则 nano banana 3 会拼成「Nano Banana 33」（系列名已含 3）。

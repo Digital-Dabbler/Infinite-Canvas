@@ -42,6 +42,14 @@ class NanoBanana3RegistryTests(unittest.TestCase):
                 self.assertEqual(item["endpoint"], endpoint)
                 self.assertEqual(item["output_type"], "image")
 
+    def test_economy_routes(self):
+        for kind, route in [('Edit','edit'),('Text-to-Image','text-to-image'),('SVG Layering','svg-layering'),('Upscale','upsample')]:
+            model = self.registry[f'Nano Banana 3 {kind} Economy']
+            self.assertEqual(model['endpoint'], 'google/nano-banana-3-economy/' + route)
+        fields = {p['fieldKey'] for p in self.registry['Nano Banana 3 Edit Economy']['params']}
+        self.assertTrue({'imageUrls','maskUrl','aspectRatio','resolution'} <= fields)
+        self.assertTrue(main.runninghub_is_upscale_model('Nano Banana 3 Upscale Economy'))
+
     def test_text_to_image_params(self):
         cap = main.public_runninghub_model_capabilities(
             self.registry["nano banana 3/text to Image/stable-token"], provider={}

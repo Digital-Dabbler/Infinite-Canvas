@@ -209,15 +209,23 @@ const tileRepairs = (() => {
             <span role="tooltip" id="tile-padding-tip">${t('padding')} ${p.padded.join(' × ')}</span></span>`:''}</div>`;
     }
     const nanoEdit='nano banana 3/image edit/stable-token';
+    const nanoEconomy='Nano Banana 3 Edit Economy';
+    const nanoVersions=[nanoEconomy,nanoEdit];
     function availableLocalModels(){
         if(!apiProviders.some(p=>p.id==='runninghub' && p.enabled!==false)) return [];
-        return providerImageModels('runninghub').includes(nanoEdit)?[nanoEdit]:[];
+        const enabled=providerImageModels('runninghub');
+        return nanoVersions.filter(id=>enabled.includes(id));
+    }
+    function versionButtons(models,saved){
+        const selected=models.includes(saved.model)?saved.model:models[0];
+        return models.map(id=>`<label><input type="radio" name="versionModel" value="${escapeAttr(id)}" ${id===selected?'checked':''}>
+            <span>${t(id===nanoEconomy?'economy':'standard')}${id===nanoEconomy?`<b class="tile-recommended" title="${escapeAttr(tr('smart.recommended'))}">${t('badge')}</b>`:''}</span></label>`).join('');
     }
     function localControls(saved){
         const ratios=['auto','1:1','4:3','3:4','3:2','2:3','16:9','9:16','4:5','5:4','21:9','1:4','4:1','1:8','8:1'];
         const tiers=['1K','2K','4K','8K'], levels=['minimal','medium','high'];
         return generationButtons('ratio',ratios,ratios.includes(saved.aspect_ratio)?saved.aspect_ratio:'auto')
-            +generationButtons('resolution',tiers,saved.model===nanoEdit && tiers.includes(saved.resolution)?saved.resolution:'1K')
+            +generationButtons('resolution',tiers,nanoVersions.includes(saved.model) && tiers.includes(saved.resolution)?saved.resolution:'1K')
             +generationButtons('thinking_level',levels,levels.includes(saved.thinking_level)?saved.thinking_level:'medium');
     }
     function colorMask(data,blackWhite){
@@ -302,9 +310,9 @@ const tileRepairs = (() => {
                     const c=view.getContext('2d');
                     c.drawImage(images.mask,0,0,view.width,view.height);
                     const pixels=c.getImageData(0,0,view.width,view.height);
-                    colorMask(pixels.data,info.params.model===nanoEdit);
+                    colorMask(pixels.data,nanoVersions.includes(info.params.model));
                     c.putImageData(pixels,0,0);
-                    if(info.params.model!==nanoEdit) d.querySelector('small').textContent=t('inspectAlpha');
+                    if(!nanoVersions.includes(info.params.model)) d.querySelector('small').textContent=t('inspectAlpha');
                     c.globalCompositeOperation='destination-over';c.drawImage(images.input,0,0,view.width,view.height);
                     append('overlay',view);
                 }
@@ -338,7 +346,8 @@ const tileRepairs = (() => {
                     <small>${t('localHint')}</small>
                     <h3 class="tile-step"><b>2</b>${t('localParams')}</h3>
                     <div class="tile-line"><span>${t('model')}</span><strong>${t('nanoEdit')}</strong></div>
-                    <div class="tile-generation"></div>
+                    <div class="tile-generation local-versions" role="radiogroup" aria-label="${t('model')}">${versionButtons(models,saved)}</div>
+                    <div class="tile-generation local-generation"></div>
                     <div class="tile-tolerance"><label><input type="checkbox" name="tolerance" checked> ${t('tolerance')}</label><small>${t('toleranceHint')}</small></div>
                     <h3 class="tile-step"><b>3</b><label for="local-prompt">${t('prompt')}</label></h3>
                     <textarea id="local-prompt" name="prompt" required minlength="2" maxlength="16000" rows="5"></textarea>
@@ -361,7 +370,7 @@ const tileRepairs = (() => {
         for(const k of ['context','feather','brushSize']) if(saved[k]!=null) f[k].value=saved[k];
         f.prompt.value=saved.prompt || t('localPrompt');
         f.tolerance.checked=saved.tolerance!==false;
-        q('.tile-generation').innerHTML=localControls(saved);
+        q('.local-generation').innerHTML=localControls(saved);
         function sliders(){
             for(const output of d.querySelectorAll('[data-unit]')) output.value=output.previousElementSibling.value+output.dataset.unit;
         }
@@ -389,7 +398,7 @@ const tileRepairs = (() => {
             plan=null; frame.hidden=true; metrics.textContent=''; ready();
             if(!loaded || !bounds){status.textContent=t(loaded?'paintFirst':'wait');draw();return;}
             status.textContent=t('wait');
-            body={canvas_id:canvasId,source_id:node.id,url:item.url,provider_id:'runninghub',model:nanoEdit,thinking_level:f.thinking_level.value,
+            body={canvas_id:canvasId,source_id:node.id,url:item.url,provider_id:'runninghub',model:f.versionModel.value,thinking_level:f.thinking_level.value,
                 region:bounds,context:+f.context.value,feather:+f.feather.value,aspect_ratio:f.ratio.value,resolution:f.resolution.value};
             timer=setTimeout(async()=>{
                 try{

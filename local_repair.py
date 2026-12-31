@@ -6,6 +6,8 @@ import math
 from PIL import Image, ImageChops, ImageOps
 
 NANO = 'nano banana 3/image edit/stable-token'
+NANO_ECONOMY = 'Nano Banana 3 Edit Economy'
+NANO_EDIT_MODELS = (NANO_ECONOMY, NANO)
 NANO_RATIOS = ('1:1','1:4','4:1','1:8','8:1','2:3','3:2','3:4','4:3','4:5','5:4','9:16','16:9','21:9')
 # Preserve old geometry and version signatures for in-flight GPT repairs only.
 LEGACY_MODELS = tuple(f'gpt-image-{version}/{variant}/image-to-image/stable-token'
@@ -20,7 +22,7 @@ def parts(ratio):
 
 
 def plan(size, body):
-    nano = body.model == NANO
+    nano = body.model in NANO_EDIT_MODELS
     if body.provider_id != 'runninghub' or not (nano or body.model in LEGACY_MODELS):
         raise ValueError('Unsupported mask model')
     tiers = ('1K','2K','4K','8K') if nano else ('1k','2k','4k')

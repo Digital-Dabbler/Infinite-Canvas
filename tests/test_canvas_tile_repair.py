@@ -141,7 +141,7 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
         buf=io.BytesIO()
         mask.save(buf,'PNG')
         src=Source(canvas_id=self.s.canvas_id,source_id='src',url=self.s.url,
-                   region=mask.getbbox(),provider_id='runninghub',model=local.NANO,
+                   region=mask.getbbox(),provider_id='runninghub',model=local.NANO_ECONOMY,
                    resolution='1K',aspect_ratio='1:1')
         preview=await self.service.preview(src,self.req)
         x,y,w,h=preview['boxes'][0]
@@ -156,7 +156,7 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
                                                       [req.reference_images[0].model_dump()],req.model)
             Image.new('RGB',(512,512),'blue').save(self.root/'generated.png')
             return {'images':['/assets/generated.png']}
-        with patch.object(a,'provider_from_api_profile',return_value={'image_models':[local.NANO]}), \
+        with patch.object(a,'provider_from_api_profile',return_value={'image_models':[local.NANO_ECONOMY]}), \
                 patch.object(a,'OUTPUT_DIR',str(self.root)), \
                 patch.object(a,'runninghub_upload_reference',AsyncMock(return_value='https://private/mask')), \
                 patch.object(a,'build_online_image_result',side_effect=fake):
