@@ -475,9 +475,17 @@ const tileRepairs = (() => {
             cursor.hidden=true;
             draw();
         }
+        stage.oncontextmenu=e=>e.preventDefault();
         stage.onwheel=e=>{
             e.preventDefault();
             if(!loaded || busy || stroke || pan) return;
+            if(e.ctrlKey || e.metaKey){
+                const size=+f.brushSize.value;
+                f.brushSize.value=size-Math.sign(e.deltaY)*Math.max(1,Math.round(size*.12));
+                sliders();
+                if(e.target===ink) paint(e);
+                return;
+            }
             const next=Math.min(64,Math.max(.25,zoom*Math.exp(-e.deltaY*(e.deltaMode ? .05 : .0015))));
             moveView(e.clientX,e.clientY,next/zoom);
         };
@@ -585,16 +593,17 @@ const tileRepairs = (() => {
             }
             showBand();preview();
         }
-        function choose(mode){
-            tool=mode;
-            for(const btn of d.querySelectorAll('[data-tool]')) if(btn.dataset.tool!=='clear') btn.setAttribute('aria-pressed',btn.dataset.tool===tool);
+        function showTool(){
+            const active=stroke?.tool || tool;
+            cursor.classList.toggle('is-erase',active==='eraser');
+            for(const btn of d.querySelectorAll('[data-tool]')) if(btn.dataset.tool!=='clear') btn.setAttribute('aria-pressed',btn.dataset.tool===active);
         }
-        choose(tool);
+        showTool();
         q('.local-tools').onclick=e=>{
             const mode=e.target.dataset.tool;
-            if(!mode || !loaded || busy) return;
+            if(!mode || !loaded || busy || stroke) return;
             if(mode==='clear'){ctx.clearRect(0,0,ink.width,ink.height);changed();}
-            else choose(mode);
+            else {tool=mode;showTool();}
         };
         function paint(e){
             if(!loaded || busy) return;
@@ -603,22 +612,25 @@ const tileRepairs = (() => {
             const parent=ink.parentElement.getBoundingClientRect(),diameter=Math.max(3,size*r.width/ink.width);
             cursor.hidden=false;
             cursor.style.cssText=`left:${e.clientX-parent.left}px;top:${e.clientY-parent.top}px;width:${diameter}px;height:${diameter}px`;
-            if(stroke?.id!==e.pointerId) return;
-            ctx.globalCompositeOperation=tool==='pen'?'source-over':'destination-out';
+            if(!stroke || stroke.id!==e.pointerId) return;
+            ctx.globalCompositeOperation=stroke.tool==='pen'?'source-over':'destination-out';
             ctx.strokeStyle='#ff394e';ctx.lineCap='round';ctx.lineWidth=size;
             ctx.beginPath();ctx.moveTo(stroke.x??x,stroke.y??y);ctx.lineTo(x,y);ctx.stroke();
             stroke.x=x;stroke.y=y;
         }
         ink.onpointerdown=e=>{
-            if(!loaded || busy || pan || stroke || e.button!==0) return;
+            if(!loaded || busy || pan || stroke || (e.button!==0 && e.button!==2)) return;
+            e.preventDefault();
             restoreInk();
-            ink.setPointerCapture(e.pointerId);stroke={id:e.pointerId};
+            ink.setPointerCapture(e.pointerId);
+            stroke={id:e.pointerId,tool:e.button===2?'eraser':tool};
+            showTool();
             seq++;clearTimeout(timer);frame.hidden=true;band.width=1;ready();paint(e);
         };
         ink.onpointermove=paint;
         ink.onpointerleave=()=>cursor.hidden=true;
-        ink.onlostpointercapture=e=>{
-            if(stroke?.id===e.pointerId){stroke=null;cursor.hidden=true;changed();}
+        ink.onpointerup=ink.onpointercancel=ink.onlostpointercapture=e=>{
+            if(stroke?.id===e.pointerId){stroke=null;showTool();cursor.hidden=true;changed();}
         };
         form.oninput=e=>{
             sliders();

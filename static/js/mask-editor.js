@@ -616,6 +616,7 @@
             this.onKeyDown = (event) => this.handleKeyDown(event);
             this.onKeyUp = (event) => this.handleKeyUp(event);
             this.onWindowBlur = () => {
+                if (this.activePointerId !== null) this.handlePointerCancel({pointerId: this.activePointerId});
                 this.spaceDown = false;
                 this.altDown = false;
                 this.shiftDown = false;
@@ -630,6 +631,7 @@
             this.stage.addEventListener('pointermove', this.onStagePointerMove);
             this.stage.addEventListener('pointerup', this.onStagePointerUp);
             this.stage.addEventListener('pointercancel', this.onStagePointerCancel);
+            this.stage.addEventListener('lostpointercapture', this.onStagePointerCancel);
             this.stage.addEventListener('pointerleave', this.onStagePointerLeave);
             this.stage.addEventListener('wheel', this.onStageWheel, { passive: false });
             window.addEventListener('keydown', this.onKeyDown, true);
@@ -1324,9 +1326,10 @@
         // ---- UI 同步 ----
         updateToolbar() {
             if (!this.root) return;
-            this.root.dataset.tool = this.tool;
+            const activeTool = this.drawing?.rightErase ? 'eraser' : this.tool;
+            this.root.dataset.tool = activeTool;
             this.root.querySelectorAll('.me-tool').forEach((button) => {
-                button.classList.toggle('is-active', button.dataset.tool === this.tool);
+                button.classList.toggle('is-active', button.dataset.tool === activeTool);
             });
             if (this.sizeInput) this.sizeInput.value = String(this.brushSize);
             if (this.sizeValue) this.sizeValue.textContent = this.brushSize + 'px';
@@ -1522,7 +1525,7 @@
             this.altDown = !!event.altKey;
             this.shiftDown = !!event.shiftKey;
 
-            if (event.button === 1 || this.spaceDown) {
+            if (event.button === 1 || (event.button === 0 && this.spaceDown)) {
                 event.preventDefault();
                 this.pan = {
                     x: event.clientX,
@@ -1542,14 +1545,11 @@
                 const pos = this.imagePos(event);
                 const hit = this.mode === 'color' && this.tool !== 'marquee'
                     ? this.hitColorPixel(pos) : null;
-                this.rightDrag = {
-                    startX: event.clientX,
-                    startSize: this.brushSize,
-                    moved: false,
-                    hit: hit
-                };
                 this.activePointerId = event.pointerId;
                 this.capturePointer(event);
+                // A stationary right click on a color still opens its menu.
+                if (hit) this.rightDrag = {x:event.clientX, y:event.clientY, pos, hit};
+                else this.beginStroke(event, pos, true);
                 return;
             }
 
@@ -1571,12 +1571,10 @@
 
             if (this.rightDrag) {
                 event.preventDefault();
-                const dx = event.clientX - this.rightDrag.startX;
-                if (!this.rightDrag.moved && Math.abs(dx) >= 5) this.rightDrag.moved = true;
-                if (this.rightDrag.moved) {
-                    this.setBrushSize(this.rightDrag.startSize + Math.round(dx / 2));
-                }
-                return;
+                const start = this.rightDrag;
+                if (Math.hypot(event.clientX-start.x, event.clientY-start.y) < 4) return;
+                this.rightDrag = null;
+                this.beginStroke(event, start.pos, true, start.hit.name);
             }
 
             if (this.pan) {
@@ -1617,9 +1615,7 @@
                 this.rightDrag = null;
                 this.releasePointer();
                 this.updateCursor();
-                if (!gesture.moved && gesture.hit) {
-                    this.openColorMenu(event.clientX, event.clientY, gesture.hit);
-                }
+                this.openColorMenu(event.clientX, event.clientY, gesture.hit);
                 return;
             }
 
@@ -1669,6 +1665,7 @@
                 // 已经画到图层上的笔迹照常提交，避免"画了一笔又消失"
                 this.finishStroke();
                 this.releasePointer();
+                this.updateCursor();
             }
         }
 
@@ -1685,12 +1682,12 @@
                 this.stage.style.cursor = 'grabbing';
                 return;
             }
-            if (this.spaceDown) {
+            if (this.spaceDown && !this.drawing?.rightErase) {
                 this.cursorEl.style.display = 'none';
                 this.stage.style.cursor = 'grab';
                 return;
             }
-            if (this.tool === 'marquee') {
+            if (this.tool === 'marquee' && !this.drawing?.rightErase) {
                 this.cursorEl.style.display = 'none';
                 this.stage.style.cursor = 'crosshair';
                 return;
@@ -1703,7 +1700,7 @@
             this.cursorEl.style.height = size + 'px';
             this.cursorEl.style.left = (point.x - rect.left - size / 2) + 'px';
             this.cursorEl.style.top = (point.y - rect.top - size / 2) + 'px';
-            const erasing = this.tool === 'eraser' || this.altDown;
+            const erasing = this.drawing?.op.erase ?? (this.tool === 'eraser' || this.altDown);
             this.cursorEl.classList.toggle('is-erase', erasing);
         }
 
@@ -1723,18 +1720,19 @@
             return points;
         }
 
-        beginStroke(event, pos) {
-            const erase = this.tool === 'eraser' || !!event.altKey;
+        beginStroke(event, pos, rightErase = false, color = this.colorName) {
+            const erase = rightErase || this.tool === 'eraser' || !!event.altKey;
             const op = {
                 kind: 'stroke',
                 erase: erase,
                 scope: this.mode === 'mask' ? 'all' : 'color',
                 size: this.brushSize,
-                color: this.colorName,
+                color,
                 points: [{ x: pos.x, y: pos.y }]
             };
             const maskCanvas = createCanvas(this.editWidth, this.editHeight);
             this.drawing = {
+                rightErase,
                 op: op,
                 last: { x: pos.x, y: pos.y },
                 maskCanvas: maskCanvas,
@@ -1745,6 +1743,10 @@
             this.drawing.maskCtx.strokeStyle = '#fff';
             this.drawing.maskCtx.fillStyle = '#fff';
             this.applyStrokeSegment(this.drawing, pos, pos);
+            if (rightErase) {
+                this.updateToolbar();
+                this.updateCursor();
+            }
         }
 
         appendStrokePoints(state, points) {
@@ -1873,7 +1875,8 @@
             this.pushOp(state.op);
             this.markDirty(this.affectedColors(state.op));
             this.scheduleRender();
-            this.updateHistory();
+            if (state.rightErase) this.updateToolbar();
+            else this.updateHistory();
         }
 
         // ---- 选框 ----

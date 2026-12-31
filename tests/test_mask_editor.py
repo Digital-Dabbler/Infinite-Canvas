@@ -61,12 +61,12 @@ class MaskEditorFrontendTests(unittest.TestCase):
             self.assertNotIn(banned, self.editor_js)
 
     def test_editor_core_features_present(self):
-        # 三工具 + 右键调笔刷 + 选框修饰键 + 填洞 + 反转 + 最近邻放大 + 多色层
+        # 三工具 + 右键擦除 + 选框修饰键 + 填洞 + 反转 + 最近邻放大 + 多色层
         for needle in (
             "tool: 'brush'",
             "tool: 'eraser'",
             "tool: 'marquee'",
-            "this.rightDrag",
+            "const erase = rightErase ||",
             "beginMarquee(event, pos)",
             "subtract: !!event.altKey",
             "square: !!event.shiftKey",
@@ -121,9 +121,10 @@ class MaskEditorFrontendTests(unittest.TestCase):
         self.assertNotIn("createImageNodeAt(", save_body)
         self.assertNotIn("maskColorNodeId", self.canvas_js)
         self.assertNotIn("mask_color", self.canvas_js)
-        # 节点预览与生成请求都用带色块的结果图（裁切后遮罩已重映射到裁切坐标系，
-        # 因此预览统一取 view，即 imageForDisplay 之后的底图）。
-        self.assertIn("view.maskMode === 'color' && view?.maskColor?.url", self.canvas_js)
+        # 色块预览优先叠加笔迹，旧画布缺少笔迹时回退到颜色图。
+        self.assertIn("if(!img || img.maskMode !== 'color') return null;", self.canvas_js)
+        self.assertIn("const url = paintUrl || colorUrl;", self.canvas_js)
+        self.assertIn("if(imageBlobLayerFor(img)) return imageBlobCompositePreviewHtml(img, 'node-img'", self.canvas_js)
         # 裁切结果优先；其次是批注结果；没有批注时仍按遮罩颜色模式取结果图。
         self.assertIn(
             "? displayMediaUrl(img.crop.result)",

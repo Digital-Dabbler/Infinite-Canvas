@@ -22,6 +22,7 @@
 .local-fill { cursor:pointer; align-self:flex-start }
 .local-fill input { accent-color:var(--ui-action-primary); margin:0 }
 .local-ink { opacity:.55; touch-action:none; cursor:crosshair }
+.local-panel .tile-stage i.is-erase { border-style:dashed; border-color:#fca5a5 }
 .local-box { position:absolute; box-sizing:border-box; border:2px dashed #54adff; box-shadow:0 0 0 3000px #07132485 }
 .local-panel .tile-stage i { position:absolute; border-radius:50%; border:1px solid white; box-shadow:0 0 0 1px #000a; transform:translate(-50%,-50%) }
 .local-legend,.local-tools { display:flex; justify-content:center; flex-wrap:wrap; gap:8px }
