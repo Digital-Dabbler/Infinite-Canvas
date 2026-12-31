@@ -37,7 +37,7 @@ const tileRepairs = (() => {
         d.style.left = Math.max(4, Math.min(innerWidth-d.offsetWidth-6, r.left)) + 'px';
         d.style.top = (innerHeight-r.bottom > d.offsetHeight+8 ? r.bottom+6 : Math.max(4,r.top-d.offsetHeight-6))+'px';
         d.querySelector('button').onclick = ()=>{ d.close(); editor(source); };
-        d.querySelector('button:last-child').onclick = e=>{ d.close(); localEditor(source,e.altKey); };
+        d.querySelector('button:last-child').onclick = ()=>{ d.close(); localEditor(source); };
     }
 
     function rectangles(p, grid, shade){
@@ -228,12 +228,6 @@ const tileRepairs = (() => {
             +generationButtons('resolution',tiers,nanoVersions.includes(saved.model) && tiers.includes(saved.resolution)?saved.resolution:'1K')
             +generationButtons('thinking_level',levels,levels.includes(saved.thinking_level)?saved.thinking_level:'medium');
     }
-    function colorMask(data,blackWhite){
-        for(let i=0;i<data.length;i+=4){
-            const coverage=blackWhite?data[i]:255-data[i+3];
-            data[i]=255;data[i+1]=40;data[i+2]=68;data[i+3]=Math.round(coverage*.55);
-        }
-    }
     function maskBounds(data,w,h){
         let l=w,r=0,t=h,b=0;
         for(let y=0,k=3;y<h;y++){
@@ -243,84 +237,6 @@ const tileRepairs = (() => {
             }
         }
         return r?[l,t,r,b]:null;
-    }
-    // Temporary diagnostic viewer. Only Alt + local repair enables a capture.
-    function debugHistory(taskId){
-        const key=memoryKey();
-        if(!key) return '';
-        try{
-            const id=key+'.inspect.'+canvasId;
-            if(taskId) sessionStorage.setItem(id,taskId);
-            return sessionStorage.getItem(id) || '';
-        }catch{return '';}
-    }
-    function inspectRepair(taskId){
-        const root=endpoint+'/'+encodeURIComponent(taskId)+'/debug/';
-        const d=dialog('repair-inspect',`<section>
-            <header><strong>${t('inspectLocal')}</strong><button type="button" aria-label="${t('close')}">×</button></header>
-            <small>${t('inspectHint')}</small>
-            <p role="status"></p>
-            <div class="inspect-grid">${['input','mask','overlay','result'].map(name=>`<figure data-part="${name}"><figcaption>${t('inspect_'+name)}</figcaption></figure>`).join('')}</div>
-            <h4>${t('inspectParams')}</h4><pre></pre></section>`);
-        const owner=memoryKey(), canvas=canvasId, images={}, urls=[];
-        const status=d.querySelector('[role=status]');
-        let timer;
-        d.querySelector('button').onclick=()=>d.close();
-        d.addEventListener('close',()=>{
-            clearTimeout(timer);
-            for(const url of urls) URL.revokeObjectURL(url);
-        });
-        function append(name,img,url,ext){
-            const fig=d.querySelector(`[data-part="${name}"]`);
-            img.title=`${img.naturalWidth || img.width} × ${img.naturalHeight || img.height}`;
-            fig.append(img);
-            if(url){
-                const a=document.createElement('a');
-                a.href=url;a.download=name+'.'+ext;
-                a.textContent=img.title+' · '+tr('canvas.download');
-                fig.append(a);
-            }
-            images[name]=img;
-        }
-        async function refresh(){
-            if(owner!==memoryKey() || canvas!==canvasId){d.close();return;}
-            try{
-                const info=await api('/'+encodeURIComponent(taskId)+'/debug/info');
-                if(!d.open) return;
-                const pending=['running','queued'].includes(info.status);
-                status.textContent=pending?t('wait'):info.status==='failed'?t('fail'):t('inspectDone');
-                if(info.params?.model) d.querySelector('pre').textContent=JSON.stringify(info.params,null,2);
-                for(const name of ['input','mask','result']){
-                    if(images[name] || !info.files.includes(name)) continue;
-                    const response=await fetch(root+name,{cache:'no-store',signal:AbortSignal.timeout(30000)});
-                    if(!response.ok) throw Error();
-                    const blob=await response.blob();
-                    if(!d.open) return;
-                    const url=URL.createObjectURL(blob), img=new Image();
-                    urls.push(url); img.src=url; img.alt=t('inspect_'+name);
-                    await img.decode();
-                    if(!d.open) return;
-                    append(name,img,url,blob.type.split('/')[1]);
-                }
-                if(images.input && images.mask && !images.overlay){
-                    const view=document.createElement('canvas');
-                    const scale=Math.min(1,1200/Math.max(images.input.naturalWidth,images.input.naturalHeight));
-                    view.width=Math.max(1,Math.round(images.input.naturalWidth*scale));
-                    view.height=Math.max(1,Math.round(images.input.naturalHeight*scale));
-                    const c=view.getContext('2d');
-                    c.drawImage(images.mask,0,0,view.width,view.height);
-                    const pixels=c.getImageData(0,0,view.width,view.height);
-                    colorMask(pixels.data,nanoVersions.includes(info.params.model));
-                    c.putImageData(pixels,0,0);
-                    if(!nanoVersions.includes(info.params.model)) d.querySelector('small').textContent=t('inspectAlpha');
-                    c.globalCompositeOperation='destination-over';c.drawImage(images.input,0,0,view.width,view.height);
-                    append('overlay',view);
-                }
-                if(info.missing?.length) status.textContent=t('inspectIncomplete');
-                if(pending && d.open) timer=setTimeout(refresh,2000);
-            }catch{status.textContent=t('inspectGone');}
-        }
-        status.textContent=t('wait');refresh();
     }
     // Offset from viewport center, keeping the source pixel under the pointer.
     function zoomOffset(pointer,center,viewportCenter,factor){
@@ -350,7 +266,7 @@ const tileRepairs = (() => {
             },180);
         };
     }
-    function localEditor({node,item},inspect=false){
+    function localEditor({node,item}){
         const models=availableLocalModels();
         if(!models.length){toast(t('localNone'));return;}
         const localKey=()=>memoryKey()?memoryKey()+'.local':'';
@@ -358,7 +274,7 @@ const tileRepairs = (() => {
         const slider=(name,value,min,max,unit)=>`<label class="local-slider">${t(name)}
             <input type="range" name="${name}" value="${value}" min="${min}" max="${max}"><output data-unit="${unit}"></output></label>`;
         const d=dialog('tile-panel local-panel',`<form>
-            <header><strong>${t('local')}</strong>${inspect?`<small>${t('inspectMode')}</small><button type="button" data-last>${t('inspectLast')}</button>`:''}<button type="button" data-close aria-label="${t('close')}">×</button></header>
+            <header><strong>${t('local')}</strong><button type="button" data-close aria-label="${t('close')}">×</button></header>
             <div class="tile-columns">
                 <section class="tile-left">
                     <div class="tile-stage"><div><img alt=""><canvas class="local-band"></canvas><canvas class="local-ink"></canvas><div class="local-box" hidden></div><i hidden></i></div></div>
@@ -391,11 +307,6 @@ const tileRepairs = (() => {
         const start=q('.tile-primary'), status=q('[role=status]'), metrics=q('.local-metrics');
         let plan,body,bounds,seq=0,timer,loaded=false,busy=false,tool='pen',stroke,target;
         q('[data-close]').onclick=()=>d.close();
-        if(inspect){
-            const last=debugHistory();
-            q('[data-last]').disabled=!last;
-            q('[data-last]').onclick=()=>inspectRepair(last);
-        }
         d.setAttribute('aria-label',t('local'));
         for(const k of ['context','feather','brushSize']) if(saved[k]!=null) f[k].value=saved[k];
         f.prompt.value=saved.prompt || t('localPrompt');
@@ -638,7 +549,6 @@ const tileRepairs = (() => {
             snapshot.brushSize=f.brushSize.value;
             q('.tile-settings').inert=true;
             try{
-                if(inspect) payload.inspect_local=true;
                 payload.mask_png=encodeMask();
                 if(!payload.mask_png) throw Error(t('maskRead'));
                 if(!target){
@@ -652,7 +562,6 @@ const tileRepairs = (() => {
                 if(!await saveCanvas() || !nodes.some(n=>n.id===target.id) || !d.open) throw Error(t('changed'));
                 const job=await api('',{...payload,node_id:target.id});
                 remember(key,snapshot);d.close();watch(target.id,job);
-                if(inspect){debugHistory(job.id);inspectRepair(job.id);}
             }catch(err){
                 busy=false;q('.tile-settings').inert=false;ready();status.textContent=err.message;restore();
             }

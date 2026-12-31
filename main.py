@@ -19362,9 +19362,6 @@ async def runninghub_attach_reference_mask(client, provider, body, params, refer
     if not uploaded:
         return False
     body[str(field.get("fieldKey") or "maskUrl")] = uploaded
-    if first.get("role") == "local-repair":
-        await repair_debug.inputs(ACTIVE_CANVAS_TASK_ID.get(), body, model,
-                                  output_file_from_url(first.get("url")), prepared)
     return True
 
 
@@ -32437,7 +32434,6 @@ from canvas_agent import register_canvas_agent
 register_canvas_agent(app)
 
 import canvas_tile_repair
-import repair_debug
 canvas_tile_repair.install(sys.modules[__name__])
 
 if __name__ == "__main__":
