@@ -5,7 +5,7 @@ import os
 import time
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
@@ -18,6 +18,7 @@ from tile_sizing import Sizing
 
 
 class Source(BaseModel):
+    thinking_level: Literal['minimal','medium','high'] = 'medium'
     region: Optional[tuple[int,int,int,int]] = None
     context: int = Field(default=50, ge=0, le=200)
     feather: int = Field(default=16, ge=0, le=128)
@@ -101,6 +102,8 @@ def model_options(capability, plan):
     if 'explicit' in plan:
         settings['resolution'] = '__custom_dimensions__' if plan['explicit'] else plan['resolution']
         settings['aspect_ratio'] = plan['aspect_ratio']
+    if 'thinkingLevel' in plan:
+        settings['model_params'].update(thinkingLevel=plan['thinkingLevel'], outputFormat='png')
     return settings
 
 
@@ -146,6 +149,8 @@ class Repair:
 
     async def preview(self, body: Source, request: Request):
         path, _ = self.source(body, request)
+        if body.region and body.model != local.NANO:
+            raise HTTPException(422, 'Unsupported local repair model')
         sizing = None
         if body.count is not None or body.width is None or body.height is None or body.overlap is None:
             if not body.provider_id or not body.model:
@@ -225,6 +230,8 @@ class Repair:
         user = a.require_authenticated(request)
         profile = a.request_api_profile(request)
         path, _ = self.source(body, request)
+        if body.region and not prior and body.model != local.NANO:
+            raise HTTPException(422, 'Unsupported local repair model')
         cap = await a.image_model_capabilities(request, body.provider_id, body.model)
         legacy = body.count is None and body.width is not None and body.height is not None and body.overlap is not None
         sizing = None if legacy else Sizing(a, cap)
@@ -405,6 +412,7 @@ class Repair:
         tid = job['id']
         plan, blocks = job['plan'], job['blocks']
         mask_path = Path(a.output_path_for(job['local_mask'],'input')) if body.region else None
+        output_limit = 8192**2 if body.region and body.model == local.NANO and body.resolution == '8K' else 48_000_000
         error, result = '', None
         halted = False
 
@@ -418,7 +426,7 @@ class Repair:
             def load(i):
                 output = a.local_media_path_from_url(blocks[i]['url'])
                 if 'boxes' in plan:
-                    return tiles.restore(output, plan['tile'], body.tolerance, blocks[i].get('accepted', False))
+                    return tiles.restore(output, plan['tile'], body.tolerance, blocks[i].get('accepted', False), output_limit)
                 return tiles.read(output, plan['tile'])
             if body.region:
                 if inspect_source(path,body,sizing)['version'] != body.version:
@@ -443,7 +451,14 @@ class Repair:
                     block.update(state='unknown')
                     await self.recover(block, job, request)
                     return
-                await asyncio.to_thread(lambda: tiles.split(image, plan, i).save(temp))
+                def write_crop():
+                    tiles.split(image, plan, i).save(temp)
+                    return temp.stat().st_size
+                crop_bytes = await asyncio.to_thread(write_crop)
+                if body.region and body.model == local.NANO and crop_bytes > 15*1024**2:
+                    error = 'Local crop exceeds 15 MB'
+                    block.update(state='failed')
+                    return
                 await self.generate(job, block, body, request, options, a.output_url_for(name, 'input'), stopped, save)
             except HTTPException as exc:
                 halted = True
@@ -457,7 +472,7 @@ class Repair:
                         path_out = a.local_media_path_from_url(block['url'])
                         if body.region:
                             await repair_debug.file(block.get('child'),'result',path_out)
-                        actual = await asyncio.to_thread(tiles.inspect_output, path_out)
+                        actual = await asyncio.to_thread(tiles.inspect_output, path_out, output_limit)
                         block.update(actual=actual, deviation=tiles.deviation(actual, plan['tile']))
                         if not tiles.allowed(actual, plan['tile'], body.tolerance):
                             block.update(state='mismatch')

@@ -180,7 +180,7 @@ const tileRepairs = (() => {
             const scale=18/Math.max(w,h);
             const shape=ratio ? `<i aria-hidden="true" style="width:${w*scale}px;height:${h*scale}px"></i>` : '';
             return `<label><input type="radio" name="${name}" value="${escapeAttr(v)}" ${v===value?'checked':''}>
-                <span>${shape}${v==='auto'?t('auto'):escapeHtml(v)}</span></label>`;
+                <span>${shape}${v==='auto'?t('auto'):name==='thinking_level'?t(v):escapeHtml(v)}</span></label>`;
         });
         return `<fieldset><legend>${t(name)}</legend><div>${buttons.join('')}</div></fieldset>`;
     }
@@ -208,14 +208,23 @@ const tileRepairs = (() => {
             ${padding?`<span class="tile-padding-info"><button type="button" aria-describedby="tile-padding-tip">ⓘ ${t('paddingInfo')}</button>
             <span role="tooltip" id="tile-padding-tip">${t('padding')} ${p.padded.join(' × ')}</span></span>`:''}</div>`;
     }
-    const localModels = ['2.5','2.6'].flatMap(version=>['sunburst','flare'].map((variant,i)=>({
-        id:`gpt-image-${version}/${variant}/image-to-image/stable-token`,
-        label:()=>`GPT Image ${version} · ${t(i?'fast':'quality')}`
-    })));
+    const nanoEdit='nano banana 3/image edit/stable-token';
     function availableLocalModels(){
         if(!apiProviders.some(p=>p.id==='runninghub' && p.enabled!==false)) return [];
-        const ids=providerImageModels('runninghub');
-        return localModels.filter(m=>ids.includes(m.id));
+        return providerImageModels('runninghub').includes(nanoEdit)?[nanoEdit]:[];
+    }
+    function localControls(saved){
+        const ratios=['auto','1:1','4:3','3:4','3:2','2:3','16:9','9:16','4:5','5:4','21:9','1:4','4:1','1:8','8:1'];
+        const tiers=['1K','2K','4K','8K'], levels=['minimal','medium','high'];
+        return generationButtons('ratio',ratios,ratios.includes(saved.aspect_ratio)?saved.aspect_ratio:'auto')
+            +generationButtons('resolution',tiers,saved.model===nanoEdit && tiers.includes(saved.resolution)?saved.resolution:'1K')
+            +generationButtons('thinking_level',levels,levels.includes(saved.thinking_level)?saved.thinking_level:'medium');
+    }
+    function colorMask(data,blackWhite){
+        for(let i=0;i<data.length;i+=4){
+            const coverage=blackWhite?data[i]:255-data[i+3];
+            data[i]=255;data[i+1]=40;data[i+2]=68;data[i+3]=Math.round(coverage*.55);
+        }
     }
     function maskBounds(data,w,h){
         let l=w,r=0,t=h,b=0;
@@ -291,8 +300,11 @@ const tileRepairs = (() => {
                     view.width=Math.max(1,Math.round(images.input.naturalWidth*scale));
                     view.height=Math.max(1,Math.round(images.input.naturalHeight*scale));
                     const c=view.getContext('2d');
-                    c.fillStyle='rgba(255,40,68,.55)';c.fillRect(0,0,view.width,view.height);
-                    c.globalCompositeOperation='destination-out';c.drawImage(images.mask,0,0,view.width,view.height);
+                    c.drawImage(images.mask,0,0,view.width,view.height);
+                    const pixels=c.getImageData(0,0,view.width,view.height);
+                    colorMask(pixels.data,info.params.model===nanoEdit);
+                    c.putImageData(pixels,0,0);
+                    if(info.params.model!==nanoEdit) d.querySelector('small').textContent=t('inspectAlpha');
                     c.globalCompositeOperation='destination-over';c.drawImage(images.input,0,0,view.width,view.height);
                     append('overlay',view);
                 }
@@ -325,7 +337,7 @@ const tileRepairs = (() => {
                     ${slider('feather',16,0,128,'px')}
                     <small>${t('localHint')}</small>
                     <h3 class="tile-step"><b>2</b>${t('localParams')}</h3>
-                    <label>${t('model')}<select name="model">${models.map(m=>`<option value="${m.id}">${m.label()}${m===localModels[0]?' · '+tr('smart.recommended'):''}</option>`).join('')}</select></label>
+                    <div class="tile-line"><span>${t('model')}</span><strong>${t('nanoEdit')}</strong></div>
                     <div class="tile-generation"></div>
                     <div class="tile-tolerance"><label><input type="checkbox" name="tolerance" checked> ${t('tolerance')}</label><small>${t('toleranceHint')}</small></div>
                     <h3 class="tile-step"><b>3</b><label for="local-prompt">${t('prompt')}</label></h3>
@@ -346,12 +358,10 @@ const tileRepairs = (() => {
             q('[data-last]').onclick=()=>inspectRepair(last);
         }
         d.setAttribute('aria-label',t('local'));
-        if(models.some(m=>m.id===saved.model)) f.model.value=saved.model;
         for(const k of ['context','feather','brushSize']) if(saved[k]!=null) f[k].value=saved[k];
         f.prompt.value=saved.prompt || t('localPrompt');
         f.tolerance.checked=saved.tolerance!==false;
-        q('.tile-generation').innerHTML=generationButtons('ratio',['auto','1:1','4:3','3:4','3:2','2:3','16:9','9:16','5:4','4:5','2:1','1:2','3:1','1:3','21:9','9:21'],saved.aspect_ratio || 'auto')
-            +generationButtons('resolution',['1k','2k','4k'],saved.resolution || '2k');
+        q('.tile-generation').innerHTML=localControls(saved);
         function sliders(){
             for(const output of d.querySelectorAll('[data-unit]')) output.value=output.previousElementSibling.value+output.dataset.unit;
         }
@@ -379,7 +389,7 @@ const tileRepairs = (() => {
             plan=null; frame.hidden=true; metrics.textContent=''; ready();
             if(!loaded || !bounds){status.textContent=t(loaded?'paintFirst':'wait');draw();return;}
             status.textContent=t('wait');
-            body={canvas_id:canvasId,source_id:node.id,url:item.url,provider_id:'runninghub',model:f.model.value,
+            body={canvas_id:canvasId,source_id:node.id,url:item.url,provider_id:'runninghub',model:nanoEdit,thinking_level:f.thinking_level.value,
                 region:bounds,context:+f.context.value,feather:+f.feather.value,aspect_ratio:f.ratio.value,resolution:f.resolution.value};
             timer=setTimeout(async()=>{
                 try{
@@ -510,7 +520,7 @@ const tileRepairs = (() => {
             busy=true;ready();status.textContent=t('wait');
             const payload={...body,version:plan.version,tolerance:f.tolerance.checked,prompt:f.prompt.value.trim()};
             const snapshot={};
-            for(const k of ['model','context','feather','aspect_ratio','resolution','tolerance','prompt']) snapshot[k]=payload[k];
+            for(const k of ['model','context','feather','aspect_ratio','resolution','thinking_level','tolerance','prompt']) snapshot[k]=payload[k];
             snapshot.brushSize=f.brushSize.value;
             q('.tile-settings').inert=true;
             try{
@@ -760,6 +770,10 @@ const tileRepairs = (() => {
         const done = job.blocks.filter(b=>b.state==='done').length;
         const unknown = job.blocks.some(b=>b.state==='unknown');
         const failed = job.status==='failed';
+        if(job.plan.local && job.error==='Local crop exceeds 15 MB'){
+            return `<div class="tile-progress"><strong>${t('cropTooLarge')}</strong>
+                <section><button data-tile="dismiss">${t('dismiss')}</button></section></div>`;
+        }
         const action = job.offline ? 'refresh' : failed ? (unknown ? 'check' : done===job.blocks.length ? 'combine' : 'again') : 'cancel';
         const deviations = job.blocks.map((b,i)=>b.state==='mismatch' && b.actual
             ? `#${i+1} · ${b.actual.join('×')} · ${(100*b.deviation).toFixed(2)}%` : '').filter(Boolean);

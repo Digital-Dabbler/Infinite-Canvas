@@ -5,9 +5,12 @@ import math
 
 from PIL import Image, ImageChops, ImageOps
 
-MODELS = tuple(f'gpt-image-{version}/{variant}/image-to-image/stable-token'
+NANO = 'nano banana 3/image edit/stable-token'
+NANO_RATIOS = ('1:1','1:4','4:1','1:8','8:1','2:3','3:2','3:4','4:3','4:5','5:4','9:16','16:9','21:9')
+# Preserve old geometry and version signatures for in-flight GPT repairs only.
+LEGACY_MODELS = tuple(f'gpt-image-{version}/{variant}/image-to-image/stable-token'
                for version in ('2.5', '2.6') for variant in ('sunburst', 'flare'))
-RATIOS = ('1:1','1:2','2:1','1:3','3:1','2:3','3:2','3:4','4:3','4:5','5:4','9:16','21:9','9:21','16:9')
+LEGACY_RATIOS = ('1:1','1:2','2:1','1:3','3:1','2:3','3:2','3:4','4:3','4:5','5:4','9:16','21:9','9:21','16:9')
 
 
 def parts(ratio):
@@ -17,23 +20,30 @@ def parts(ratio):
 
 
 def plan(size, body):
-    if body.provider_id != 'runninghub' or body.model not in MODELS:
+    nano = body.model == NANO
+    if body.provider_id != 'runninghub' or not (nano or body.model in LEGACY_MODELS):
         raise ValueError('Unsupported mask model')
+    tiers = ('1K','2K','4K','8K') if nano else ('1k','2k','4k')
     width,height = size
     l,t,r,b = body.region
     if not (0 <= l < r <= width and 0 <= t < b <= height and width*height <= 48_000_000
-            and max(size) <= 32768 and body.resolution in ('1k','2k','4k')):
+            and max(size) <= 32768 and body.resolution in tiers):
         raise ValueError('Invalid crop')
     def extent(n):
         return max(n+2*body.feather, math.ceil(n*(100+body.context)/100))
     x,y = extent(r-l),extent(b-t)
     ratio = body.aspect_ratio
-    if ratio == 'auto':
+    if nano and ratio == 'auto':
+        a,c = parts(f'{x}:{y}')
+        ratio = f'{a}:{c}'
+    elif nano and ratio not in NANO_RATIOS:
+        raise ValueError('Unsupported ratio')
+    elif not nano and ratio == 'auto':
         def waste(value):
             a,c = parts(value)
             return abs(math.log(x*c/(y*a)))
-        ratio = min(RATIOS,key=waste)
-    if ratio not in RATIOS:
+        ratio = min(LEGACY_RATIOS,key=waste)
+    if not nano and ratio not in LEGACY_RATIOS:
         raise ValueError('Unsupported ratio')
     a,c = parts(ratio)
     scale = math.ceil(max(x/a,y/c))
@@ -44,17 +54,20 @@ def plan(size, body):
     padded = [max(width,w),max(height,h)]
     if w*h > 48_000_000 or max(padded)>32768 or math.prod(padded)>52_000_000:
         raise ValueError('Crop too large')
+    geometry = dict(local=True, original=list(size), size=list(size), tile=[w,h], count=1,
+                    boxes=[[left,top,w,h]], xs=[max(0,left)], ys=[max(0,top)],
+                    padded=padded, offset=[max(0,-left),max(0,-top)],
+                    region=list(body.region), feather=body.feather, ratio=ratio)
+    if nano:
+        return dict(geometry, aspect_ratio=body.aspect_ratio, resolution=body.resolution,
+                    explicit=False, thinkingLevel=body.thinking_level)
     # 2.6 takes a literal size. Keep the exact ratio on its 16-pixel grid.
     edge = {'1k':1024,'2k':2048,'4k':3840}[body.resolution]
     unit = 16*max(math.ceil(math.sqrt(655360/(a*c))/16),
                   min(round(edge/(16*max(a,c))),3840//(16*max(a,c)),
                       math.floor(math.sqrt(8294400/(a*c))/16)))
     explicit = body.model.startswith('gpt-image-2.6/')
-    return dict(local=True, original=list(size), size=list(size), tile=[w,h], count=1,
-                boxes=[[left,top,w,h]], xs=[max(0,left)], ys=[max(0,top)],
-                padded=padded, offset=[max(0,-left),max(0,-top)],
-                region=list(body.region), feather=body.feather, ratio=ratio,
-                aspect_ratio=ratio, resolution=body.resolution, explicit=explicit,
+    return dict(geometry, aspect_ratio=ratio, resolution=body.resolution, explicit=explicit,
                 request_size=[a*unit,c*unit])
 
 

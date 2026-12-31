@@ -87,17 +87,17 @@ def allowed(actual, target, tolerance=False):
     return proportional(actual, target) or (tolerance and deviation(actual, target) <= .01)
 
 
-def inspect_output(path):
+def inspect_output(path, max_pixels=48_000_000):
     with Image.open(path) as image:
-        if image.width*image.height > 48_000_000:
+        if image.width*image.height > max_pixels:
             raise ValueError('Oversized image')
         image.load()
         return image.size[::-1] if image.getexif().get(274) in (5,6,7,8) else image.size
 
 
-def restore(path, target, tolerance=False, accepted=False):
+def restore(path, target, tolerance=False, accepted=False, max_pixels=48_000_000):
     with Image.open(path) as src:
-        if src.width*src.height > 48_000_000:
+        if src.width*src.height > max_pixels:
             raise ValueError('Oversized image')
         image = ImageOps.exif_transpose(src).convert('RGB')
         if not accepted and not allowed(image.size, target, tolerance):

@@ -100,13 +100,14 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
         m.save(stream,'PNG')
         encoded = base64.b64encode(stream.getvalue()).decode()
         data = dict(canvas_id=self.s.canvas_id,source_id='src',url=self.s.url,
-                    region=m.getbbox(),provider_id='runninghub',model=local.MODELS[0],
-                    resolution='1k',aspect_ratio='16:9',feather=16)
+                    region=m.getbbox(),provider_id='runninghub',model=local.NANO,
+                    resolution='1K',aspect_ratio='16:9',feather=16)
         preview = await self.service.preview(Source(**data),self.req)
         x,y,w,h = preview['boxes'][0]
         self.assertEqual(w*9,h*16)
         self.assertEqual(x,0)
         async def fake(payload,*args,**kwargs):
+            self.assertEqual(payload.model_params,{'thinkingLevel':'medium','outputFormat':'png'})
             ref = payload.reference_images[0]
             self.assertEqual(ref.role,'local-repair')
             with Image.open(a.local_media_path_from_url(ref.mask_url)) as sent:
@@ -115,7 +116,7 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
             Image.new('RGB',(1024,576),'red').save(self.root/'edit.png')
             return {'images':['/assets/edit.png']}
         body = Submission(**data,node_id='dest',prompt='fix',version=preview['version'],mask_png=encoded)
-        with patch.object(a,'provider_from_api_profile',return_value={'image_models':list(local.MODELS)}), \
+        with patch.object(a,'provider_from_api_profile',return_value={'image_models':[local.NANO]}), \
                 patch.object(a,'build_online_image_result',side_effect=fake):
             job = await self.wait(await self.service.submit(body,self.req))
         self.assertEqual(job['status'],'succeeded',job['error'])
@@ -140,8 +141,8 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
         buf=io.BytesIO()
         mask.save(buf,'PNG')
         src=Source(canvas_id=self.s.canvas_id,source_id='src',url=self.s.url,
-                   region=mask.getbbox(),provider_id='runninghub',model=local.MODELS[0],
-                   resolution='1k',aspect_ratio='1:1')
+                   region=mask.getbbox(),provider_id='runninghub',model=local.NANO,
+                   resolution='1K',aspect_ratio='1:1')
         preview=await self.service.preview(src,self.req)
         x,y,w,h=preview['boxes'][0]
         payload=Submission(**src.model_dump(),node_id='dest',prompt='keep the cart\nfix wheel',
@@ -149,13 +150,13 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
                            mask_png=base64.b64encode(buf.getvalue()).decode())
         self.assertNotIn('inspect_local',payload.model_dump())
         async def fake(req,*args,**kwargs):
-            params=dict(prompt=req.prompt,aspectRatio=req.aspect_ratio,resolution=req.resolution,
+            params=dict(**req.model_params,prompt=req.prompt,aspectRatio=req.aspect_ratio,resolution=req.resolution,
                         imageUrls=['https://private/input'],unknown='private')
             await a.runninghub_attach_reference_mask(None,{},params,[dict(fieldKey='maskUrl')],
                                                       [req.reference_images[0].model_dump()],req.model)
             Image.new('RGB',(512,512),'blue').save(self.root/'generated.png')
             return {'images':['/assets/generated.png']}
-        with patch.object(a,'provider_from_api_profile',return_value={'image_models':list(local.MODELS)}), \
+        with patch.object(a,'provider_from_api_profile',return_value={'image_models':[local.NANO]}), \
                 patch.object(a,'OUTPUT_DIR',str(self.root)), \
                 patch.object(a,'runninghub_upload_reference',AsyncMock(return_value='https://private/mask')), \
                 patch.object(a,'build_online_image_result',side_effect=fake):
@@ -167,12 +168,13 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
         info=await read('info')
         self.assertIn('no-store',info.headers['cache-control'])
         self.assertNotIn(b'private',info.body)
+        self.assertEqual(json.loads(info.body)['params']['thinkingLevel'],'medium')
         self.assertEqual(json.loads(info.body)['params']['prompt'],payload.prompt)
         with Image.open(io.BytesIO((await read('input')).body)) as crop:
             self.assertEqual(crop.tobytes(),self.im.crop((x,y,x+w,y+h)).tobytes())
-        with Image.open(io.BytesIO((await read('mask')).body)) as alpha:
-            self.assertEqual(alpha.getchannel('A').getpixel((120-x,90-y)),0)
-            self.assertEqual(alpha.getchannel('A').getpixel((0,0)),255)
+        with Image.open(io.BytesIO((await read('mask')).body)) as bw:
+            self.assertEqual(bw.convert('L').getpixel((120-x,90-y)),255)
+            self.assertEqual(bw.convert('L').getpixel((0,0)),0)
         self.assertEqual((await read('result')).body,(self.root/'generated.png').read_bytes())
         self.user['api_profile_id']='other'
         with self.assertRaises(HTTPException):
@@ -192,13 +194,13 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
         stream = io.BytesIO()
         m.save(stream,'PNG')
         src = Source(canvas_id=self.s.canvas_id,source_id='src',url=self.s.url,
-                     region=m.getbbox(),provider_id='runninghub',model=local.MODELS[2],
-                     resolution='2k',aspect_ratio='1:1',feather=0)
+                     region=m.getbbox(),provider_id='runninghub',model=local.NANO,
+                     resolution='2K',aspect_ratio='1:1',feather=0)
         preview = await self.service.preview(src,self.req)
         body = Submission(**src.model_dump(),node_id='dest',prompt='fix',version=preview['version'],
                           mask_png=base64.b64encode(stream.getvalue()).decode(),tolerance=True)
         Image.new('RGB',(128,256),'blue').save(self.root/'wrong.png')
-        with patch.object(a,'provider_from_api_profile',return_value={'image_models':list(local.MODELS)}), \
+        with patch.object(a,'provider_from_api_profile',return_value={'image_models':[local.NANO]}), \
                 patch.object(a,'build_online_image_result',side_effect=[
                     HTTPException(400,'failed'),{'images':['/assets/wrong.png']}]) as gen:
             first = await self.wait(await self.service.submit(body,self.req))
@@ -214,9 +216,54 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(out.getpixel((649,400))[:3],self.im.getpixel((649,400)))
                 self.assertEqual(out.getpixel((699,419))[:3],(0,0,255))
 
-    def test_local_geometry_all_models_and_edge_padding(self):
-        for model in local.MODELS:
-            for ratio in (*local.RATIOS,'auto'):
+    async def test_nano_8k_return_restores_with_no_change_to_regular_limit(self):
+        src=Source(canvas_id=self.s.canvas_id,source_id='src',url=self.s.url,
+                   provider_id='runninghub',model=local.NANO,region=(100,80,220,200),
+                   feather=0,resolution='8K',thinking_level='high')
+        preview=await self.service.preview(src,self.req)
+        mask=Image.new('L',self.im.size)
+        mask.paste(255,src.region)
+        buf=io.BytesIO()
+        mask.save(buf,'PNG')
+        payload=Submission(**src.model_dump(),node_id='dest',prompt='fix',
+                           version=preview['version'],mask_png=base64.b64encode(buf.getvalue()).decode())
+        large=self.root/'8k.png'
+        await asyncio.to_thread(lambda: Image.new('L',(8192,8192),255).save(large))
+        import tile_repair
+        with self.assertRaises(ValueError):
+            tile_repair.inspect_output(large)
+        with patch.object(a,'provider_from_api_profile',return_value={'image_models':[local.NANO]}), \
+                patch.object(a,'build_online_image_result',AsyncMock(return_value={'images':['/assets/8k.png']})) as gen:
+            job=await self.wait(await self.service.submit(payload,self.req))
+        self.assertEqual(job['status'],'succeeded',job['error'])
+        req=gen.await_args.args[0]
+        self.assertEqual((req.resolution,req.aspect_ratio,req.model_params['thinkingLevel']),('8K','auto','high'))
+        with Image.open(a.local_media_path_from_url(job['result']['images'][0])) as out:
+            self.assertEqual(out.size,self.im.size)
+            self.assertEqual(out.getpixel((100,80))[:3],(255,255,255))
+            self.assertEqual(out.getpixel((99,80))[:3],self.im.getpixel((99,80)))
+
+    def test_nano_crop_follows_natural_ratio_and_tier_does_not_change_geometry(self):
+        body = Source(canvas_id='c',source_id='s',url='/assets/source.png',
+                      provider_id='runninghub',model=local.NANO,region=(90,292,355,586),
+                      resolution='1K',thinking_level='high')
+        for tier in ('1K','2K','4K','8K'):
+            body.resolution=tier
+            p=local.plan((693,693),body)
+            self.assertEqual(p['tile'],[398,441])
+            self.assertEqual(p['aspect_ratio'],'auto')
+            self.assertEqual(p['thinkingLevel'],'high')
+            self.assertEqual(p['resolution'],tier)
+        for ratio in local.NANO_RATIOS:
+            body.aspect_ratio=ratio
+            x,y,w,h=local.plan((693,693),body)['boxes'][0]
+            a,b=local.parts(ratio)
+            self.assertEqual(w*b,h*a)
+            self.assertTrue(x<=74 and y<=276 and x+w>=371 and y+h>=602)
+
+    def test_legacy_geometry_all_models_and_edge_padding(self):
+        for model in local.LEGACY_MODELS:
+            for ratio in (*local.LEGACY_RATIOS,'auto'):
                 for tier in ('1k','2k','4k'):
                     body = self.auto_source(region=(2,1,350,401),feather=16,context=50,
                                             aspect_ratio=ratio,resolution=tier)
@@ -251,7 +298,7 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
         m = Image.new('L',src.size)
         m.paste(255,(650,0,700,420))
         body = Source(canvas_id='c',source_id='src',url='/assets/alpha.png',region=m.getbbox(),
-                      provider_id='runninghub',model=local.MODELS[3],aspect_ratio='3:1',
+                      provider_id='runninghub',model=local.LEGACY_MODELS[3],aspect_ratio='3:1',
                       resolution='4k',feather=0)
         p = local.plan(src.size,body)
         x,y,w,h = p['boxes'][0]
@@ -268,7 +315,10 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
         body = self.auto_source(region=(1,1,3,3),resolution='1k')
         with self.assertRaises(HTTPException):
             await self.service.preview(body,self.req)
-        body.provider_id,body.model = 'runninghub',local.MODELS[2]
+        body.provider_id,body.model = 'runninghub',local.LEGACY_MODELS[2]
+        with self.assertRaises(HTTPException):
+            await self.service.preview(body,self.req)
+        body.model,body.resolution=local.NANO,'1K'
         p = await self.service.preview(body,self.req)
         with self.assertRaises(HTTPException):
             await self.service.submit(Submission(**body.model_dump(),node_id='dest',version=p['version'],

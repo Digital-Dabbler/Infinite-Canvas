@@ -11,7 +11,7 @@ _runs = {}
 _LIMIT = 128 * 1024 * 1024
 _HEADERS = {'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'}
 _KEYS = ('prompt', 'aspectRatio', 'resolution', 'size', 'quality', 'outputFormat',
-         'background', 'complexity', 'width', 'height')
+         'background', 'complexity', 'thinkingLevel', 'width', 'height')
 
 
 def begin(child):
