@@ -145,6 +145,13 @@ class OfficialPriceTableTests(unittest.TestCase):
             (ROOT / "static" / "runninghub" / "official_prices.json").read_text(encoding="utf-8")
         )
 
+    def test_repair_economy_prices(self):
+        entry = rp.normalize_official_prices(self.raw, site="ai")["Nano Banana 3 Edit Economy"]
+        for res, price in [("1K", .02), ("2K", .02), ("4K", .05), ("8K", .15)]:
+            quote = cb.estimate({"official": entry}, quantity=1, res=res)
+            self.assertEqual(quote["amount"], price)
+            self.assertEqual(quote["currency"], "USD")
+
     def test_ai_site_prices_are_real_usd(self):
         ai_models = rp.normalize_official_prices(self.raw, site="ai")
         entry = ai_models.get("gpt-image-2.0/text-to-image-channel-low-price")

@@ -11,6 +11,15 @@
 .tile-dialog button:hover:enabled,.tile-progress button:hover:enabled { background:var(--ui-hover) }
 .tile-menu { margin:0; position:fixed; padding:6px; border-radius:12px }
 .local-panel .tile-stage img,.local-band,.local-box,.local-panel .tile-stage i { pointer-events:none; user-select:none }
+.local-panel .tile-stage { overflow:hidden; isolation:isolate }
+.local-panel .tile-stage.grab,.local-panel .tile-stage.grab .local-ink { cursor:grab }
+.local-panel .tile-stage.grab i { display:none }
+.local-panel .local-view,.local-fill { display:flex; gap:8px; align-items:center; font-size:12px }
+.local-panel .local-view { justify-content:center; color:var(--ui-text-muted) }
+.local-panel .local-view button { padding:4px 10px; background:var(--ui-surface) }
+.local-view output { min-width:5ch; font-variant-numeric:tabular-nums }
+.local-fill { cursor:pointer; align-self:flex-start }
+.local-fill input { accent-color:var(--ui-action-primary); margin:0 }
 .local-ink { opacity:.55; touch-action:none; cursor:crosshair }
 .local-box { position:absolute; box-sizing:border-box; border:2px dashed #54adff; box-shadow:0 0 0 3000px #07132485 }
 .local-panel .tile-stage i { position:absolute; border-radius:50%; border:1px solid white; box-shadow:0 0 0 1px #000a; transform:translate(-50%,-50%) }
@@ -109,7 +118,7 @@
     .tile-modes { order:1; flex-basis:100% }
 }
 .tile-panel footer { border-top:1px solid var(--ui-border); color:var(--ui-text-muted) }
-.tile-panel button.tile-primary { background:var(--ui-action-primary); color:var(--ui-on-action-primary); flex:none; padding:10px 22px }
+.tile-panel button.tile-primary { background:var(--ui-action-primary); color:var(--ui-on-action-primary); flex:none; max-width:65%; overflow-wrap:anywhere; padding:10px 16px }
 .tile-panel button.tile-primary:hover:enabled { background:var(--ui-brand); color:var(--ui-on-brand) }
 .tile-columns { display:grid; grid-template-columns:minmax(0,1fr) 360px; min-height:0; overflow:auto }
 .tile-settings,.tile-left { display:flex; flex-direction:column; gap:14px; padding:22px; min-width:0 }

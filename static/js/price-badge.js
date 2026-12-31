@@ -47,7 +47,7 @@
     // 请求带上一个只增不减的 nonce 让每次都是新 URL，再核对响应里的 user_id /
     // profile_id 与当前会话一致，不一致就重发一次——宁可多一次请求，也不能显示别人的价。
     function fetchEstimate(spec) {
-        const key = backendKey(spec);
+        const key = JSON.stringify([readBridge(),backendKey(spec)]);
         const now = Date.now();
         const hit = cache.get(key);
         if (hit && now - hit.at < TTL_MS) return hit.estimate;
@@ -306,5 +306,15 @@
         return handle;
     }
 
-    window.RHPriceBadge = { attach, refreshAnchor(anchor) { if (anchor && anchor._rhPriceRefresh) anchor._rhPriceRefresh(); } };
+    // Repairs submit independent single-image jobs, even for fixed per-call rates.
+    async function imageBatch(spec, count){
+        const unit = await fetchEstimate({...spec, kind:'model', quantity:'1'});
+        if(!(unit?.amount > 0) || ['unknown','error'].includes(unit.confidence) || unit.source==='unknown') return null;
+        const total = {...unit};
+        for(const key of ['amount','low','high']) total[key] = Number(unit[key] || 0) * count;
+        const result = describe(total, 1);
+        if(count > 1) result.title = `${describe(unit,1).label} × ${count} · ${result.title}`;
+        return result;
+    }
+    window.RHPriceBadge = { imageBatch, attach, refreshAnchor(anchor) { if (anchor && anchor._rhPriceRefresh) anchor._rhPriceRefresh(); } };
 })();

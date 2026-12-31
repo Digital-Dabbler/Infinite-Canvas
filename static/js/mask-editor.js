@@ -2314,5 +2314,6 @@
         }
     };
 
+    MaskEditor.fillHolesInLayer = fillHolesInLayer;
     window.MaskEditor = MaskEditor;
 })();

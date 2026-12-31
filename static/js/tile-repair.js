@@ -322,6 +322,34 @@ const tileRepairs = (() => {
         }
         status.textContent=t('wait');refresh();
     }
+    // Offset from viewport center, keeping the source pixel under the pointer.
+    function zoomOffset(pointer,center,viewportCenter,factor){
+        return pointer+(center-pointer)*factor-viewportCenter;
+    }
+    function repairPrice(dialog,button){
+        let key, timer, seq=0;
+        dialog.addEventListener('close',()=>{clearTimeout(timer);seq++;});
+        return (provider,id,res,count,prompt)=>{
+            const spec={id,res,promptChars:Array.from(prompt.trim()).length};
+            const next=JSON.stringify([provider,spec,count]);
+            if(key===next) return;
+            key=next;
+            const request=++seq;
+            clearTimeout(timer);
+            const render=quote=>{
+                button.textContent=t('start')+' · '+(quote?.label || t('noPrice'));
+                button.title=quote?.title || '';
+            };
+            render(null);
+            if(provider!=='runninghub' || !id || !count) return;
+            timer=setTimeout(async()=>{
+                try{
+                    const quote=await window.RHPriceBadge.imageBatch(spec,count);
+                    if(request===seq) render(quote);
+                }catch{ /* Keep the no-estimate label. */ }
+            },180);
+        };
+    }
     function localEditor({node,item},inspect=false){
         const models=availableLocalModels();
         if(!models.length){toast(t('localNone'));return;}
@@ -334,12 +362,14 @@ const tileRepairs = (() => {
             <div class="tile-columns">
                 <section class="tile-left">
                     <div class="tile-stage"><div><img alt=""><canvas class="local-band"></canvas><canvas class="local-ink"></canvas><div class="local-box" hidden></div><i hidden></i></div></div>
+                    <div class="local-view" title="${t('navigate')}"><button type="button" data-fit>${t('fit')}</button><output data-zoom>100%</output></div>
                     <div class="local-legend"><span>${t('ink')}</span><span>${t('band')}</span><span>${t('frame')}</span></div>
                     <div class="local-metrics"></div>
                 </section>
                 <section class="tile-settings">
                     <h3 class="tile-step"><b>1</b>${t('area')}</h3>
                     <div class="local-tools">${['pen','eraser','clear'].map(k=>`<button type="button" data-tool="${k}">${t(k)}</button>`).join('')}</div>
+                    <label class="local-fill"><input type="checkbox" name="fill" checked> ${t('fill')}</label>
                     ${slider('brushSize',48,1,512,'px')}
                     ${slider('context',50,0,200,'%')}
                     ${slider('feather',16,0,128,'px')}
@@ -353,7 +383,7 @@ const tileRepairs = (() => {
                     <textarea id="local-prompt" name="prompt" required minlength="2" maxlength="16000" rows="5"></textarea>
                 </section>
             </div>
-            <footer><strong role="status"></strong><button class="tile-primary" disabled>${t('startLocal')}</button></footer>
+            <footer><strong role="status"></strong><button class="tile-primary" disabled>${t('start')}</button></footer>
         </form>`);
         const q=s=>d.querySelector(s), form=q('form'), f=form.elements;
         const img=q('img'), stage=q('.tile-stage'), frame=q('.local-box'), cursor=q('.tile-stage i');
@@ -371,24 +401,71 @@ const tileRepairs = (() => {
         f.prompt.value=saved.prompt || t('localPrompt');
         f.tolerance.checked=saved.tolerance!==false;
         q('.local-generation').innerHTML=localControls(saved);
+        const price=repairPrice(d,start);
+        f.fill.checked=saved.fill!==false;
+        const raw=document.createElement('canvas');raw.width=0;
+        let pan=null, space=false, zoom=1, dx=0, dy=0, fixedScale=0;
         function sliders(){
             for(const output of d.querySelectorAll('[data-unit]')) output.value=output.previousElementSibling.value+output.dataset.unit;
         }
         sliders();
         function ready(){
+            price('runninghub',f.versionModel.value,f.resolution.value,1,f.prompt.value);
             start.disabled=busy || !plan || f.prompt.value.trim().length<2 || !!stroke;
         }
         function draw(){
             if(!loaded) return;
             const [w,h]=plan?.padded || [ink.width,ink.height], [ox,oy]=plan?.offset || [0,0];
-            const scale=Math.min(stage.clientWidth/w,stage.clientHeight/h);
-            img.parentElement.style.cssText=`width:${w*scale}px;height:${h*scale}px`;
+            const fit=Math.min(stage.clientWidth/w,stage.clientHeight/h);
+            const scale=fixedScale || fit;
+            if(!scale) return;
+            zoom=scale/fit;
+            q('[data-zoom]').value=Math.round(100*zoom)+'%';
+            const left=(stage.clientWidth-ink.width*scale)/2+dx-ox*scale;
+            const top=(stage.clientHeight-ink.height*scale)/2+dy-oy*scale;
+            img.parentElement.style.cssText=`width:${w*scale}px;height:${h*scale}px;left:${fixedScale?left:(stage.clientWidth-w*scale)/2}px;top:${fixedScale?top:(stage.clientHeight-h*scale)/2}px`;
             for(const el of [img,ink,band]) el.style.cssText=`position:absolute;left:${100*ox/w}%;top:${100*oy/h}%;width:${100*ink.width/w}%;height:${100*ink.height/h}%`;
             frame.hidden=!plan;
             if(!plan) return;
             const [x,y,cw,ch]=plan.boxes[0];
             frame.style.cssText=`left:${100*(x+ox)/w}%;top:${100*(y+oy)/h}%;width:${100*cw/w}%;height:${100*ch/h}%`;
         }
+        function moveView(x,y,factor){
+            const r=ink.getBoundingClientRect(), s=stage.getBoundingClientRect();
+            if(!r.width) return;
+            fixedScale=r.width/ink.width*factor;
+            dx=zoomOffset(x,r.left+r.width/2,s.left+s.width/2,factor);
+            dy=zoomOffset(y,r.top+r.height/2,s.top+s.height/2,factor);
+            cursor.hidden=true;
+            draw();
+        }
+        stage.onwheel=e=>{
+            e.preventDefault();
+            if(!loaded || busy || stroke || pan) return;
+            const next=Math.min(64,Math.max(.25,zoom*Math.exp(-e.deltaY*(e.deltaMode ? .05 : .0015))));
+            moveView(e.clientX,e.clientY,next/zoom);
+        };
+        q('[data-fit]').onclick=()=>{fixedScale=dx=dy=0;cursor.hidden=true;draw();};
+        d.addEventListener('keydown',e=>{
+            if(e.code!=='Space' || e.target.closest('textarea,[contenteditable=true]')) return;
+            if(e.target.closest('button,input,select') && !stage.matches(':hover')) return;
+            e.preventDefault();space=true;stage.classList.add('grab');
+        });
+        function endSpace(){space=false;stage.classList.remove('grab');}
+        d.addEventListener('keyup',e=>{if(e.code==='Space') endSpace();});
+        window.addEventListener('blur',endSpace);
+        d.addEventListener('close',()=>window.removeEventListener('blur',endSpace));
+        stage.addEventListener('pointerdown',e=>{
+            if(!loaded || busy || stroke || pan || !(e.button===1 || (space && e.button===0))) return;
+            e.preventDefault();e.stopPropagation();stage.setPointerCapture(e.pointerId);
+            moveView(0,0,1);
+            pan={id:e.pointerId,x:e.clientX-dx,y:e.clientY-dy};
+        },true);
+        stage.onpointermove=e=>{
+            if(pan?.id!==e.pointerId) return;
+            dx=e.clientX-pan.x;dy=e.clientY-pan.y;draw();
+        };
+        stage.onlostpointercapture=e=>{if(pan?.id===e.pointerId) pan=null;};
         const observer=new ResizeObserver(draw);
         observer.observe(stage);
         d.addEventListener('close',()=>{seq++;clearTimeout(timer);observer.disconnect();});
@@ -443,8 +520,33 @@ const tileRepairs = (() => {
             }
             c.putImageData(pixels,0,0);
         }
+        // Keep original strokes only inside their bounds. The fill canvas can be
+        // much smaller than the full-resolution photo.
+        let rawX=0,rawY=0;
+        function restoreInk(){
+            if(!raw.width) return;
+            ctx.clearRect(rawX,rawY,raw.width,raw.height);
+            ctx.globalCompositeOperation='source-over';
+            ctx.drawImage(raw,rawX,rawY);
+            raw.width=0;
+        }
         function changed(){
+            raw.width=0;
             bounds=maskBounds(ctx.getImageData(0,0,ink.width,ink.height).data,ink.width,ink.height);
+            if(bounds && f.fill.checked){
+                const [x,y,r,b]=bounds;
+                rawX=Math.max(0,x-1);rawY=Math.max(0,y-1);
+                raw.width=Math.min(ink.width,r+1)-rawX;
+                raw.height=Math.min(ink.height,b+1)-rawY;
+                raw.getContext('2d').drawImage(ink,-rawX,-rawY);
+                const filled=window.MaskEditor.fillHolesInLayer(raw,[255,57,78]);
+                if(filled){
+                    ctx.globalCompositeOperation='source-over';
+                    ctx.drawImage(filled,rawX,rawY);
+                    bounds=maskBounds(ctx.getImageData(rawX,rawY,raw.width,raw.height).data,raw.width,raw.height)
+                        .map((v,i)=>v+(i%2?rawY:rawX));
+                }
+            }
             showBand();preview();
         }
         function choose(mode){
@@ -472,7 +574,8 @@ const tileRepairs = (() => {
             stroke.x=x;stroke.y=y;
         }
         ink.onpointerdown=e=>{
-            if(!loaded || busy || stroke || e.button!==0) return;
+            if(!loaded || busy || pan || stroke || e.button!==0) return;
+            restoreInk();
             ink.setPointerCapture(e.pointerId);stroke={id:e.pointerId};
             seq++;clearTimeout(timer);frame.hidden=true;band.width=1;ready();paint(e);
         };
@@ -483,6 +586,7 @@ const tileRepairs = (() => {
         };
         form.oninput=e=>{
             sliders();
+            if(e.target===f.fill){if(loaded){restoreInk();changed();}return;}
             if(['prompt','tolerance','brushSize'].includes(e.target.name)){ready();return;}
             if(e.target===f.feather && loaded) showBand();
             preview();
@@ -530,6 +634,7 @@ const tileRepairs = (() => {
             const payload={...body,version:plan.version,tolerance:f.tolerance.checked,prompt:f.prompt.value.trim()};
             const snapshot={};
             for(const k of ['model','context','feather','aspect_ratio','resolution','thinking_level','tolerance','prompt']) snapshot[k]=payload[k];
+            snapshot.fill=f.fill.checked;
             snapshot.brushSize=f.brushSize.value;
             q('.tile-settings').inert=true;
             try{
@@ -649,6 +754,7 @@ const tileRepairs = (() => {
         trigger.onclick=()=>openPicker(trigger,groups,selected,index=>{
             selected=models[index]; showModel(); loadControls();
         });
+        const price=repairPrice(d,start);
         let plan, body, seq=0, timer, busy=false, target;
         img.nextElementSibling.onclick=e=>{
             if(plan && e.target.hasAttribute('data-block')) showCrop(img,plan,+e.target.dataset.block);
@@ -669,6 +775,7 @@ const tileRepairs = (() => {
         observer.observe(stage);
         d.addEventListener('close',()=>{observer.disconnect(); clearTimeout(timer); seq++;});
         function ready(){
+            price(selected?.provider_id,selected?.model,f.resolution?.value || controls?.default,plan?.count,f.prompt.value);
             start.disabled = busy || !plan || !selected || !f.prompt.value.trim();
             if(plan) status.textContent = plan.count+' '+t('blocks')+' · '+t('expected')+' '+plan.count+' '+t('callUnit');
         }

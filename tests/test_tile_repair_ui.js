@@ -37,7 +37,7 @@ const context = {
     fetch:async ()=>({ok:true,json:async()=>({target:job})})
 };
 const source = read('js/tile-repair.js').replace('return {menu,progress,restore};',
-    'return {menu,progress,restore,rectangles,modelGroups,pickerHtml,initialModel,remember,previous,memoryKey,generationButtons,gridValues,savedGrid,summary,maskBounds,availableLocalModels,versionButtons,debugHistory,colorMask,localControls};');
+    'return {menu,progress,restore,rectangles,modelGroups,pickerHtml,initialModel,remember,previous,memoryKey,generationButtons,gridValues,savedGrid,summary,maskBounds,availableLocalModels,versionButtons,debugHistory,colorMask,localControls,zoomOffset};');
 const ui = vm.runInNewContext(source+'; tileRepairs',context);
 assert.ok(source.includes('class="tile-tolerance">${check(\'tolerance\')}<small>${t(\'toleranceHint\')}</small>'));
 const modes=source.split('class="tile-modes"')[1].split('</div>')[0];
@@ -194,5 +194,32 @@ assert.equal(ui.rectangles(plan,false,false),'');
     job.status='running';
     assert.match(ui.progress(node),/data-tile="cancel"/);
     assert.equal(ui.progress({...node,images:[{}]}),'');
+    for(const factor of [.25,1,2,8,64]){
+        const pointer=135, center=280, viewportCenter=330, width=420;
+        const moved=viewportCenter+ui.zoomOffset(pointer,center,viewportCenter,factor);
+        assert.equal((pointer-moved)/(width*factor),(pointer-center)/width);
+    }
+    const window={};
+    const document={createElement:()=>({getContext(){return {putImageData:p=>{this.pixels=p.data;}};}})};
+    vm.runInNewContext(read('js/mask-editor.js'),{window,document});
+    const ring=new Uint8ClampedArray(5*5*4);
+    for(const i of [6,7,8,11,13,16,17,18]) ring[i*4+3]=255;
+    const layer={width:5,height:5,getContext:()=>({
+        getImageData:()=>({data:ring}),createImageData:()=>({data:new Uint8ClampedArray(ring.length)})
+    })};
+    const center=()=>window.MaskEditor.fillHolesInLayer(layer,[255,57,78]).pixels[12*4+3];
+    assert.equal(center(),255);
+    assert.equal(ring[12*4+3],0);
+    ring[7*4+3]=0;
+    assert.equal(center(),0);
+    const fetch=async url=>({ok:true,json:async()=>({estimate:url.includes('res=1K')
+        ? {amount:.02,currency:'USD',source:'official',confidence:'low'} : {confidence:'unknown'}})});
+    vm.runInNewContext(read('js/price-badge.js'),{window,fetch,URLSearchParams});
+    const quote=window.RHPriceBadge.imageBatch;
+    const spec={id:'Nano Banana 3 Edit Economy',res:'1K'};
+    assert.equal((await quote(spec,1)).label,'≈$0.02');
+    assert.equal((await quote(spec,6)).label,'≈$0.12');
+    assert.match((await quote(spec,6)).title,/0.02 × 6/);
+    assert.equal(await quote({...spec,res:'auto'},1),null);
     console.log('Tile repair UI state checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
