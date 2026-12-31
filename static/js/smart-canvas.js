@@ -1844,6 +1844,14 @@ function isSmartNoteNode(node){
 function isCanvasOrganizerNode(node){
     return isWorkflowOrganizerNode(node) || isSmartNoteNode(node);
 }
+function isRepairResultNode(node){
+    if(!isSmartImageGenerationNode(node)) return false;
+    if(node.repairMode || node.pendingTasks?.some(task=>task.taskId?.startsWith('repair_'))) return true;
+    // Older results predate repairMode. Only recognize the original repair batch.
+    return Boolean(node.images?.length && node.images.every(image=>
+        /^repair_[a-f0-9]{32}$/i.test(image.canvasBatchId || '') ||
+        (!image.canvasBatchId && /\/repair_[a-f0-9]{32}\.png(?:[?#]|$)/i.test(image.url || ''))));
+}
 function isSmartRunnableNode(node){
     // 上传节点只是素材入口；去背景/半透明产品/擦除/放大节点是已完成的媒体结果，不能再次作为普通生成节点运行。
     return Boolean(isSmartGenerationNode(node) && !isSmartBackgroundRemovalNode(node) && !isSmartTranslucentMattingNode(node) && !isSmartEraseNode(node) && !isSmartComfyUpscaleNode(node));
@@ -12619,6 +12627,22 @@ async function deleteCanvasLogEntry(logId, deleteMedia=false){
         toast(err?.message || tr('canvas.logDeleteFailed'));
     }
 }
+function repairLogSummary(settings){
+    if(!['local','tiles'].includes(settings?.repairMode)) return '';
+    const label=key=>tr('smart.repair.'+key);
+    const parts=[label(settings.repairMode),settings.resolution,
+        settings.aspect_ratio==='auto'?label('auto'):settings.aspect_ratio,
+        settings.tile?.join('×')];
+    if(settings.repairMode==='local'){
+        if(settings.thinking_level) parts.push(label('thinking_level')+' '+label(settings.thinking_level));
+        if(settings.context!=null) parts.push(label('context')+' '+settings.context+'%');
+        if(settings.feather!=null) parts.push(label('feather')+' '+settings.feather+'px');
+    }else{
+        parts.push(settings.columns+'×'+settings.rows+' '+label('blocks'));
+        if(settings.overlap_percent!=null) parts.push(label('overlap')+' '+settings.overlap_percent+'%');
+    }
+    return parts.filter(Boolean).join(' · ');
+}
 function renderSmartCanvasLog(){
     const logs = canvas?.logs || [];
     smartLogList.innerHTML = logs.length ? logs.map(log => {
@@ -12651,6 +12675,7 @@ function renderSmartCanvasLog(){
                     <span class="log-chip">${escapeHtml(formatRunDuration(log.runMs || 0))}</span>
                 </div>
                 <div class="log-subline">${subParts.map(part => `<span title="${escapeAttr(part)}">${escapeHtml(part)}</span>`).join('')}</div>
+                ${log.runSettings?.repairMode ? `<div class="log-repair-settings">${escapeHtml(repairLogSummary(log.runSettings))}</div>` : ''}
                 ${log.error ? `<div class="log-error" title="${escapeAttr(log.error)}" data-error="${escapeAttr(log.error)}">${escapeHtml(log.error)}</div>` : ''}
                 <div class="log-prompt" title="${escapeAttr(log.prompt || tr('canvas.noPromptMeta'))}" data-prompt="${escapeAttr(log.prompt || '')}">${escapeHtml(log.prompt || tr('canvas.noPromptMeta'))}</div>
                 <div class="log-actions">
@@ -25309,8 +25334,9 @@ function updateComposer(){
         hideComfyNoPromptHint();
         return;
     }
-    composer.classList.toggle('open', isSmartRunnableNode(node));
-    if(!isSmartRunnableNode(node)){
+    const showComposer = isSmartRunnableNode(node) && !isRepairResultNode(node);
+    composer.classList.toggle('open', showComposer);
+    if(!showComposer){
         if(cascadeRunBtn) cascadeRunBtn.style.display = 'none';
         if(runBtn) delete runBtn.dataset.nodeId;
         savePromptDraftForCurrent();

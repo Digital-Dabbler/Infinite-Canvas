@@ -682,7 +682,7 @@ const tileRepairs = (() => {
                     const r=nodeRect(node);
                     target=createImageGenerationNode({x:r.x+r.width+180,y:r.y+100},
                         {skipUndo:true,select:true,deferRender:true,deferSave:true,settingsMemory:false});
-                    target.title=t('local');addConnection(node.id,target.id,'input');
+                    target.repairMode='local';target.title=t('local');addConnection(node.id,target.id,'input');
                     render();updateComposer();scheduleSave();
                 }
                 if(!await saveCanvas() || !nodes.some(n=>n.id===target.id) || !d.open) throw Error(t('changed'));
@@ -902,7 +902,7 @@ const tileRepairs = (() => {
                     const r = nodeRect(node);
                     target = createImageGenerationNode({x:r.x+r.width+180,y:r.y+100},
                         {skipUndo:true,select:true,deferRender:true,deferSave:true,settingsMemory:false});
-                    target.title=t('tiles');
+                    target.repairMode='tiles';target.title=t('tiles');
                     addConnection(node.id,target.id,'input');
                     render(); updateComposer(); scheduleSave();
                 }
@@ -929,7 +929,7 @@ const tileRepairs = (() => {
         }
         const blocked=failed && unknown && job.can_check===false && !job.offline;
         const diag=job.diagnostic;
-        const details=diag?[t(diag.issue),diag.http && 'HTTP '+diag.http,diag.code && 'RunningHub '+diag.code].filter(Boolean).join(' · '):'';
+        const details=diag?[t(diag.issue),diag.detail,diag.http>=400 && 'HTTP '+diag.http,diag.code && 'RunningHub '+diag.code].filter(Boolean).join(' · '):'';
         const action = job.offline ? 'refresh' : failed ? (unknown ? 'check' : done===job.blocks.length ? 'combine' : 'again') : 'cancel';
         const deviations = job.blocks.map((b,i)=>b.state==='mismatch' && b.actual
             ? `#${i+1} · ${b.actual.join('×')} · ${(100*b.deviation).toFixed(2)}%` : '').filter(Boolean);

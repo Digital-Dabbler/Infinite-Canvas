@@ -121,6 +121,57 @@ async def dispatch(indices, work, stopped, limit=6):
             raise result
 
 
+def repair_history_settings(submission, plan):
+    local_mode = plan.get('local')
+    keys = ('context', 'feather', 'thinking_level') if local_mode else ('overlap_percent', 'restore')
+    data = {k: submission[k] for k in (*keys, 'provider_id', 'model', 'tolerance') if k in submission}
+    data.update(apiKind='image', repairMode='local' if local_mode else 'tiles',
+                aspect_ratio=plan.get('aspect_ratio') or submission.get('aspect_ratio'),
+                resolution=plan.get('resolution') or submission.get('resolution'),
+                tile=plan.get('tile'), count=plan.get('count'))
+    if not local_mode:
+        data.update(columns=len(plan.get('xs', [])), rows=len(plan.get('ys', [])))
+    return data
+
+
+def repair_error(blocks):
+    labels = {'invalidParams': '参数校验失败', 'maskUpload': '遮罩处理或上传失败',
+              'inputUpload': '底图上传失败', 'upstreamFailed': '平台生成失败',
+              'unconfirmed': '提交结果待核对，请勿重复提交', 'rejected': '提交被拒绝',
+              'rateLimited': '请求过于频繁', 'tooLarge': '上传内容过大',
+              'endpointMissing': '找不到模型接口', 'authDenied': '平台拒绝访问'}
+    for block in blocks:
+        diag = block.get('diagnostic') or {}
+        if diag and block.get('state') in ('unknown', 'failed'):
+            parts = [labels.get(diag.get('issue'), '修复失败'), diag.get('detail')]
+            if diag.get('code'):
+                parts.append('RunningHub ' + str(diag['code']))
+            if diag.get('http', 200) >= 400:
+                parts.append('HTTP ' + str(diag['http']))
+            return ' · '.join(filter(None, parts))
+    return 'Incomplete tile repair'
+
+
+def restore_repair_history(canvas, user_id, lookup):
+    # Read-only enrichment for older failed runs still held in the task store.
+    for log in canvas.get('logs') or []:
+        if not isinstance(log, dict) or log.get('error') != 'Incomplete tile repair':
+            continue
+        tid = str(log.get('local_task_id') or '')
+        if not tid.startswith('repair_'):
+            continue
+        task = lookup(tid) or {}
+        binding = task.get('canvas_binding') or {}
+        if (task.get('type') != 'tile-repair' or task.get('user_id') != user_id
+                or binding.get('canvas_id') != canvas.get('id') or binding.get('node_id') != log.get('nodeId')):
+            continue
+        submission = task.get('submission') or {}
+        log['error'] = repair_error(task.get('blocks') or [])
+        if submission:
+            log['prompt'] = submission.get('prompt', '')
+            log['runSettings'] = repair_history_settings(submission, task.get('plan') or {})
+
+
 class Repair:
     def __init__(self, api):
         self.api = api
@@ -288,7 +339,8 @@ class Repair:
         bound = a.register_bound_canvas_task(job, {
             'nodeType': 'smart-image-generation',
             'refs': [{'url':body.url, 'kind':'image', 'nodeId':body.source_id}],
-            'settings': {'provider_id':body.provider_id, 'model':body.model, 'apiKind':'image'}
+            'prompt': body.prompt,
+            'settings': repair_history_settings(job['submission'], plan)
         })
         if not bound:
             a.canvas_task_update(tid, dict(status='failed', error='Binding failed'))
@@ -407,6 +459,8 @@ class Repair:
                 if not issue:
                     issue = 'unconfirmed' if unknown else 'rejected'
                 diagnostic = {'issue': issue}
+                if getattr(exc, 'repair_detail', ''):
+                    diagnostic['detail'] = exc.repair_detail
                 if getattr(exc, 'repair_http', None):
                     diagnostic['http'] = exc.repair_http
                 if getattr(exc, 'repair_code', None):
@@ -530,7 +584,7 @@ class Repair:
                 elif any(b['state']=='mismatch' for b in blocks):
                     error = 'Tile aspect mismatch'
                 elif not error:
-                    error = 'Incomplete tile repair'
+                    error = repair_error(blocks)
         except Exception:
             error = 'Repair interrupted'
         finally:

@@ -1,3 +1,4 @@
+.log-repair-settings { font-size:12px; line-height:1.55; color:var(--ui-text-muted); overflow-wrap:anywhere }
 .tile-dialog,.tile-progress {
     color:var(--ui-text); background:var(--ui-surface); border:1px solid var(--ui-border); border-radius:16px;
     box-shadow:var(--ui-shadow-floating); font:14px/1.5 system-ui,sans-serif; color-scheme:inherit;

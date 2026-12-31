@@ -137,6 +137,25 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any('/api/canvas-tile-repairs/' in route.path and '/debug/' in route.path
                              for route in a.app.routes if hasattr(route, 'path')))
 
+    def test_repair_history_diagnostics_and_legacy_binding(self):
+        from canvas_tile_repair import restore_repair_history
+        raw = {"errorCode":"1007", "errorMessage":"field 'aspectRatio' length 4 is greater than the maximum length 3 https://example.invalid/private"}
+        detail = a.local_repair_submission_error(200, raw).repair_detail
+        self.assertIn("aspectRatio", detail)
+        self.assertIn("3", detail)
+        self.assertNotIn("private", detail)
+        self.assertFalse(a.repair_validation_detail({"msg":"Bearer SECRET https://example.invalid/secret"}))
+        row = dict(local_task_id='repair_old', nodeId='dest', error='Incomplete tile repair')
+        canvas = dict(id='canvas',logs=[row])
+        task = dict(type='tile-repair',user_id='u',canvas_binding=dict(canvas_id='canvas', node_id='dest'),
+                    submission=dict(prompt='fix'), plan=dict(local=True),
+                    blocks=[dict(state='failed',diagnostic=dict(issue='invalidParams',code='1007'))])
+        restore_repair_history(canvas,'other',lambda _:task)
+        self.assertNotIn('prompt', row)
+        restore_repair_history(canvas,'u',lambda _:task)
+        self.assertEqual(row['prompt'],'fix')
+        self.assertIn('1007',row['error'])
+
     def test_local_submission_errors_are_sanitized(self):
         for status, raw, terminal in [
             (200, {"errorCode":"1007","message":"private content"}, True),
@@ -177,6 +196,12 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
                     {'images':['/assets/wrong.png']}]) as gen:
             first = await self.wait(await self.service.submit(body,self.req))
             self.assertEqual(first['status'],'failed')
+            log = next(row for row in a.load_canvas(body.canvas_id)['logs'] if row['local_task_id']==first['id'])
+            self.assertIn('1007', log['error'])
+            self.assertNotIn('private content', log['error'])
+            self.assertEqual(log['prompt'], body.prompt)
+            self.assertEqual(log['runSettings']['repairMode'], 'local')
+            self.assertEqual(log['runSettings']['resolution'], '2K')
             self.assertEqual(self.service.public(first)['diagnostic'],
                              {'issue':'invalidParams','http':200,'code':'1007'})
             second = await self.wait(await self.service.retry(first['id'],self.req))

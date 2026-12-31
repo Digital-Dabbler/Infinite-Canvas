@@ -6,6 +6,16 @@ const vm = require('node:vm');
 const root = path.join(__dirname,'../static');
 const read = name => fs.readFileSync(path.join(root,name),'utf8');
 const html = read('smart-canvas.html');
+const canvasSource=read('js/smart-canvas.js');
+const isRepair=vm.runInNewContext(canvasSource.slice(canvasSource.indexOf('function isRepairResultNode('),
+    canvasSource.indexOf('function isSmartRunnableNode('))+';isRepairResultNode',
+    {isSmartImageGenerationNode:n=>n.type==='smart-image-generation'});
+const resultNode={type:'smart-image-generation'};
+assert.equal(isRepair({...resultNode,repairMode:'local'}),true);
+assert.equal(isRepair({...resultNode,repairMode:'tiles'}),true);
+assert.equal(isRepair({...resultNode,images:[{canvasBatchId:'repair_'+'a'.repeat(32)}]}),true);
+assert.equal(isRepair({...resultNode,images:[{canvasBatchId:'normal'}]}),false);
+assert.match(canvasSource,/showComposer = isSmartRunnableNode\(node\) && !isRepairResultNode\(node\)/);
 assert.ok(html.includes('data-image-toolbar-action="repair"'));
 const toolbar = html.split('id="imageActionToolbar"')[1].split('</div>')[0];
 const css = read('css/smart-canvas.css');

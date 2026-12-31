@@ -19436,6 +19436,39 @@ async def runninghub_attach_reference_mask(client, provider, body, params, refer
     return True
 
 
+def repair_validation_detail(data):
+    # Reconstruct only known field names and constraints. Upstream messages can
+    # echo the entire prompt, signed media links or credentials.
+    fields = ("aspectRatio", "resolution", "thinkingLevel", "background", "outputFormat",
+              "enableWebSearch", "enableImageSearch", "imageUrls", "maskUrl", "prompt",
+              "systemPrompt", "videoUrl", "pdfUrl")
+    nested = data.get("data")
+    for source in (data, nested, data.get("error")):
+        if not isinstance(source, dict):
+            continue
+        message = " ".join(str(source.get(k) or "")[:1000] for k in
+                           ("field", "fieldKey", "errorMessage", "msg", "message", "detail", "error"))
+        message = re.sub(r"(?i)https?://\S+|bearer\s+\S+|data:[^\s]+", " ", message)
+        match = RUNNINGHUB_FIELD_LENGTH_ERROR_RE.search(message)
+        if match and match[1] in fields and max(len(match[2]), len(match[3])) <= 8:
+            return f"{match[1]} 长度为 {match[2]}，上限为 {match[3]}"
+        names = [key for key in fields if re.search(r"(?<![a-zA-Z0-9_])" + key + r"(?![a-zA-Z0-9_])", message, re.I)]
+        for pattern, reason in (
+            ("insufficient (balance|funds|credits)|余额不足", "账户余额不足"),
+            ("required|missing|empty|必填|为空|缺少", "缺少必填参数"),
+            ("dimension|size mismatch|same size|尺寸不一致", "图片尺寸不符合要求"),
+            ("expire|download|invalid url|过期|下载失败", "文件无法下载或地址已失效"),
+            ("too large|exceed|maximum|超出|超过", "超过允许的上限"),
+            ("not supported|unsupported|not in|enum|allowed|不支持|枚举", "取值不在允许范围内"),
+            ("invalid|format|不合法|格式|无效", "格式或取值无效"),
+        ):
+            if re.search(pattern, message, re.I):
+                return " · ".join([*names, reason])
+        if names:
+            return " · ".join(names)
+    return ""
+
+
 def local_repair_submission_error(status, raw):
     """Classify only explicit refusals. Never propagate vendor text into repair records."""
     data = raw if isinstance(raw, dict) else {}
@@ -19456,6 +19489,7 @@ def local_repair_submission_error(status, raw):
     exc.repair_issue = issue
     exc.repair_terminal = rejected
     exc.repair_http = status
+    exc.repair_detail = repair_validation_detail(data)
     if re.fullmatch(r"[0-9]{1,8}", code) and code not in {"0", "200"}:
         exc.repair_code = code
     return exc
@@ -27619,6 +27653,7 @@ async def import_canvas(request: Request, file: UploadFile = File(...), title: s
 async def get_canvas(canvas_id: str, request: Request):
     user = require_authenticated(request)
     canvas = load_canvas(canvas_id)
+    await asyncio.to_thread(canvas_tile_repair.restore_repair_history, canvas, user['id'], canvas_task_get)
     return {"canvas": canvas, "sharing": canvas_sharing_public(canvas, user), "boot_id": SERVER_BOOT_ID}
 
 @app.post("/api/canvases/{canvas_id}/operations")
