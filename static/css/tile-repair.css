@@ -116,6 +116,7 @@
     color:var(--ui-text); padding:9px; margin-top:5px; border-radius:7px; font:inherit;
 }
 .tile-settings textarea { resize:vertical }
+.local-panel .tile-settings > #local-prompt { flex:none; min-height:140px; overflow-y:auto }
 .tile-step { display:flex; align-items:center; gap:9px; margin:0; font-size:15px; font-weight:650 }
 .tile-step b,.tile-total { padding:3px 10px; border-radius:16px; background:var(--ui-selected); color:var(--ui-success); font-size:13px }
 .tile-step b { padding:0; display:grid; place-items:center; width:24px; height:24px }

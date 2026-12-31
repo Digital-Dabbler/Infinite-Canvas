@@ -9,6 +9,7 @@ const html = read('smart-canvas.html');
 assert.ok(html.includes('data-image-toolbar-action="repair"'));
 const toolbar = html.split('id="imageActionToolbar"')[1].split('</div>')[0];
 const css = read('css/smart-canvas.css');
+assert.match(read('css/tile-repair.css'),/#local-prompt\s*\{[^}]*flex:none;[^}]*min-height:140px/);
 const icons = new Set();
 for(const name of ['edit','remove-redraw','repair','mask','brush']){
     const button = toolbar.split('data-image-toolbar-action="'+name+'"')[1].split('</button>')[0];
