@@ -12,10 +12,14 @@ from pydantic import BaseModel, Field
 from PIL import Image
 
 import tile_repair as tiles
+import local_repair as local
 from tile_sizing import Sizing
 
 
 class Source(BaseModel):
+    region: Optional[tuple[int,int,int,int]] = None
+    context: int = Field(default=50, ge=0, le=200)
+    feather: int = Field(default=16, ge=0, le=128)
     canvas_id: str = Field(min_length=1)
     source_id: str = Field(min_length=1)
     url: str = Field(min_length=1)
@@ -34,6 +38,7 @@ class Source(BaseModel):
 
 
 class Submission(Source):
+    mask_png: str = Field(default='', max_length=24_000_000, exclude=True)
     node_id: str = Field(min_length=1)
     version: str
     restore: bool = True
@@ -49,7 +54,9 @@ def inspect_source(path, body, sizing=None):
             size = image.size
             if image.getexif().get(274) in (5, 6, 7, 8):
                 size = size[::-1]
-            if sizing:
+            if body.region:
+                plan = local.plan(size, body)
+            elif sizing:
                 plan = sizing.plan(size,body)
             else:
                 plan = tiles.layout(size, body.mp, body.width, body.height, body.overlap)
@@ -223,6 +230,17 @@ class Repair:
         if body.version != plan['version']:
             raise HTTPException(409, 'Preview changed')
         options = model_options(cap, plan)
+        mask = None
+        if body.region:
+            if prior:
+                if not Path(a.output_path_for(prior['local_mask'], 'input')).is_file():
+                    raise HTTPException(409, 'Mask unavailable')
+            else:
+                try:
+                    mask = await asyncio.to_thread(local.decode_mask, body.mask_png, plan)
+                except (OSError, ValueError, Image.DecompressionBombError):
+                    raise HTTPException(422, 'Invalid mask')
+                body.mask_png = ''
         provider = a.resolve_upstream_context(request, body.provider_id).provider
         await a.ensure_runninghub_prompt_capability(provider, body.model, body.prompt)
         if not body.prompt.strip() or len(body.prompt) > a.ONLINE_IMAGE_PROMPT_MAX_LENGTH:
@@ -236,6 +254,9 @@ class Repair:
                 or body.node_id == body.source_id or (existing or {}).get('id') != (prior or {}).get('id')):
             raise HTTPException(409, 'Target changed')
         tid = 'repair_' + uuid.uuid4().hex
+        mask_name = (prior or {}).get('local_mask', '')
+        if mask is not None:
+            mask_name = tid + '_mask.png'
         binding = dict(canvas_id=body.canvas_id, node_id=body.node_id, batch_id=tid, batch_index=0)
         blocks = [dict(x) for x in prior['blocks']] if prior else [dict(state='queued') for _ in range(plan['count'])]
         if accept:
@@ -247,7 +268,7 @@ class Repair:
         job = a.canvas_task_create(dict(id=tid, type='tile-repair', canvas_binding=binding,
             user_id=user['id'], api_profile_id=profile['id'], provider_id=body.provider_id,
             model=body.model, status='queued', created_at=time.time(), updated_at=time.time(),
-            submission=body.model_dump(), blocks=blocks, plan=plan, error=''))
+            submission=body.model_dump(), blocks=blocks, plan=plan, error='', local_mask=mask_name))
         bound = a.register_bound_canvas_task(job, {
             'nodeType': 'smart-image-generation',
             'refs': [{'url':body.url, 'kind':'image', 'nodeId':body.source_id}],
@@ -257,7 +278,7 @@ class Repair:
             a.canvas_task_update(tid, dict(status='failed', error='Binding failed'))
             raise HTTPException(409, 'Binding failed')
         self.active.add(key)
-        asyncio.create_task(self.run(job, body, path, request, options, sizing))
+        asyncio.create_task(self.run(job, body, path, request, options, sizing, mask))
         await a.broadcast_bound_canvas_node(tid, bound)
         return self.public(job)
 
@@ -323,7 +344,9 @@ class Repair:
     async def generate(self, job, block, body, request, options, url, stopped, save):
         a = self.api
         payload = a.OnlineImageRequest(prompt=body.prompt, model=body.model, provider_id=body.provider_id,
-            reference_images=[a.AIReference(url=url, kind='image', name='tile.png')], n=1, **options)
+            reference_images=[a.AIReference(url=url, kind='image', name='tile.png',
+                role='local-repair' if body.region else '',
+                mask_url=a.output_url_for(job['local_mask'],'input') if body.region else '')], n=1, **options)
         for attempt in range(181):
             if stopped():
                 return
@@ -373,10 +396,11 @@ class Repair:
             a.ACTIVE_CANVAS_TASK_ID.reset(token)
             save()
 
-    async def run(self, job, body, path, request, options, sizing):
+    async def run(self, job, body, path, request, options, sizing, mask=None):
         a = self.api
         tid = job['id']
         plan, blocks = job['plan'], job['blocks']
+        mask_path = Path(a.output_path_for(job['local_mask'],'input')) if body.region else None
         error, result = '', None
         halted = False
 
@@ -392,7 +416,12 @@ class Repair:
                 if 'boxes' in plan:
                     return tiles.restore(output, plan['tile'], body.tolerance, blocks[i].get('accepted', False))
                 return tiles.read(output, plan['tile'])
-            out = tiles.merge(plan, load)
+            if body.region:
+                if inspect_source(path,body,sizing)['version'] != body.version:
+                    raise ValueError('Source changed')
+                out = local.compose(path,mask_path,load(0),plan)
+            else:
+                out = tiles.merge(plan, load)
             if body.restore and out.size != tuple(plan['original']):
                 out = out.resize(plan['original'], Image.Resampling.LANCZOS)
             name = tid + '.png'
@@ -433,6 +462,9 @@ class Repair:
 
         try:
             async with self.capacity:
+                if mask is not None:
+                    await asyncio.to_thread(mask.save,mask_path)
+                    mask.close()
                 a.canvas_task_update(tid, {'status': 'running'})
                 self.authorize(job, request)
                 verify = [i for i, b in enumerate(blocks) if b['state'] in ('unknown', 'running')]
@@ -471,6 +503,8 @@ class Repair:
                 await a.broadcast_bound_canvas_node(tid, canvas)
             if not error or job.get('cancelled') or error == 'Cancelled':
                 await asyncio.to_thread(self.cleanup, blocks)
+                if mask_path:
+                    await asyncio.to_thread(mask_path.unlink,missing_ok=True)
 
     def cleanup(self, blocks):
         # Never delete an adapter's existing asset or a user's source.

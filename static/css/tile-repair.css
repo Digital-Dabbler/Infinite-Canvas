@@ -10,6 +10,27 @@
 .tile-dialog button:disabled,.tile-progress button:disabled { opacity:.45; cursor:default }
 .tile-dialog button:hover:enabled,.tile-progress button:hover:enabled { background:var(--ui-hover) }
 .tile-menu { margin:0; position:fixed; padding:6px; border-radius:12px }
+.local-panel .tile-stage img,.local-band,.local-box,.local-panel .tile-stage i { pointer-events:none; user-select:none }
+.local-ink { opacity:.55; touch-action:none; cursor:crosshair }
+.local-box { position:absolute; box-sizing:border-box; border:2px dashed #54adff; box-shadow:0 0 0 3000px #07132485 }
+.local-panel .tile-stage i { position:absolute; border-radius:50%; border:1px solid white; box-shadow:0 0 0 1px #000a; transform:translate(-50%,-50%) }
+.local-legend,.local-tools { display:flex; justify-content:center; flex-wrap:wrap; gap:8px }
+.local-tools button { flex:1 }
+.local-tools button[aria-pressed=true] { background:var(--ui-selected); color:var(--ui-success) }
+.local-slider { display:grid; grid-template-columns:auto minmax(60px,1fr) 56px; align-items:center; gap:10px }
+.local-slider input { width:100%; margin:0 }
+.local-slider output { text-align:right; font-variant-numeric:tabular-nums }
+.local-panel .tile-settings { gap:11px }
+.local-panel .tile-step:first-child { border:0; padding-top:0 }
+.local-panel small,.local-legend,.local-metrics { font-size:12px; line-height:1.6; color:var(--ui-text-muted) }
+.local-legend span::before { content:""; display:inline-block; width:9px; height:9px; border-radius:3px; background:#ff394e; margin-right:5px }
+.local-legend span:nth-child(2)::before { background:#ffbe24 }
+.local-legend span:last-child::before { background:transparent; border:1px dashed #54adff }
+.local-panel footer strong { font-size:13px; font-weight:500 }
+@media(max-width:760px) {
+    .local-panel .tile-settings { order:0 }
+    .local-panel .tile-stage { flex:none }
+}
 .tile-menu::backdrop { background:transparent }
 .tile-menu button { display:block; text-align:left; width:100%; background:none }
 .tile-panel { width:980px; overflow:hidden }

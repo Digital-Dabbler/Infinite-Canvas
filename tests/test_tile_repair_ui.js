@@ -36,7 +36,7 @@ const context = {
     fetch:async ()=>({ok:true,json:async()=>({target:job})})
 };
 const source = read('js/tile-repair.js').replace('return {menu,progress,restore};',
-    'return {menu,progress,restore,rectangles,modelGroups,pickerHtml,initialModel,remember,previous,memoryKey,generationButtons,gridValues,savedGrid,summary};');
+    'return {menu,progress,restore,rectangles,modelGroups,pickerHtml,initialModel,remember,previous,memoryKey,generationButtons,gridValues,savedGrid,summary,maskBounds,availableLocalModels};');
 const ui = vm.runInNewContext(source+'; tileRepairs',context);
 assert.ok(source.includes('class="tile-tolerance">${check(\'tolerance\')}<small>${t(\'toleranceHint\')}</small>'));
 const modes=source.split('class="tile-modes"')[1].split('</div>')[0];
@@ -60,6 +60,16 @@ Object.assign(context,{
     localStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)}
 });
 const groups=ui.modelGroups();
+assert.equal(ui.availableLocalModels().length,0);
+const ids=['2.5','2.6'].flatMap(v=>['sunburst','flare'].map(k=>`gpt-image-${v}/${k}/image-to-image/stable-token`));
+const before=configured.runninghub;
+configured.runninghub=[...ids].reverse().concat(['gpt-image-2.5/sunburst/image-to-image/economy','nano banana 3/image edit/stable-token']);
+assert.deepEqual(Array.from(ui.availableLocalModels(),m=>m.id),ids);
+configured.runninghub=before;
+const pixels=new Uint8Array(4*6*4);
+assert.equal(ui.maskBounds(pixels,4,6),null);
+pixels[7]=128; pixels[95]=255;
+assert.deepEqual([...ui.maskBounds(pixels,4,6)],[1,0,4,6]);
 assert.equal(groups.length,2);
 const models=groups.flatMap(g=>g.entries.flatMap(f=>f.items));
 models.forEach((m,i)=>m.index=i);

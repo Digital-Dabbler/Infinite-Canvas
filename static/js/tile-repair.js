@@ -11,7 +11,7 @@ const tileRepairs = (() => {
         if(!response.ok){
             const detail = (await response.json().catch(()=>({}))).detail;
             if(detail==='empty_tile') throw Error(t('emptyTile'));
-            throw Error(response.status === 409 ? t('changed') : response.status === 422 ? t('invalid')
+            throw Error(response.status === 409 ? t('changed') : response.status === 422 ? t(data?.region?'localInvalid':'invalid')
                 : typeof detail === 'string' ? detail : t('fail'));
         }
         return response.json();
@@ -32,11 +32,12 @@ const tileRepairs = (() => {
     function menu(button){
         const source = currentImageToolbarTarget();
         if(!source || !selectionScaleRoleAllowed()) return;
-        const d = dialog('tile-menu', `<section><button>${t('tiles')}</button><button disabled>${t('local')}</button></section>`);
+        const d = dialog('tile-menu', `<section><button>${t('tiles')}</button><button>${t('local')}</button></section>`);
         const r = button.getBoundingClientRect();
         d.style.left = Math.max(4, Math.min(innerWidth-d.offsetWidth-6, r.left)) + 'px';
         d.style.top = (innerHeight-r.bottom > d.offsetHeight+8 ? r.bottom+6 : Math.max(4,r.top-d.offsetHeight-6))+'px';
         d.querySelector('button').onclick = ()=>{ d.close(); editor(source); };
+        d.querySelector('button:last-child').onclick = ()=>{ d.close(); localEditor(source); };
     }
 
     function rectangles(p, grid, shade){
@@ -207,6 +208,251 @@ const tileRepairs = (() => {
             ${padding?`<span class="tile-padding-info"><button type="button" aria-describedby="tile-padding-tip">ⓘ ${t('paddingInfo')}</button>
             <span role="tooltip" id="tile-padding-tip">${t('padding')} ${p.padded.join(' × ')}</span></span>`:''}</div>`;
     }
+    const localModels = ['2.5','2.6'].flatMap(version=>['sunburst','flare'].map((variant,i)=>({
+        id:`gpt-image-${version}/${variant}/image-to-image/stable-token`,
+        label:()=>`GPT Image ${version} · ${t(i?'fast':'quality')}`
+    })));
+    function availableLocalModels(){
+        if(!apiProviders.some(p=>p.id==='runninghub' && p.enabled!==false)) return [];
+        const ids=providerImageModels('runninghub');
+        return localModels.filter(m=>ids.includes(m.id));
+    }
+    function maskBounds(data,w,h){
+        let l=w,r=0,t=h,b=0;
+        for(let y=0,k=3;y<h;y++){
+            for(let x=0;x<w;x++,k+=4){
+                if(data[k]<128) continue;
+                l=Math.min(l,x); r=Math.max(r,x+1); t=Math.min(t,y); b=y+1;
+            }
+        }
+        return r?[l,t,r,b]:null;
+    }
+    function localEditor({node,item}){
+        const models=availableLocalModels();
+        if(!models.length){toast(t('localNone'));return;}
+        const localKey=()=>memoryKey()?memoryKey()+'.local':'';
+        const key=localKey(), saved=previous(key) || {};
+        const slider=(name,value,min,max,unit)=>`<label class="local-slider">${t(name)}
+            <input type="range" name="${name}" value="${value}" min="${min}" max="${max}"><output data-unit="${unit}"></output></label>`;
+        const d=dialog('tile-panel local-panel',`<form>
+            <header><strong>${t('local')}</strong><button type="button" data-close aria-label="${t('close')}">×</button></header>
+            <div class="tile-columns">
+                <section class="tile-left">
+                    <div class="tile-stage"><div><img alt=""><canvas class="local-band"></canvas><canvas class="local-ink"></canvas><div class="local-box" hidden></div><i hidden></i></div></div>
+                    <div class="local-legend"><span>${t('ink')}</span><span>${t('band')}</span><span>${t('frame')}</span></div>
+                    <div class="local-metrics"></div>
+                </section>
+                <section class="tile-settings">
+                    <h3 class="tile-step"><b>1</b>${t('area')}</h3>
+                    <div class="local-tools">${['pen','eraser','clear'].map(k=>`<button type="button" data-tool="${k}">${t(k)}</button>`).join('')}</div>
+                    ${slider('brushSize',48,1,512,'px')}
+                    ${slider('context',50,0,200,'%')}
+                    ${slider('feather',16,0,128,'px')}
+                    <small>${t('localHint')}</small>
+                    <h3 class="tile-step"><b>2</b>${t('localParams')}</h3>
+                    <label>${t('model')}<select name="model">${models.map(m=>`<option value="${m.id}">${m.label()}${m===localModels[0]?' · '+tr('smart.recommended'):''}</option>`).join('')}</select></label>
+                    <div class="tile-generation"></div>
+                    <div class="tile-tolerance"><label><input type="checkbox" name="tolerance" checked> ${t('tolerance')}</label><small>${t('toleranceHint')}</small></div>
+                    <h3 class="tile-step"><b>3</b><label for="local-prompt">${t('prompt')}</label></h3>
+                    <textarea id="local-prompt" name="prompt" required minlength="2" maxlength="16000" rows="5"></textarea>
+                </section>
+            </div>
+            <footer><strong role="status"></strong><button class="tile-primary" disabled>${t('startLocal')}</button></footer>
+        </form>`);
+        const q=s=>d.querySelector(s), form=q('form'), f=form.elements;
+        const img=q('img'), stage=q('.tile-stage'), frame=q('.local-box'), cursor=q('.tile-stage i');
+        const ink=q('.local-ink'), ctx=ink.getContext('2d',{willReadFrequently:true}), band=q('.local-band');
+        const start=q('.tile-primary'), status=q('[role=status]'), metrics=q('.local-metrics');
+        let plan,body,bounds,seq=0,timer,loaded=false,busy=false,tool='pen',stroke,target;
+        q('[data-close]').onclick=()=>d.close();
+        d.setAttribute('aria-label',t('local'));
+        if(models.some(m=>m.id===saved.model)) f.model.value=saved.model;
+        for(const k of ['context','feather','brushSize']) if(saved[k]!=null) f[k].value=saved[k];
+        f.prompt.value=saved.prompt || t('localPrompt');
+        f.tolerance.checked=saved.tolerance!==false;
+        q('.tile-generation').innerHTML=generationButtons('ratio',['auto','1:1','4:3','3:4','3:2','2:3','16:9','9:16','5:4','4:5','2:1','1:2','3:1','1:3','21:9','9:21'],saved.aspect_ratio || 'auto')
+            +generationButtons('resolution',['1k','2k','4k'],saved.resolution || '2k');
+        function sliders(){
+            for(const output of d.querySelectorAll('[data-unit]')) output.value=output.previousElementSibling.value+output.dataset.unit;
+        }
+        sliders();
+        function ready(){
+            start.disabled=busy || !plan || f.prompt.value.trim().length<2 || !!stroke;
+        }
+        function draw(){
+            if(!loaded) return;
+            const [w,h]=plan?.padded || [ink.width,ink.height], [ox,oy]=plan?.offset || [0,0];
+            const scale=Math.min(stage.clientWidth/w,stage.clientHeight/h);
+            img.parentElement.style.cssText=`width:${w*scale}px;height:${h*scale}px`;
+            for(const el of [img,ink,band]) el.style.cssText=`position:absolute;left:${100*ox/w}%;top:${100*oy/h}%;width:${100*ink.width/w}%;height:${100*ink.height/h}%`;
+            frame.hidden=!plan;
+            if(!plan) return;
+            const [x,y,cw,ch]=plan.boxes[0];
+            frame.style.cssText=`left:${100*(x+ox)/w}%;top:${100*(y+oy)/h}%;width:${100*cw/w}%;height:${100*ch/h}%`;
+        }
+        const observer=new ResizeObserver(draw);
+        observer.observe(stage);
+        d.addEventListener('close',()=>{seq++;clearTimeout(timer);observer.disconnect();});
+        function preview(){
+            clearTimeout(timer);
+            const id=++seq;
+            plan=null; frame.hidden=true; metrics.textContent=''; ready();
+            if(!loaded || !bounds){status.textContent=t(loaded?'paintFirst':'wait');draw();return;}
+            status.textContent=t('wait');
+            body={canvas_id:canvasId,source_id:node.id,url:item.url,provider_id:'runninghub',model:f.model.value,
+                region:bounds,context:+f.context.value,feather:+f.feather.value,aspect_ratio:f.ratio.value,resolution:f.resolution.value};
+            timer=setTimeout(async()=>{
+                try{
+                    const p=await api('/preview',body);
+                    if(id!==seq) return;
+                    plan=p; draw();
+                    const dims=p.explicit?p.request_size.join(' × '):p.resolution.toUpperCase();
+                    metrics.textContent=`${t('orig')} ${p.original.join(' × ')} · ${t('frame')} ${p.tile.join(' × ')} · ${p.ratio} → ${dims}`;
+                    status.textContent=p.padded.some((n,i)=>n>p.original[i])?t('localPad'):t('localReady');
+                    ready();
+                }catch(err){if(id===seq) status.textContent=err.message;}
+            },150);
+        }
+        function showBand(){
+            // Visualize only. The uploaded mask is built from the ink layer alone.
+            const scale=Math.min(1,1200/Math.max(ink.width,ink.height));
+            const w=band.width=Math.ceil(ink.width*scale),h=band.height=Math.ceil(ink.height*scale);
+            const radius=+f.feather.value*scale;
+            if(!radius || !bounds) return;
+            const c=band.getContext('2d');
+            c.drawImage(ink,0,0,w,h);
+            const pixels=c.getImageData(0,0,w,h), data=pixels.data;
+            const dist=new Float32Array(w*h);
+            for(let i=0;i<dist.length;i++) dist[i]=data[4*i+3]?0:Infinity;
+            for(const dir of [1,-1]){
+                for(let i=dir===1?0:dist.length-1;i>=0 && i<dist.length;i+=dir){
+                    const row=i-w*dir, x=i%w;
+                    if(dist[i]===0) continue;
+                    let best=dist[i];
+                    if(x-dir>=0 && x-dir<w) best=Math.min(best,1+dist[i-dir]);
+                    if(row>=0 && row<dist.length){
+                        best=Math.min(best,1+dist[row]);
+                        if(x) best=Math.min(best,Math.SQRT2+dist[row-1]);
+                        if(x<w-1) best=Math.min(best,Math.SQRT2+dist[row+1]);
+                    }
+                    dist[i]=best;
+                }
+            }
+            for(let i=0;i<dist.length;i++){
+                data[4*i]=255;data[4*i+1]=190;data[4*i+2]=36;
+                data[4*i+3]=dist[i]>0 && dist[i]<radius?170-90*dist[i]/radius:0;
+            }
+            c.putImageData(pixels,0,0);
+        }
+        function changed(){
+            bounds=maskBounds(ctx.getImageData(0,0,ink.width,ink.height).data,ink.width,ink.height);
+            showBand();preview();
+        }
+        function choose(mode){
+            tool=mode;
+            for(const btn of d.querySelectorAll('[data-tool]')) if(btn.dataset.tool!=='clear') btn.setAttribute('aria-pressed',btn.dataset.tool===tool);
+        }
+        choose(tool);
+        q('.local-tools').onclick=e=>{
+            const mode=e.target.dataset.tool;
+            if(!mode || !loaded || busy) return;
+            if(mode==='clear'){ctx.clearRect(0,0,ink.width,ink.height);changed();}
+            else choose(mode);
+        };
+        function paint(e){
+            if(!loaded || busy) return;
+            const r=ink.getBoundingClientRect(), size=+f.brushSize.value;
+            const x=(e.clientX-r.left)*ink.width/r.width,y=(e.clientY-r.top)*ink.height/r.height;
+            const parent=ink.parentElement.getBoundingClientRect(),diameter=Math.max(3,size*r.width/ink.width);
+            cursor.hidden=false;
+            cursor.style.cssText=`left:${e.clientX-parent.left}px;top:${e.clientY-parent.top}px;width:${diameter}px;height:${diameter}px`;
+            if(stroke?.id!==e.pointerId) return;
+            ctx.globalCompositeOperation=tool==='pen'?'source-over':'destination-out';
+            ctx.strokeStyle='#ff394e';ctx.lineCap='round';ctx.lineWidth=size;
+            ctx.beginPath();ctx.moveTo(stroke.x??x,stroke.y??y);ctx.lineTo(x,y);ctx.stroke();
+            stroke.x=x;stroke.y=y;
+        }
+        ink.onpointerdown=e=>{
+            if(!loaded || busy || stroke || e.button!==0) return;
+            ink.setPointerCapture(e.pointerId);stroke={id:e.pointerId};
+            seq++;clearTimeout(timer);frame.hidden=true;band.width=1;ready();paint(e);
+        };
+        ink.onpointermove=paint;
+        ink.onpointerleave=()=>cursor.hidden=true;
+        ink.onlostpointercapture=e=>{
+            if(stroke?.id===e.pointerId){stroke=null;cursor.hidden=true;changed();}
+        };
+        form.oninput=e=>{
+            sliders();
+            if(['prompt','tolerance','brushSize'].includes(e.target.name)){ready();return;}
+            if(e.target===f.feather && loaded) showBand();
+            preview();
+        };
+        status.textContent=t('wait');
+        img.onerror=()=>status.textContent=t('localInvalid');
+        img.onload=async()=>{
+            try{
+                if(img.naturalWidth*img.naturalHeight>48000000 || Math.max(img.naturalWidth,img.naturalHeight)>32768){
+                    status.textContent=t('localInvalid');return;
+                }
+                ink.width=img.naturalWidth;ink.height=img.naturalHeight;
+                if(item.mask?.url){
+                    const old=new Image();old.src=displayMediaUrl(item.mask);
+                    await old.decode();
+                    ctx.drawImage(old,0,0,ink.width,ink.height);
+                    const pixels=ctx.getImageData(0,0,ink.width,ink.height), a=pixels.data;
+                    for(let i=0;i<a.length;i+=4){
+                        a[i+3]=a[i]>127 && a[i+3]>127?255:0;
+                        a[i]=255;a[i+1]=57;a[i+2]=78;
+                    }
+                    ctx.putImageData(pixels,0,0);
+                }
+                loaded=true;draw();changed();
+            }catch(err){
+                // Reset the bitmap if an old cross-origin mask tainted the canvas.
+                ink.width=img.naturalWidth;loaded=true;draw();status.textContent=t('maskRead');
+            }
+        };
+        img.src=item.url;
+        function encodeMask(){
+            const out=document.createElement('canvas');
+            out.width=ink.width;out.height=ink.height;
+            const c=out.getContext('2d');
+            c.drawImage(ink,0,0);
+            c.globalCompositeOperation='source-in';c.fillStyle='white';c.fillRect(0,0,out.width,out.height);
+            c.globalCompositeOperation='destination-over';c.fillStyle='black';c.fillRect(0,0,out.width,out.height);
+            return out.toDataURL('image/png').split(',')[1];
+        }
+        form.onsubmit=async e=>{
+            e.preventDefault();
+            if(start.disabled || !selectionScaleRoleAllowed()) return;
+            if(key!==localKey()){status.textContent=t('changed');return;}
+            busy=true;ready();status.textContent=t('wait');
+            const payload={...body,version:plan.version,tolerance:f.tolerance.checked,prompt:f.prompt.value.trim()};
+            const snapshot={};
+            for(const k of ['model','context','feather','aspect_ratio','resolution','tolerance','prompt']) snapshot[k]=payload[k];
+            snapshot.brushSize=f.brushSize.value;
+            q('.tile-settings').inert=true;
+            try{
+                payload.mask_png=encodeMask();
+                if(!payload.mask_png) throw Error(t('maskRead'));
+                if(!target){
+                    pushUndo();
+                    const r=nodeRect(node);
+                    target=createImageGenerationNode({x:r.x+r.width+180,y:r.y+100},
+                        {skipUndo:true,select:true,deferRender:true,deferSave:true,settingsMemory:false});
+                    target.title=t('local');addConnection(node.id,target.id,'input');
+                    render();updateComposer();scheduleSave();
+                }
+                if(!await saveCanvas() || !nodes.some(n=>n.id===target.id) || !d.open) throw Error(t('changed'));
+                const job=await api('',{...payload,node_id:target.id});
+                remember(key,snapshot);d.close();watch(target.id,job);
+            }catch(err){
+                busy=false;q('.tile-settings').inert=false;ready();status.textContent=err.message;restore();
+            }
+        };
+    }
+
     function editor({node,item}){
         const heading=(n,key)=>`<h3 class="tile-step"><b>${n}</b>${t(key)}</h3>`;
         const stepper=name=>`<div class="tile-axis"><label for="tile-${name}">${t(name)}</label>
@@ -436,12 +682,13 @@ const tileRepairs = (() => {
         const deviations = job.blocks.map((b,i)=>b.state==='mismatch' && b.actual
             ? `#${i+1} · ${b.actual.join('×')} · ${(100*b.deviation).toFixed(2)}%` : '').filter(Boolean);
         const accept = action==='again' && job.tolerance && !job.cancelled && deviations.length+done===job.blocks.length;
+        const actionLabel=job.plan.local && action==='again'?'localRetry':accept?'regenerate':action;
         const blocks = job.blocks.map((b,i)=>`<div class="tile-${b.state}">${b.url ? '<img src="'+escapeAttr(b.url)+'" alt="">' : i+1}</div>`).join('');
         return `<div class="tile-progress">
-            <strong>${job.cancelled ? t('cancelled') : unknown ? t('unknown') : job.blocks.some(b=>b.state==='mismatch') ? t('mismatch') : failed ? t('fail') : t('tiles')} · ${done}/${job.blocks.length}</strong>
+            <strong>${job.cancelled ? t('cancelled') : unknown ? t('unknown') : job.blocks.some(b=>b.state==='mismatch') ? t('mismatch') : failed ? t('fail') : t(job.plan.local?'local':'tiles')} · ${done}/${job.blocks.length}</strong>
             <div style="grid-template-columns:repeat(${job.plan.xs.length},1fr)">${blocks}</div>
             ${deviations.length ? `<small>${escapeHtml(job.plan.tile.join('×')+' → '+deviations.join(' / '))}</small>` : ''}
-            <section>${accept ? `<button data-tile="accept">${t('accept')}</button>` : ''}<button data-tile="${action}" ${job.cancelled ? 'disabled':''}>${t(accept?'regenerate':action)}</button>
+            <section>${accept ? `<button data-tile="accept">${t('accept')}</button>` : ''}<button data-tile="${action}" ${job.cancelled ? 'disabled':''}>${t(actionLabel)}</button>
             ${failed ? '<button data-tile="dismiss">'+t('dismiss')+'</button>':''}</section>
         </div>`;
     }
@@ -489,7 +736,7 @@ const tileRepairs = (() => {
             const action=btn.dataset.tile;
             if(!job) return;
             if(action==='dismiss') return update(id,null);
-            if(action==='again' && !confirm(t('confirm'))) return;
+            if(action==='again' && !confirm(t(job.plan.local?'localConfirm':'confirm'))) return;
             if(action==='accept' && !confirm(t(job.blocks.some(b=>b.state==='mismatch' && b.deviation>.03)?'largeCrop':'crop'))) return;
             btn.disabled=true;
             try{

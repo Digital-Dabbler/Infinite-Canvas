@@ -108,6 +108,20 @@ class RunningHubMaskTests(unittest.TestCase):
             )))
             self.assertNotIn("maskUrl", body3)
 
+    def test_local_repair_blocks_submission_when_mask_upload_fails(self):
+        provider = dict(id='runninghub',base_url='https://example.invalid')
+        model = 'gpt-image-2.5/sunburst/image-to-image/stable-token'
+        definition = dict(endpoint='test/edit',params=[dict(fieldKey='imageUrls',type='IMAGE'),
+                                                        dict(fieldKey='maskUrl',type='IMAGE')])
+        refs = [dict(role='local-repair',url='/assets/input/image.png',mask_url='/assets/input/mask.png')]
+        with patch.object(main,'runninghub_model_definition',AsyncMock(return_value=definition)), \
+             patch.object(main,'runninghub_upload_reference',AsyncMock(side_effect=['uploaded',''])), \
+             patch.object(main.httpx.AsyncClient,'post',new_callable=AsyncMock) as post:
+            with self.assertRaises(main.HTTPException) as error:
+                asyncio.run(main.generate_runninghub_provider_image('repair','1024x1024',model,refs,provider))
+            self.assertEqual(error.exception.status_code,422)
+            post.assert_not_called()
+
     def test_generator_attaches_mask_before_submit(self):
         source = Path(main.__file__).read_text(encoding="utf-8")
         start = source.index("async def generate_runninghub_provider_image(")

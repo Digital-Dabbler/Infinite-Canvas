@@ -19347,7 +19347,7 @@ async def runninghub_attach_reference_mask(client, provider, body, params, refer
     mask_url = str(first.get("mask_url") or "").strip()
     if not mask_url:
         return False
-    prepared = prepare_runninghub_mask(mask_url, field, str(first.get("url") or ""), model)
+    prepared = await asyncio.to_thread(prepare_runninghub_mask, mask_url, field, str(first.get("url") or ""), model)
     if not prepared:
         return False
     try:
@@ -19369,7 +19369,11 @@ async def generate_runninghub_provider_image(
     prompt, size, model, reference_images=None, provider=None,
     aspect_ratio="", resolution="", quality="", model_params=None
 ):
+    first_ref = reference_images[0] if reference_images else None
+    local_edit = isinstance(first_ref,dict) and first_ref.get("role") == "local-repair"
     entry = runninghub_entry_config_from_model(provider, model)
+    if local_edit and entry:
+        raise HTTPException(422, "Local repair requires a masked image endpoint")
     if entry:
         return await generate_runninghub_entry_image(prompt, size, model, reference_images, provider, entry)
     model_def = await runninghub_model_definition(provider, model)
@@ -19482,7 +19486,9 @@ async def generate_runninghub_provider_image(
         runninghub_apply_schema_defaults(body, params, skip_keys=skipped_default_keys)
         # 遮罩只对第一张参考图有意义：模型（Nano Banana 3 / GPT Image 2.x 编辑）的
         # maskUrl 都是单张图；有遮罩时和参考图一起上传，不支持 maskUrl 的模型自动跳过。
-        await runninghub_attach_reference_mask(client, provider, body, params, refs_to_upload, model)
+        attached = await runninghub_attach_reference_mask(client, provider, body, params, refs_to_upload, model)
+        if local_edit and (not attached or not image_urls):
+            raise HTTPException(422, "Local repair requires both image and mask")
         response = await client.post(endpoint, headers=runninghub_json_headers(provider), json=body)
         try:
             raw = response.json()
@@ -19490,6 +19496,8 @@ async def generate_runninghub_provider_image(
             raw = {"message": response.text}
         if image_urls and runninghub_reference_reupload_needed(response, raw):
             image_urls = await upload_references(force_refresh=True)
+            if local_edit and not image_urls:
+                raise HTTPException(422, "Local repair reference upload failed")
             body[image_key] = image_urls if image_multiple else image_urls[0]
             response = await client.post(endpoint, headers=runninghub_json_headers(provider), json=body)
             try:

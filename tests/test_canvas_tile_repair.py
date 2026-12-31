@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import io
 import sys
 import tempfile
 import unittest
@@ -10,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PIL import Image
 from fastapi import Request, HTTPException
 import main as a
+import local_repair as local
 from canvas_tile_repair import Repair, Source, Submission
 from tile_sizing import Sizing
 
@@ -88,6 +90,135 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
 
     def fail_timeout(self):
         raise AssertionError('Repair timed out')
+
+    async def test_local_repair_uses_hard_mask_and_pastes_back(self):
+        m = Image.new('L',self.im.size)
+        m.paste(255,(0,100,80,160))
+        stream = io.BytesIO()
+        m.save(stream,'PNG')
+        encoded = base64.b64encode(stream.getvalue()).decode()
+        data = dict(canvas_id=self.s.canvas_id,source_id='src',url=self.s.url,
+                    region=m.getbbox(),provider_id='runninghub',model=local.MODELS[0],
+                    resolution='1k',aspect_ratio='16:9',feather=16)
+        preview = await self.service.preview(Source(**data),self.req)
+        x,y,w,h = preview['boxes'][0]
+        self.assertEqual(w*9,h*16)
+        self.assertEqual(x,0)
+        async def fake(payload,*args,**kwargs):
+            ref = payload.reference_images[0]
+            self.assertEqual(ref.role,'local-repair')
+            with Image.open(a.local_media_path_from_url(ref.mask_url)) as sent:
+                self.assertEqual(sent.size,(w,h))
+                self.assertEqual(sent.tobytes(),m.crop((x,y,x+w,y+h)).tobytes())
+            Image.new('RGB',(1024,576),'red').save(self.root/'edit.png')
+            return {'images':['/assets/edit.png']}
+        body = Submission(**data,node_id='dest',prompt='fix',version=preview['version'],mask_png=encoded)
+        with patch.object(a,'provider_from_api_profile',return_value={'image_models':list(local.MODELS)}), \
+                patch.object(a,'build_online_image_result',side_effect=fake):
+            job = await self.wait(await self.service.submit(body,self.req))
+        self.assertEqual(job['status'],'succeeded',job['error'])
+        self.assertEqual(self.count,1)
+        # Publishing the result precedes asynchronous intermediate cleanup.
+        for _ in range(100):
+            if not (self.root/job['local_mask']).exists():
+                break
+            await asyncio.sleep(.01)
+        self.assertFalse((self.root/job['local_mask']).exists())
+        with Image.open(a.local_media_path_from_url(job['result']['images'][0])) as out:
+            rgb = out.convert('RGB')
+            self.assertEqual(rgb.size,self.im.size)
+            self.assertEqual(rgb.getpixel((79,120)),(255,0,0))
+            self.assertNotEqual(rgb.getpixel((87,120)),self.im.getpixel((87,120)))
+            self.assertEqual(rgb.crop((95,0,700,420)).tobytes(),self.im.crop((95,0,700,420)).tobytes())
+
+    async def test_local_retry_reuses_mask_and_accept_never_regenerates(self):
+        m = Image.new('L',self.im.size)
+        m.paste(255,(650,380,700,420))
+        stream = io.BytesIO()
+        m.save(stream,'PNG')
+        src = Source(canvas_id=self.s.canvas_id,source_id='src',url=self.s.url,
+                     region=m.getbbox(),provider_id='runninghub',model=local.MODELS[2],
+                     resolution='2k',aspect_ratio='1:1',feather=0)
+        preview = await self.service.preview(src,self.req)
+        body = Submission(**src.model_dump(),node_id='dest',prompt='fix',version=preview['version'],
+                          mask_png=base64.b64encode(stream.getvalue()).decode(),tolerance=True)
+        Image.new('RGB',(128,256),'blue').save(self.root/'wrong.png')
+        with patch.object(a,'provider_from_api_profile',return_value={'image_models':list(local.MODELS)}), \
+                patch.object(a,'build_online_image_result',side_effect=[
+                    HTTPException(400,'failed'),{'images':['/assets/wrong.png']}]) as gen:
+            first = await self.wait(await self.service.submit(body,self.req))
+            self.assertEqual(first['status'],'failed')
+            second = await self.wait(await self.service.retry(first['id'],self.req))
+            self.assertEqual(second['blocks'][0]['state'],'mismatch')
+            self.assertEqual(first['local_mask'],second['local_mask'])
+            final = await self.wait(await self.service.accept(second['id'],self.req))
+            self.assertEqual(final['status'],'succeeded')
+            self.assertEqual(gen.await_count,2)
+            self.assertEqual(self.count,2)
+            with Image.open(a.local_media_path_from_url(final['result']['images'][0])) as out:
+                self.assertEqual(out.getpixel((649,400))[:3],self.im.getpixel((649,400)))
+                self.assertEqual(out.getpixel((699,419))[:3],(0,0,255))
+
+    def test_local_geometry_all_models_and_edge_padding(self):
+        for model in local.MODELS:
+            for ratio in (*local.RATIOS,'auto'):
+                for tier in ('1k','2k','4k'):
+                    body = self.auto_source(region=(2,1,350,401),feather=16,context=50,
+                                            aspect_ratio=ratio,resolution=tier)
+                    body.provider_id,body.model = 'runninghub',model
+                    p = local.plan(self.im.size,body)
+                    x,y,w,h = p['boxes'][0]
+                    self.assertLessEqual(x,0)
+                    self.assertLessEqual(y,0)
+                    self.assertGreaterEqual(x+w,366)
+                    self.assertGreaterEqual(y+h,417)
+                    u,v = p['request_size']
+                    self.assertEqual(w*v,h*u)
+                    self.assertEqual((u%16,v%16),(0,0))
+                    self.assertTrue(655360<=u*v<=8294400 and max(u,v)<=3840)
+                    self.assertEqual(p['explicit'],model.startswith('gpt-image-2.6/'))
+
+    def test_local_feather_and_protected_pixels(self):
+        mask = Image.new('L',(300,3))
+        mask.putpixel((140,1),255)
+        for radius in (0,1,16,37,100,128):
+            blend = local.fade(mask,radius)
+            self.assertEqual(blend.getpixel((140,1)),255)
+            self.assertEqual(blend.getpixel((140+max(1,radius),1)),0)
+        result = local.fade(mask,16)
+        self.assertEqual([result.getpixel((140+i,1)) for i in (0,4,8,12,16)],[255,191,127,63,0])
+
+    def test_local_padded_crop_roundtrip_with_alpha(self):
+        import tile_repair as tiles
+        src = self.im.convert('RGBA')
+        src.putalpha(73)
+        src.save(self.root/'alpha.png')
+        m = Image.new('L',src.size)
+        m.paste(255,(650,0,700,420))
+        body = Source(canvas_id='c',source_id='src',url='/assets/alpha.png',region=m.getbbox(),
+                      provider_id='runninghub',model=local.MODELS[3],aspect_ratio='3:1',
+                      resolution='4k',feather=0)
+        p = local.plan(src.size,body)
+        x,y,w,h = p['boxes'][0]
+        self.assertLess(x,0)
+        self.assertLess(y,0)
+        m.crop((x,y,x+w,y+h)).save(self.root/'mask.png')
+        crop = tiles.split(tiles.padded(self.im,p),p,0)
+        out = local.compose(self.root/'alpha.png',self.root/'mask.png',crop,p)
+        self.assertEqual(out.convert('RGB').tobytes(),self.im.tobytes())
+        self.assertEqual(out.getpixel((649,30))[3],73)
+        self.assertEqual(out.getpixel((650,30))[3],255)
+
+    async def test_local_rejects_unsupported_model_and_bad_masks(self):
+        body = self.auto_source(region=(1,1,3,3),resolution='1k')
+        with self.assertRaises(HTTPException):
+            await self.service.preview(body,self.req)
+        body.provider_id,body.model = 'runninghub',local.MODELS[2]
+        p = await self.service.preview(body,self.req)
+        with self.assertRaises(HTTPException):
+            await self.service.submit(Submission(**body.model_dump(),node_id='dest',version=p['version'],
+                                                 prompt='fix',mask_png='bad'),self.req)
+        self.assertEqual(self.count,0)
 
     async def test_retry_only_failed_block(self):
         self.fail = True
