@@ -502,6 +502,7 @@
         "smart.waitQueued": { zh: "等待开始", en: "Waiting to start" },
         "smart.waitSub": { zh: "灵感正在显影，请稍候", en: "Bringing your idea into focus" },
         "smart.deleteNode": { zh: "删除节点", en: "Delete node" },
+        "smart.deleteCurrentMedia": { zh: "删除当前结果", en: "Delete current result" },
         "smart.deleteImage": { zh: "删除", en: "Delete" },
         "smart.platform": { zh: "平台", en: "Provider" },
         "smart.model": { zh: "模型", en: "Model" },

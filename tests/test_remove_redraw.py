@@ -27,13 +27,16 @@ class RemoveRedrawToolbarTests(unittest.TestCase):
         cls.i18n_js = read_text("static/js/i18n/smart-canvas.js")
 
     def test_toolbar_button(self):
-        # 按钮插在「擦除」之后、「放大」之前，沿用同一套 data 属性约定。
+        # 擦除位于移除重绘的下拉菜单中，主工具栏只保留入口图标。
         self.assertIn('data-image-toolbar-action="remove-redraw"', self.canvas_html)
         self.assertIn('<span data-i18n="smart.removeRedraw">移除重绘</span>', self.canvas_html)
-        erase_at = self.canvas_html.index('data-image-toolbar-action="erase"')
+        toolbar = self.canvas_html.split('id="imageActionToolbar"')[1].split('</div>')[0]
+        menu = self.canvas_html.split('id="imageRedrawMenu"')[1].split('id="imageMoreMenu"')[0]
+        self.assertNotIn('data-image-toolbar-action="erase"', toolbar)
+        self.assertIn('data-image-toolbar-action="erase"', menu)
+        self.assertIn('data-image-toolbar-action="remove-redraw"', menu)
         remove_at = self.canvas_html.index('data-image-toolbar-action="remove-redraw"')
         upscale_at = self.canvas_html.index('data-image-toolbar-action="upscale"')
-        self.assertLess(erase_at, remove_at)
         self.assertLess(remove_at, upscale_at)
 
     def test_action_dispatch(self):

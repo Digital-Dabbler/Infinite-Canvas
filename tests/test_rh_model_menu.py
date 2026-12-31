@@ -73,7 +73,10 @@ class ToolbarUpscaleMenuTests(unittest.TestCase):
         self.assertIn("document.addEventListener('pointerdown'", SMART_CANVAS_JS)
 
     def test_dropdown_buttons_have_caret_indicators(self):
-        self.assertEqual(SMART_CANVAS_HTML.count('class="image-toolbar-caret"'), 4)
+        toolbar = SMART_CANVAS_HTML.split('id="imageActionToolbar"')[1].split('</div>')[0]
+        for action in ('matting', 'remove-redraw', 'repair', 'upscale', 'more'):
+            button = toolbar.split(f'data-image-toolbar-action="{action}"')[1].split('</button>')[0]
+            self.assertIn('class="image-toolbar-caret"', button)
         self.assertIn("setToolbarMenuOpenState('upscale', true)", SMART_CANVAS_JS)
         self.assertIn("setToolbarMenuOpenState('matting', true)", SMART_CANVAS_JS)
         self.assertIn("setToolbarMenuOpenState('remove-redraw', true)", SMART_CANVAS_JS)

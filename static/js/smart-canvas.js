@@ -41,6 +41,7 @@ let outpaintMaxLongEdge = 5120;
 let outpaintDivisorValue = 0;
 let outpaintRunBtnBaseDisabled = false;
 const imageActionToolbar = document.getElementById('imageActionToolbar');
+let imageToolTimer, imageToolHint;
 const imageUpscaleMenu = document.getElementById('imageUpscaleMenu');
 const imageMattingMenu = document.getElementById('imageMattingMenu');
 // 「移除重绘」「更多」下拉菜单（第七轮：工具栏溢出治理，角度/擦除收纳进下拉）。
@@ -13764,6 +13765,8 @@ function updateImageActionToolbar(){
     const target = psdToolbarTarget && isSmartPsdNode(psdToolbarTarget.node) ? null : psdToolbarTarget;
     const canRemoveBackground = Boolean(target?.kind === 'image' && (isSmartImageGenerationNode(target.node) || isSmartImageUploadNode(target.node)));
     imageActionToolbar.classList.toggle('open', Boolean(target));
+    imageActionToolbar.classList.toggle('icons-only', target?.kind === 'image');
+    if(target?.kind !== 'image') hideImageToolHint();
     imageActionToolbar.setAttribute('aria-hidden', target ? 'false' : 'true');
     imageActionToolbar.querySelectorAll('[data-image-toolbar-action]').forEach(button => {
         const action = button.dataset.imageToolbarAction || '';
@@ -15898,6 +15901,48 @@ psdStageWrap?.addEventListener('pointercancel', event => { finishPsdDrag(event);
 window.addEventListener('resize', () => {
     if(psdEditModal?.classList.contains('open')) renderPsdEditor();
 });
+function hideImageToolHint(){
+    clearTimeout(imageToolTimer);
+    imageToolHint?.remove();
+}
+function bindImageToolHints(toolbar){
+    const buttons = toolbar.querySelectorAll('[data-tool-name]');
+    function translate(){
+        hideImageToolHint();
+        for(const button of buttons) button.setAttribute('aria-label',tr(button.dataset.toolName));
+    }
+    translate();
+    window.addEventListener('studio-lang-change',translate);
+    for(const button of buttons){
+        function show(){
+            hideImageToolHint();
+            if(!toolbar.classList.contains('icons-only') || button.classList.contains('menu-open')) return;
+            const rect = button.getBoundingClientRect();
+            if(!rect.width) return;
+            // The toolbar scrolls horizontally, so its children cannot overflow vertically.
+            imageToolHint ||= document.createElement('div');
+            const hint = imageToolHint;
+            hint.className = 'image-tool-hint';
+            hint.setAttribute('aria-hidden','true');
+            hint.textContent = button.getAttribute('aria-label');
+            document.body.append(hint);
+            hint.style.left = Math.max(6,Math.min(innerWidth-hint.offsetWidth-6,rect.left+(rect.width-hint.offsetWidth)/2))+'px';
+            hint.style.top = (rect.bottom+hint.offsetHeight+10 < innerHeight ? rect.bottom+6 : rect.top-hint.offsetHeight-6)+'px';
+        }
+        button.addEventListener('pointerenter',e=>{
+            if(e.pointerType==='touch') return;
+            hideImageToolHint();
+            imageToolTimer=setTimeout(show,300);
+        });
+        button.addEventListener('focus',()=>{ if(button.matches(':focus-visible')) show(); });
+        button.addEventListener('blur',hideImageToolHint);
+        button.addEventListener('pointerleave',hideImageToolHint);
+    }
+    for(const type of ['scroll','pointerdown','click']) toolbar.addEventListener(type,hideImageToolHint);
+    toolbar.addEventListener('keydown',e=>{ if(e.key==='Escape') hideImageToolHint(); });
+    window.addEventListener('resize',hideImageToolHint);
+}
+if(imageActionToolbar) bindImageToolHints(imageActionToolbar);
 imageActionToolbar?.addEventListener('mousedown', event => event.stopPropagation());
 imageActionToolbar?.addEventListener('click', event => {
     const button = event.target.closest?.('[data-image-toolbar-action]');

@@ -10,15 +10,18 @@ assert.ok(html.includes('data-image-toolbar-action="repair"'));
 const toolbar = html.split('id="imageActionToolbar"')[1].split('</div>')[0];
 const css = read('css/smart-canvas.css');
 const icons = new Set();
-for(const name of ['edit','remove-redraw','repair']){
+for(const name of ['edit','remove-redraw','repair','mask','brush']){
     const button = toolbar.split('data-image-toolbar-action="'+name+'"')[1].split('</button>')[0];
-    assert.match(button,/data-i18n-title=/);
+    assert.match(button,/data-tool-name=.*aria-label=/);
     const icon = button.match(/<svg[^>]*stroke="currentColor"[^>]*>.*?<\/svg>/s)[0];
     icons.add(icon);
     if(name==='edit') assert.doesNotMatch(button,/<span/);
-    if(name==='repair') assert.match(button,/data-i18n="smart.repairShort">修复</);
+    assert.doesNotMatch(button,/<span[^>]*>[^<]+<\/span>/);
 }
-assert.equal(icons.size,3);
+assert.equal(icons.size,5);
+assert.equal(toolbar.match(/data-tool-name=/g).length,14);
+assert.match(css,/\.icons-only button > span:not\(\[aria-hidden\]\)/);
+assert.match(read('js/smart-canvas.js'),/setTimeout\(show,300\)/);
 assert.match(toolbar,/data-image-toolbar-action="edit"[^]*?<\/button>\s*<span class="image-action-divider image-edit-divider"/);
 assert.match(css,/button\[hidden\] \+ \.image-edit-divider \{ display:none/);
 assert.match(css,/\.image-action-toolbar \{[^}]*width:max-content;[^}]*max-width:[^;]*100vw[^;]*28px/);
