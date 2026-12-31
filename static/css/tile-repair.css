@@ -129,6 +129,13 @@
     color:var(--ui-text); padding:9px; margin-top:5px; border-radius:7px; font:inherit;
 }
 .tile-settings textarea { resize:vertical }
+.repair-prompt-actions { margin-left:auto; display:flex; align-items:center; gap:4px; flex:none }
+.repair-prompt-actions button { display:flex; align-items:center; gap:5px; padding:0 7px; height:25px; font-size:12px; font-weight:500; color:var(--ui-text-muted); background:transparent }
+.repair-presets { width:min(300px,90vw); max-height:50dvh; overflow:auto }
+.repair-presets button[aria-pressed=true] { color:var(--ui-success); background:var(--ui-selected) }
+.repair-presets button[aria-pressed=true]::after { content:'✓'; position:absolute; right:10px; top:8px }
+.repair-presets button { position:relative; padding-right:28px; font-weight:600 }
+.repair-presets small { display:block; margin-top:3px; color:var(--ui-text-muted); font-weight:400; line-height:1.5 }
 .local-panel .tile-settings > #local-prompt { flex:none; min-height:140px; overflow-y:auto }
 .tile-step { display:flex; align-items:center; gap:9px; margin:0; font-size:15px; font-weight:650 }
 .tile-step b,.tile-total { padding:3px 10px; border-radius:16px; background:var(--ui-selected); color:var(--ui-success); font-size:13px }

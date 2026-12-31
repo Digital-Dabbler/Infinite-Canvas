@@ -242,6 +242,51 @@ const tileRepairs = (() => {
     function zoomOffset(pointer,center,viewportCenter,factor){
         return pointer+(center-pointer)*factor-viewportCenter;
     }
+    function promptActions(){
+        return `<span class="repair-prompt-actions">
+            <button type="button" data-presets aria-haspopup="dialog">${t('presets')} <span aria-hidden="true">▾</span></button>
+            <button type="button" data-reset-prompt title="${t('resetPrompt')}" aria-label="${t('resetPrompt')}">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v6h6M3.5 10a9 9 0 1 1 2 8"/></svg>
+            </button></span>`;
+    }
+    function promptChoices(mode){
+        const lang=window.StudioI18n?.lang?.()==='en'?'en':'zh';
+        const text=value=>value?.[lang] || value?.zh || '';
+        const choices=[{name:t('general'),description:t('generalHint'),prompt:t(mode==='local'?'localPrompt':'default')}];
+        for(const item of window.repairPromptPresets || []){
+            const prompt=item[mode] ?? item.prompt;
+            if(prompt?.trim()) choices.push({name:text(item.name),description:text(item.description),prompt});
+        }
+        return choices;
+    }
+    function bindPrompts(form,mode){
+        const field=form.elements.prompt, trigger=form.querySelector('[data-presets]');
+        function apply(prompt){
+            field.value=prompt;
+            field.setSelectionRange(0,0);
+            field.scrollTop=0;
+            field.dispatchEvent(new Event('input',{bubbles:true}));
+        }
+        form.querySelector('[data-reset-prompt]').onclick=()=>apply(promptChoices(mode)[0].prompt);
+        trigger.onclick=()=>{
+            const choices=promptChoices(mode);
+            const menu=dialog('tile-menu repair-presets',`<section>${choices.map((item,index)=>
+                `<button type="button" data-choice="${index}" aria-pressed="${field.value===item.prompt}">
+                    ${escapeHtml(item.name)}<small>${escapeHtml(item.description)}</small></button>`
+            ).join('')}</section>`);
+            menu.setAttribute('aria-label',t('presets'));
+            const rect=trigger.getBoundingClientRect();
+            const top=rect.bottom+6+menu.offsetHeight<=innerHeight-8?rect.bottom+6:rect.top-menu.offsetHeight-6;
+            menu.style.left=Math.max(8,Math.min(innerWidth-menu.offsetWidth-8,rect.right-menu.offsetWidth))+'px';
+            menu.style.top=Math.max(8,top)+'px';
+            menu.querySelector('section').onclick=e=>{
+                const option=e.target.closest('[data-choice]');
+                if(!option) return;
+                menu.close();
+                apply(choices[option.dataset.choice].prompt);
+            };
+        };
+    }
     function repairPrice(dialog,button){
         let key, timer, seq=0;
         dialog.addEventListener('close',()=>{clearTimeout(timer);seq++;});
@@ -295,7 +340,7 @@ const tileRepairs = (() => {
                     <div class="tile-generation local-versions" role="radiogroup" aria-label="${t('model')}">${versionButtons(models,saved)}</div>
                     <div class="tile-generation local-generation"></div>
                     <div class="tile-tolerance"><label><input type="checkbox" name="tolerance" checked> ${t('tolerance')}</label><small>${t('toleranceHint')}</small></div>
-                    <h3 class="tile-step"><b>3</b><label for="local-prompt">${t('prompt')}</label></h3>
+                    <h3 class="tile-step"><b>3</b><label for="local-prompt">${t('prompt')}</label>${promptActions()}</h3>
                     <textarea id="local-prompt" name="prompt" required minlength="2" maxlength="16000" rows="5"></textarea>
                 </section>
             </div>
@@ -309,6 +354,7 @@ const tileRepairs = (() => {
         q('[data-close]').onclick=()=>d.close();
         d.setAttribute('aria-label',t('local'));
         for(const k of ['context','feather','brushSize']) if(saved[k]!=null) f[k].value=saved[k];
+        bindPrompts(form,'local');
         f.prompt.value=saved.prompt || t('localPrompt');
         f.tolerance.checked=saved.tolerance!==false;
         q('.local-generation').innerHTML=localControls(saved);
@@ -608,7 +654,8 @@ const tileRepairs = (() => {
                     <button type="button" class="tile-model" aria-haspopup="dialog" aria-labelledby="tile-model-label tile-model-value"><span id="tile-model-value"></span>⌄</button></div>
                     <div class="tile-generation"></div>
                     <div class="tile-tolerance">${check('tolerance')}<small>${t('toleranceHint')}</small></div>
-                    <label>${t('prompt')}<textarea name="prompt" required rows="4">${t('default')}</textarea></label>
+                    <div><div class="tile-line"><label for="tile-prompt">${t('prompt')}</label>${promptActions()}</div>
+                    <textarea id="tile-prompt" name="prompt" required rows="4">${t('default')}</textarea></div>
                 </section>
             </div>
             <footer><div><strong role="status"></strong><small>${t('mergeHint')}</small></div><button class="tile-primary" disabled>${t('start')}</button></footer>
@@ -633,6 +680,7 @@ const tileRepairs = (() => {
             for(const name of values) if(typeof saved[name]==='string') f[name].value=saved[name];
             for(const name of flags) if(typeof saved[name]==='boolean') f[name].checked=saved[name];
         }
+        bindPrompts(form,'tiles');
         const initial=savedGrid(saved);
         let legacyAuto=initial.columns===0;
         const total=d.querySelector('.tile-total'), metrics=d.querySelector('[data-summary]');

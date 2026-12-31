@@ -39,6 +39,41 @@ const context = {
 const source = read('js/tile-repair.js').replace('return {menu,progress,restore};',
     'return {menu,progress,restore,rectangles,modelGroups,pickerHtml,initialModel,remember,previous,memoryKey,generationButtons,gridValues,savedGrid,summary,maskBounds,availableLocalModels,versionButtons,localControls,zoomOffset};');
 const ui = vm.runInNewContext(source+'; tileRepairs',context);
+{
+    const presetScript='/static/js/repair-prompt-presets.js';
+    assert.ok(html.includes(presetScript) && html.indexOf(presetScript)<html.indexOf('/static/js/tile-repair.js'));
+    const translations={}, window={StudioI18n:{register:dict=>Object.assign(translations,dict)}};
+    vm.runInNewContext(read('js/i18n/smart-canvas.js'),{window});
+    vm.runInNewContext(read('js/repair-prompt-presets.js'),{window});
+    const section={};
+    const menu={style:{},offsetHeight:125,offsetWidth:250,querySelector:()=>section,setAttribute(){},close(){}};
+    const env={...context,window,Event,escapeHtml:String,innerWidth:900,innerHeight:600,menu,
+        tr:key=>translations[key].zh};
+    const api=vm.runInNewContext(source.replace('return {menu,progress,restore,rectangles',
+        'return {bindPrompts,promptChoices,menu,progress,restore,rectangles').replace('function dialog(css, html){',
+        'function dialog(css, html){return globalThis.menu;')+'; tileRepairs',env);
+    const expected=`重绘图片，改为Playrix休闲卡通游戏美术风格。
+柔和漫射天光，无明确的主光方向与投影方向。羽化弥散软阴影，阴影短且软、贴近物体底部与接触面。微弱哑光高光，亮部柔和不过曝，体积感靠平缓柔和的明暗渐变表现。无噪干净渲染。`;
+    for(const mode of ['local','tiles']){
+        const choices=api.promptChoices(mode);
+        const playrix=choices.findIndex(item=>item.prompt===expected);
+        assert.ok(playrix>0);
+        const trigger={getBoundingClientRect:()=>({right:850,top:500,bottom:525})},reset={};
+        let updates=0;
+        const prompt={value:'custom',setSelectionRange(){},dispatchEvent(e){
+            assert.equal(e.type,'input');assert.ok(e.bubbles);updates++;
+        }};
+        api.bindPrompts({elements:{prompt},querySelector:key=>key==='[data-presets]'?trigger:reset},mode);
+        assert.equal(prompt.value,'custom');
+        trigger.onclick();
+        section.onclick({target:{closest:()=>({dataset:{choice:String(playrix)}})}});
+        assert.equal(prompt.value,expected);
+        prompt.value+=' edits';
+        reset.onclick();
+        assert.equal(prompt.value,translations['smart.repair.'+(mode==='local'?'localPrompt':'default')].zh);
+        assert.equal(updates,2);
+    }
+}
 assert.ok(source.includes('class="tile-tolerance">${check(\'tolerance\')}<small>${t(\'toleranceHint\')}</small>'));
 const modes=source.split('class="tile-modes"')[1].split('</div>')[0];
 assert.equal(modes.match(/role="tab"/g).length,2);
