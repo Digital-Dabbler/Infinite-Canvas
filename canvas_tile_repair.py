@@ -13,6 +13,7 @@ from PIL import Image
 
 import tile_repair as tiles
 import local_repair as local
+import repair_debug
 from tile_sizing import Sizing
 
 
@@ -38,6 +39,7 @@ class Source(BaseModel):
 
 
 class Submission(Source):
+    inspect_local: bool = Field(default=False, exclude=True)
     mask_png: str = Field(default='', max_length=24_000_000, exclude=True)
     node_id: str = Field(min_length=1)
     version: str
@@ -368,6 +370,8 @@ class Repair:
                 provider_id=body.provider_id, model=body.model, usage_event_id=event['id']))
             block.pop('url',None)
             block.update(state='running', child=cid)
+            if body.region and body.inspect_local:
+                repair_debug.begin(cid)
             save()
             result = await asyncio.wait_for(a.build_online_image_result(payload, job['api_profile_id'], job['user_id'], intermediate=True), 1800)
             output = self.output(result)
@@ -451,6 +455,8 @@ class Repair:
                 if 'boxes' in plan and block['state']=='done':
                     try:
                         path_out = a.local_media_path_from_url(block['url'])
+                        if body.region:
+                            await repair_debug.file(block.get('child'),'result',path_out)
                         actual = await asyncio.to_thread(tiles.inspect_output, path_out)
                         block.update(actual=actual, deviation=tiles.deviation(actual, plan['tile']))
                         if not tiles.allowed(actual, plan['tile'], body.tolerance):
@@ -521,6 +527,7 @@ class Repair:
 def install(api):
     service = Repair(api)
     root = '/api/canvas-tile-repairs'
+    repair_debug.install(service,root)
     api.app.post(root + '/preview')(service.preview)
     api.app.get(root + '/options')(service.choices)
     api.app.post(root)(service.submit)

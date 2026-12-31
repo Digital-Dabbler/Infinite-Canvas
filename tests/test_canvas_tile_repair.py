@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ from PIL import Image
 from fastapi import Request, HTTPException
 import main as a
 import local_repair as local
+import repair_debug
 from canvas_tile_repair import Repair, Source, Submission
 from tile_sizing import Sizing
 
@@ -117,6 +119,7 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
                 patch.object(a,'build_online_image_result',side_effect=fake):
             job = await self.wait(await self.service.submit(body,self.req))
         self.assertEqual(job['status'],'succeeded',job['error'])
+        self.assertNotIn(job['blocks'][0]['child'],repair_debug._runs)
         self.assertEqual(self.count,1)
         # Publishing the result precedes asynchronous intermediate cleanup.
         for _ in range(100):
@@ -130,6 +133,58 @@ class RepairTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rgb.getpixel((79,120)),(255,0,0))
             self.assertNotEqual(rgb.getpixel((87,120)),self.im.getpixel((87,120)))
             self.assertEqual(rgb.crop((95,0,700,420)).tobytes(),self.im.crop((95,0,700,420)).tobytes())
+
+    async def test_debug_shows_actual_files_only_to_original_editor(self):
+        mask = Image.new('L',self.im.size)
+        mask.paste(255,(120,90,180,150))
+        buf=io.BytesIO()
+        mask.save(buf,'PNG')
+        src=Source(canvas_id=self.s.canvas_id,source_id='src',url=self.s.url,
+                   region=mask.getbbox(),provider_id='runninghub',model=local.MODELS[0],
+                   resolution='1k',aspect_ratio='1:1')
+        preview=await self.service.preview(src,self.req)
+        x,y,w,h=preview['boxes'][0]
+        payload=Submission(**src.model_dump(),node_id='dest',prompt='keep the cart\nfix wheel',
+                           version=preview['version'],inspect_local=True,
+                           mask_png=base64.b64encode(buf.getvalue()).decode())
+        self.assertNotIn('inspect_local',payload.model_dump())
+        async def fake(req,*args,**kwargs):
+            params=dict(prompt=req.prompt,aspectRatio=req.aspect_ratio,resolution=req.resolution,
+                        imageUrls=['https://private/input'],unknown='private')
+            await a.runninghub_attach_reference_mask(None,{},params,[dict(fieldKey='maskUrl')],
+                                                      [req.reference_images[0].model_dump()],req.model)
+            Image.new('RGB',(512,512),'blue').save(self.root/'generated.png')
+            return {'images':['/assets/generated.png']}
+        with patch.object(a,'provider_from_api_profile',return_value={'image_models':list(local.MODELS)}), \
+                patch.object(a,'OUTPUT_DIR',str(self.root)), \
+                patch.object(a,'runninghub_upload_reference',AsyncMock(return_value='https://private/mask')), \
+                patch.object(a,'build_online_image_result',side_effect=fake):
+            job=await self.wait(await self.service.submit(payload,self.req))
+        self.assertEqual(job['status'],'succeeded')
+        endpoint=next(r.endpoint for r in a.app.routes if getattr(r,'path','').endswith('/debug/{part}'))
+        async def read(part):
+            return await endpoint(job['id'],part,self.req)
+        info=await read('info')
+        self.assertIn('no-store',info.headers['cache-control'])
+        self.assertNotIn(b'private',info.body)
+        self.assertEqual(json.loads(info.body)['params']['prompt'],payload.prompt)
+        with Image.open(io.BytesIO((await read('input')).body)) as crop:
+            self.assertEqual(crop.tobytes(),self.im.crop((x,y,x+w,y+h)).tobytes())
+        with Image.open(io.BytesIO((await read('mask')).body)) as alpha:
+            self.assertEqual(alpha.getchannel('A').getpixel((120-x,90-y)),0)
+            self.assertEqual(alpha.getchannel('A').getpixel((0,0)),255)
+        self.assertEqual((await read('result')).body,(self.root/'generated.png').read_bytes())
+        self.user['api_profile_id']='other'
+        with self.assertRaises(HTTPException):
+            await read('info')
+        self.user['api_profile_id']='group'
+        self.user['id']='other'
+        with self.assertRaises(HTTPException):
+            await read('input')
+        self.user['id']='u'
+        repair_debug._runs.pop(job['blocks'][0]['child'])
+        with self.assertRaises(HTTPException):
+            await read('result')
 
     async def test_local_retry_reuses_mask_and_accept_never_regenerates(self):
         m = Image.new('L',self.im.size)

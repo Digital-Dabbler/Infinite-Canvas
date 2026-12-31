@@ -37,7 +37,7 @@ const context = {
     fetch:async ()=>({ok:true,json:async()=>({target:job})})
 };
 const source = read('js/tile-repair.js').replace('return {menu,progress,restore};',
-    'return {menu,progress,restore,rectangles,modelGroups,pickerHtml,initialModel,remember,previous,memoryKey,generationButtons,gridValues,savedGrid,summary,maskBounds,availableLocalModels};');
+    'return {menu,progress,restore,rectangles,modelGroups,pickerHtml,initialModel,remember,previous,memoryKey,generationButtons,gridValues,savedGrid,summary,maskBounds,availableLocalModels,debugHistory};');
 const ui = vm.runInNewContext(source+'; tileRepairs',context);
 assert.ok(source.includes('class="tile-tolerance">${check(\'tolerance\')}<small>${t(\'toleranceHint\')}</small>'));
 const modes=source.split('class="tile-modes"')[1].split('</div>')[0];
@@ -61,6 +61,17 @@ Object.assign(context,{
     localStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)}
 });
 const groups=ui.modelGroups();
+const session=new Map();
+context.sessionStorage={getItem:k=>session.get(k),setItem:(k,v)=>session.set(k,v)};
+assert.match(source,/localEditor\(source,e\.altKey\)/);
+assert.match(source,/if\(inspect\) payload\.inspect_local=true/);
+assert.equal(ui.debugHistory(),'');
+assert.equal(ui.debugHistory('repair_test'),'repair_test');
+context.canvasId='different';
+assert.equal(ui.debugHistory(),'');
+context.canvasId='canvas';
+assert.equal(ui.debugHistory(),'repair_test');
+assert.equal(store.size,0);
 assert.equal(ui.availableLocalModels().length,0);
 const ids=['2.5','2.6'].flatMap(v=>['sunburst','flare'].map(k=>`gpt-image-${v}/${k}/image-to-image/stable-token`));
 const before=configured.runninghub;

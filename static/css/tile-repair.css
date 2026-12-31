@@ -31,6 +31,18 @@
     .local-panel .tile-settings { order:0 }
     .local-panel .tile-stage { flex:none }
 }
+.repair-inspect { width:960px; overflow:auto }
+.repair-inspect section { padding:18px }
+.repair-inspect header { display:flex; align-items:center; justify-content:space-between }
+.repair-inspect small,.repair-inspect p { color:var(--ui-text-muted) }
+.inspect-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); gap:16px }
+.inspect-grid figure { margin:0; min-width:0 }
+.inspect-grid figcaption { margin-bottom:6px; font-weight:600 }
+.inspect-grid :is(img,canvas) { display:block; width:100%; height:clamp(140px,26vh,320px); object-fit:contain;
+    border-radius:8px; background:repeating-conic-gradient(#aeb4bf 0 25%,#7a828e 0 50%) 0 0/20px 20px }
+.inspect-grid a { color:var(--ui-text); font-size:12px }
+.repair-inspect pre { white-space:pre-wrap; overflow-wrap:anywhere; padding:12px; background:var(--ui-surface-sunken); border-radius:8px }
+.local-panel header:has([data-last]) { flex-wrap:wrap }
 .tile-menu::backdrop { background:transparent }
 .tile-menu button { display:block; text-align:left; width:100%; background:none }
 .tile-panel { width:980px; overflow:hidden }
