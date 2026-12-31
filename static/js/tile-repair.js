@@ -79,7 +79,15 @@ const tileRepairs = (() => {
             ? 'smart.tileRepair.v1.'+JSON.stringify([currentApiUserId,currentApiProfileId]) : '';
     }
     function previous(key){
-        try { return key && JSON.parse(localStorage.getItem(key)) || null; }
+        try {
+            const saved=key && JSON.parse(localStorage.getItem(key)) || null;
+            // Older snapshots stored the default alongside user-written prompts.
+            if(saved && [
+                '保持原图构图、物体位置、色彩和风格，修复模糊、破损和错误细节，保持边缘连续。',
+                'Preserve the composition, positions, colors and style. Restore blurred or damaged details and keep edges continuous.'
+            ].includes(saved.prompt)) delete saved.prompt;
+            return saved;
+        }
         catch { return null; }
     }
     function remember(key, values){

@@ -109,6 +109,18 @@ assert.equal(first.provider_id,'runninghub');
 assert.equal(first.model,economy);
 assert.equal(ui.initialModel(choices,saved).model,saved.model);
 assert.equal(ui.pickerHtml(withEconomy,first).match(/class="tile-recommended"/g).length,1);
+let prompts;
+vm.runInNewContext(read('js/i18n/smart-canvas.js'),{window:{StudioI18n:{register:dict=>{prompts=dict['smart.repair.default'];}}}});
+assert.match(prompts.zh,/重影、错位/);
+assert.match(prompts.zh,/局部切片/);
+assert.match(prompts.en,/Ghosting/);
+for(const prompt of ['保持原图构图、物体位置、色彩和风格，修复模糊、破损和错误细节，保持边缘连续。',
+    'Preserve the composition, positions, colors and style. Restore blurred or damaged details and keep edges continuous.']){
+    ui.remember(ui.memoryKey(),{...saved,prompt});
+    const restored=ui.previous(ui.memoryKey());
+    assert.equal(restored.prompt,undefined);
+    assert.equal(restored.model,saved.model);
+}
 ui.remember(ui.memoryKey(),saved);
 assert.deepEqual({...ui.previous(ui.memoryKey())},saved);
 context.currentApiProfileId='other';
