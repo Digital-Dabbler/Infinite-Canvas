@@ -268,23 +268,102 @@ const tileRepairs = (() => {
             field.dispatchEvent(new Event('input',{bubbles:true}));
         }
         form.querySelector('[data-reset-prompt]').onclick=()=>apply(promptChoices(mode)[0].prompt);
-        trigger.onclick=()=>{
-            const choices=promptChoices(mode);
-            const menu=dialog('tile-menu repair-presets',`<section>${choices.map((item,index)=>
-                `<button type="button" data-choice="${index}" aria-pressed="${field.value===item.prompt}">
-                    ${escapeHtml(item.name)}<small>${escapeHtml(item.description)}</small></button>`
-            ).join('')}</section>`);
-            menu.setAttribute('aria-label',t('presets'));
+        trigger.onclick=()=>openPromptMenu(trigger,mode,field.value,apply);
+    }
+    async function presetRequest(method='GET',item=null,data=null){
+        const path=item?'/'+encodeURIComponent(item.id)+'?revision='+encodeURIComponent(item.revision):'';
+        const response=await fetch('/api/repair-prompt-presets'+path,{
+            method,cache:'no-store',signal:AbortSignal.timeout(12000),
+            ...(data?{headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})
+        });
+        if(!response.ok) throw Error(t(response.status===409?'presetChanged':response.status===422?'presetInvalid':'presetError'));
+        return response.json();
+    }
+    function visiblePresets(mode,items){
+        return promptChoices(mode).concat(items.filter(p=>p.scope==='all'||p.scope===mode));
+    }
+    function presetRows(choices,current,admin){
+        return choices.map((item,index)=>`<div class="preset-row">
+            <button type="button" data-choice="${index}" aria-pressed="${current===item.prompt}">
+                ${escapeHtml(item.name)}<small>${escapeHtml(item.description)}</small></button>
+            ${admin && item.id?`<button type="button" data-edit="${index}">${t('presetEdit')}</button>`:''}
+        </div>`).join('')+(admin?`<button type="button" data-new>＋ ${t('presetNew')}</button>`:'');
+    }
+    async function openPromptMenu(trigger,mode,current,apply){
+        const menu=dialog('tile-menu repair-presets','<section></section>');
+        menu.setAttribute('aria-label',t('presets'));
+        const section=menu.querySelector('section');
+        let choices,admin=false;
+        function render(data={},status=''){
+            admin=data.can_manage===true;
+            choices=visiblePresets(mode,data.items || []);
+            section.innerHTML=presetRows(choices,current,admin)+(status?`<small role="status">${status}</small>`:'');
             const rect=trigger.getBoundingClientRect();
             const top=rect.bottom+6+menu.offsetHeight<=innerHeight-8?rect.bottom+6:rect.top-menu.offsetHeight-6;
             menu.style.left=Math.max(8,Math.min(innerWidth-menu.offsetWidth-8,rect.right-menu.offsetWidth))+'px';
             menu.style.top=Math.max(8,top)+'px';
-            menu.querySelector('section').onclick=e=>{
-                const option=e.target.closest('[data-choice]');
-                if(!option) return;
+        }
+        render({},t('wait'));
+        section.onclick=e=>{
+            const option=e.target.closest('button');
+            if(!option) return;
+            const {choice,edit}=option.dataset;
+            if(choice!==undefined){
                 menu.close();
-                apply(choices[option.dataset.choice].prompt);
-            };
+                apply(choices[choice].prompt);
+            }else if(admin){
+                editPreset(edit===undefined?null:choices[edit],current,render);
+            }
+        };
+        try{
+            const data=await presetRequest();
+            if(menu.open) render(data);
+        }catch{
+            if(menu.open) render({},t('presetError'));
+        }
+    }
+    function editPreset(item,current,refresh){
+        const title=t(item?'presetEditTitle':'presetNew');
+        const editor=dialog('preset-editor',`<form>
+            <strong>${title}</strong>
+            <label>${t('presetName')}<input name="presetName" required maxlength="80" autofocus></label>
+            <label>${t('presetDescription')}<input name="description" maxlength="240"></label>
+            <label>${t('prompt')}<textarea name="prompt" required minlength="2" maxlength="16000" rows="7"></textarea></label>
+            <label>${t('presetScope')}<select name="scope">
+                <option value="all">${t('presetAll')}</option><option value="tiles">${t('tiles')}</option><option value="local">${t('local')}</option>
+            </select></label>
+            <small role="status">${t('presetShared')}</small>
+            <footer>${item?`<button type="button" data-remove>${t('presetDelete')}</button>`:''}
+            <button type="button" data-close>${t('presetCancel')}</button><button type="submit">${t('presetSave')}</button></footer>
+        </form>`);
+        editor.setAttribute('aria-label',title);
+        const form=editor.querySelector('form'),f=form.elements,status=form.querySelector('small');
+        f.presetName.value=item?.name || '';
+        f.description.value=item?.description || '';
+        f.prompt.value=item?.prompt ?? current;
+        f.scope.value=item?.scope || 'all';
+        form.querySelector('[data-close]').onclick=()=>editor.close();
+        async function save(method,data){
+            if(form.inert) return;
+            form.inert=true;
+            status.textContent=t('wait');
+            try{
+                const result=await presetRequest(method,item,data);
+                editor.close();
+                refresh(result);
+            }catch(error){
+                form.inert=false;
+                status.textContent=error.name==='Error'?error.message:t('presetError');
+            }
+        }
+        form.onsubmit=e=>{
+            e.preventDefault();
+            const data={name:f.presetName.value.trim(),description:f.description.value.trim(),prompt:f.prompt.value.trim(),scope:f.scope.value};
+            if(!data.name || data.prompt.length<2){status.textContent=t('presetInvalid');return;}
+            save(item?'PUT':'POST',data);
+        };
+        if(item) form.querySelector('[data-remove]').onclick=()=>{
+            if(window.confirm(t('presetConfirm')+' '+item.name)) save('DELETE');
         };
     }
     function repairPrice(dialog,button){

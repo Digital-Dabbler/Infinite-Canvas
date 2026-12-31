@@ -50,12 +50,26 @@ const ui = vm.runInNewContext(source+'; tileRepairs',context);
     const env={...context,window,Event,escapeHtml:String,innerWidth:900,innerHeight:600,menu,
         tr:key=>translations[key].zh};
     const api=vm.runInNewContext(source.replace('return {menu,progress,restore,rectangles',
-        'return {bindPrompts,promptChoices,menu,progress,restore,rectangles').replace('function dialog(css, html){',
+        'return {bindPrompts,promptChoices,presetRows,visiblePresets,editPreset,menu,progress,restore,rectangles').replace('function dialog(css, html){',
         'function dialog(css, html){return globalThis.menu;')+'; tileRepairs',env);
+    const fields={presetName:{},description:{},scope:{},prompt:{}};
+    section.elements=fields;
+    section.querySelector=()=>({});
+    api.editPreset(null,'current prompt',()=>{});
+    assert.equal(fields.prompt.value,'current prompt');
+    assert.equal(fields.scope.value,'all');
     const expected=`重绘图片，改为Playrix休闲卡通游戏美术风格。
 柔和漫射天光，无明确的主光方向与投影方向。羽化弥散软阴影，阴影短且软、贴近物体底部与接触面。微弱哑光高光，亮部柔和不过曝，体积感靠平缓柔和的明暗渐变表现。无噪干净渲染。`;
     for(const mode of ['local','tiles']){
         const choices=api.promptChoices(mode);
+        const custom=['all','local','tiles'].map(scope=>({scope,id:scope,name:scope,description:'',prompt:scope}));
+        const visible=api.visiblePresets(mode,custom);
+        assert.deepEqual(Array.from(visible.filter(p=>p.id),p=>p.id),['all',mode]);
+        assert.doesNotMatch(api.presetRows(visible,'',false),/data-new|data-edit/);
+        const manager=api.presetRows(visible,'',true);
+        assert.match(manager,/data-new/);
+        assert.equal((manager.match(/data-edit=/g)||[]).length,2);
+        assert.doesNotMatch(api.presetRows(choices,'',true),/data-edit/);
         const playrix=choices.findIndex(item=>item.prompt===expected);
         assert.ok(playrix>0);
         const trigger={getBoundingClientRect:()=>({right:850,top:500,bottom:525})},reset={};

@@ -36,7 +36,7 @@ from html.parser import HTMLParser
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Tuple, Literal
 from threading import Lock, RLock
 import httpx
 from PIL import Image, ImageOps
@@ -13276,6 +13276,74 @@ def _write_json_atomic(path, value):
     with open(temp_path, "w", encoding="utf-8") as f:
         json.dump(value, f, ensure_ascii=False, indent=2)
     os.replace(temp_path, path)
+
+# Shared repair prompts are separate from the read-only built-ins shipped with the UI.
+REPAIR_PRESETS_FILE = os.path.join(DATA_DIR, "repair_prompt_presets.json")
+REPAIR_PRESETS_LOCK = Lock()
+
+
+class RepairPresetInput(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=240)
+    prompt: str = Field(min_length=2, max_length=16000)
+    scope: Literal["all", "local", "tiles"] = "all"
+
+
+def _repair_presets():
+    try:
+        with open(REPAIR_PRESETS_FILE, encoding="utf-8") as stream:
+            rows = json.load(stream)
+    except FileNotFoundError:
+        return []
+    if not isinstance(rows, list) or not all(isinstance(row, dict) and row.get("id") for row in rows):
+        raise HTTPException(500, "invalid_preset_store")
+    return rows
+
+
+@app.get("/api/repair-prompt-presets")
+def list_repair_presets(request: Request):
+    user = require_authenticated(request)
+    with REPAIR_PRESETS_LOCK:
+        return {"items": _repair_presets(), "can_manage": user.get("role") == "admin"}
+
+
+def _change_repair_preset(payload, preset_id=None, revision=None):
+    with REPAIR_PRESETS_LOCK:
+        rows = _repair_presets()
+        index = len(rows)
+        if preset_id is not None:
+            index = next((i for i, row in enumerate(rows) if row["id"] == preset_id), None)
+            if index is None or rows[index]["revision"] != revision:
+                raise HTTPException(409, "preset_changed")
+        if payload is None:
+            rows.pop(index)
+        else:
+            fields = {k: v.strip() for k, v in payload.model_dump().items()}
+            if not fields["name"] or len(fields["prompt"]) < 2:
+                raise HTTPException(422, "invalid_preset")
+            row = dict(fields, id=preset_id or uuid.uuid4().hex, revision=uuid.uuid4().hex)
+            rows[index:index + 1] = [row]
+        _write_json_atomic(REPAIR_PRESETS_FILE, rows)
+        return {"items": rows, "can_manage": True}
+
+
+@app.post("/api/repair-prompt-presets")
+def create_repair_preset(request: Request, payload: RepairPresetInput):
+    require_admin(request)
+    return _change_repair_preset(payload)
+
+
+@app.put("/api/repair-prompt-presets/{preset_id}")
+def update_repair_preset(request: Request, preset_id: str, revision: str, payload: RepairPresetInput):
+    require_admin(request)
+    return _change_repair_preset(payload, preset_id, revision)
+
+
+@app.delete("/api/repair-prompt-presets/{preset_id}")
+def delete_repair_preset(request: Request, preset_id: str, revision: str):
+    require_admin(request)
+    return _change_repair_preset(None, preset_id, revision)
+
 
 def _write_bytes_sync(path, content):
     with open(path, "wb") as f:

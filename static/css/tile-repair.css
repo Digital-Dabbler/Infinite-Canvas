@@ -134,7 +134,18 @@
 .repair-presets { width:min(300px,90vw); max-height:50dvh; overflow:auto }
 .repair-presets button[aria-pressed=true] { color:var(--ui-success); background:var(--ui-selected) }
 .repair-presets button[aria-pressed=true]::after { content:'✓'; position:absolute; right:10px; top:8px }
-.repair-presets button { position:relative; padding-right:28px; font-weight:600 }
+.preset-row { display:flex; align-items:center }
+.repair-presets [data-choice] { position:relative; padding-right:28px; font-weight:600; overflow-wrap:anywhere }
+.repair-presets [data-edit] { flex:none; width:auto; font-size:12px; padding:7px; color:var(--ui-text-muted) }
+.repair-presets [data-new] { border-top:1px solid var(--ui-border); color:var(--ui-success); margin-top:4px }
+.preset-editor { width:min(430px,92vw); overflow:auto }
+.preset-editor form { display:grid; gap:12px; padding:18px }
+.preset-editor :is(input,textarea,select) { display:block; box-sizing:border-box; width:100%; margin-top:4px; padding:8px; border-radius:7px; border:1px solid var(--ui-border); color:inherit; background:var(--ui-surface-sunken); font:inherit }
+.preset-editor textarea { resize:vertical }
+.preset-editor small { color:var(--ui-text-muted) }
+.preset-editor footer { display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap }
+.preset-editor [data-remove] { margin-right:auto; color:var(--ui-danger) }
+.preset-editor [type=submit] { background:var(--ui-action-primary); color:var(--ui-on-action-primary) }
 .repair-presets small { display:block; margin-top:3px; color:var(--ui-text-muted); font-weight:400; line-height:1.5 }
 .local-panel .tile-settings > #local-prompt { flex:none; min-height:140px; overflow-y:auto }
 .tile-step { display:flex; align-items:center; gap:9px; margin:0; font-size:15px; font-weight:650 }
